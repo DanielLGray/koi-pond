@@ -30,6 +30,8 @@ DEFAULTS = {
         "lily_pads": 5,
         "lotus": True,
         "seed": 0,             # 0 = different pond every start
+        "background_brightness": 0.55,  # 1.0 = the original brighter water
+        "fish_brightness": 1.2,         # >1 lifts the koi so they pop on the floor
     },
     "camera": {
         "enabled": True,
@@ -51,7 +53,51 @@ DEFAULTS = {
         "overlay": False,      # draw detections + fps on the projection
         "log_detections": False,
     },
+    "datalog": {
+        "enabled": True,       # JSONL logs in /var/lib/koi-pond/logs (never leaves the Pi)
+        "metrics_seconds": 15,
+        "detections_hz": 2.0,  # raw detections per second to log (0 = off)
+        "detection_floor": 0.15,  # also log detections weaker than camera.threshold, for tuning
+        "snapshots": False,    # save a camera image now and then (privacy: off by default)
+        "snapshot_minutes": 10,
+        "snapshot_keep": 300,
+        "keep_days": 30,
+        "max_mb": 200,
+    },
 }
+
+# Allowed values / ranges, checked after loading. Bad values fall back to the default.
+CHOICES = {("pond", "style"): ("water", "dark"), ("camera", "detector"): ("ai", "motion")}
+RANGES = {
+    ("display", "width"): (160, 3840), ("display", "height"): (90, 2160), ("display", "fps"): (5, 60),
+    ("pond", "fish"): (0, 40), ("pond", "fish_size"): (0.3, 3.0), ("pond", "lily_pads"): (0, 20),
+    ("pond", "background_brightness"): (0.0, 2.0), ("pond", "fish_brightness"): (0.3, 2.0),
+    ("camera", "threshold"): (0.05, 0.99), ("camera", "fps"): (1, 30),
+    ("behaviour", "curiosity"): (0.0, 1.0), ("behaviour", "calm_seconds"): (0.0, 60.0),
+    ("datalog", "metrics_seconds"): (2, 3600), ("datalog", "detections_hz"): (0.0, 30.0),
+    ("datalog", "detection_floor"): (0.0, 0.99), ("datalog", "max_mb"): (5, 100000),
+    ("datalog", "keep_days"): (1, 3650), ("datalog", "snapshot_minutes"): (0.5, 1440),
+    ("datalog", "snapshot_keep"): (0, 100000),
+}
+
+
+def _coerce(default, v):
+    """Convert v to the default's type, or raise ValueError."""
+    if isinstance(default, bool):
+        if isinstance(v, bool):
+            return v
+    elif isinstance(default, (int, float)):
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return type(default)(v)
+    elif isinstance(default, str):
+        if isinstance(v, str):
+            return v
+    elif isinstance(default, list):
+        if isinstance(v, list):
+            return v
+        if isinstance(v, str):
+            return [v]
+    raise ValueError(f"expected {type(default).__name__}, got {v!r}")
 
 
 def _merge(base, extra, path=""):
@@ -65,7 +111,24 @@ def _merge(base, extra, path=""):
             else:
                 log.warning("Config %s%s should be a table", path, k)
         else:
-            base[k] = v
+            try:
+                base[k] = _coerce(base[k], v)
+            except ValueError as e:
+                log.warning("Config %s%s: %s - using default %r", path, k, e, base[k])
+
+
+def _validate(cfg):
+    for (sec, key), allowed in CHOICES.items():
+        if cfg[sec][key] not in allowed:
+            log.warning("Config %s.%s = %r is not one of %s - using %r",
+                        sec, key, cfg[sec][key], allowed, DEFAULTS[sec][key])
+            cfg[sec][key] = DEFAULTS[sec][key]
+    for (sec, key), (lo, hi) in RANGES.items():
+        v = cfg[sec][key]
+        if not lo <= v <= hi:
+            fixed = type(v)(min(hi, max(lo, v)))
+            log.warning("Config %s.%s = %r is outside %s..%s - using %r", sec, key, v, lo, hi, fixed)
+            cfg[sec][key] = fixed
 
 
 def load(path=None):
@@ -82,6 +145,7 @@ def load(path=None):
                 log.info("Config: %s", p)
             except (OSError, tomllib.TOMLDecodeError) as e:
                 log.error("Could not read %s (%s); using defaults", p, e)
+    _validate(cfg)
     return cfg
 
 

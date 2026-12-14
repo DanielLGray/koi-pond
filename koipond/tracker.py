@@ -15,6 +15,8 @@ class SharedDetections:
         self._stamp = 0.0
         self._status = "camera off"
         self.kind = "none"
+        # Counters bumped by the camera thread, read by the metrics logger
+        self.counters = {"frames": 0, "inferences": 0, "points": 0, "errors": 0}
 
     def publish(self, points, kind):
         with self._lock:
@@ -32,7 +34,8 @@ class SharedDetections:
 
 
 class Person:
-    __slots__ = ("pid", "x", "y", "r", "vx", "vy", "seen", "still_since", "travel", "is_new")
+    __slots__ = ("pid", "x", "y", "r", "vx", "vy", "seen", "still_since", "travel", "is_new",
+                 "born", "start", "distance", "calm_time", "max_speed", "max_feeding")
 
     def __init__(self, pid, x, y, r, now):
         self.pid = pid
@@ -40,8 +43,28 @@ class Person:
         self.vx = self.vy = 0.0
         self.seen = now
         self.still_since = now
-        self.travel = 0.0
+        self.travel = 0.0      # distance since the last footstep ripple
         self.is_new = True
+        # Stats for the visitor log
+        self.born = now
+        self.start = (x, y)
+        self.distance = 0.0
+        self.calm_time = 0.0
+        self.max_speed = 0.0
+        self.max_feeding = 0
+
+    def summary(self):
+        return {
+            "pid": self.pid,
+            "dwell_s": round(self.seen - self.born, 2),
+            "distance_px": round(self.distance),
+            "calm_s": round(self.calm_time, 1),
+            "max_speed": round(self.max_speed),
+            "max_feeding": self.max_feeding,
+            "start": [round(self.start[0]), round(self.start[1])],
+            "end": [round(self.x), round(self.y)],
+            "r": round(self.r),
+        }
 
 
 class PeopleTracker:
@@ -51,6 +74,7 @@ class PeopleTracker:
         self.still_speed = still_speed
         self.alpha = smoothing
         self.people = []
+        self.departed = []  # people who left since the caller last emptied this
         self._next = 1
 
     def update(self, points, now):
@@ -79,7 +103,10 @@ class PeopleTracker:
             speed = math.hypot(p.vx, p.vy)
             if speed > self.still_speed:
                 p.still_since = now
-                p.travel += math.hypot(nx - p.x, ny - p.y)
+                step = math.hypot(nx - p.x, ny - p.y)
+                p.travel += step
+                p.distance += step
+            p.max_speed = max(p.max_speed, speed)
             p.x, p.y = nx, ny
             p.r = p.r * 0.8 + r * 0.2
             p.seen = now
@@ -87,9 +114,11 @@ class PeopleTracker:
             if i not in used_pts:
                 self.people.append(Person(self._next, x, y, r, now))
                 self._next += 1
-        self.people = [p for p in self.people if now - p.seen <= self.keep]
-        return self.people
+        return self.expire(now)
 
     def expire(self, now):
-        self.people = [p for p in self.people if now - p.seen <= self.keep]
-        return self.people
+        keep = []
+        for p in self.people:
+            (keep if now - p.seen <= self.keep else self.departed).append(p)
+        self.people = keep
+        return keep

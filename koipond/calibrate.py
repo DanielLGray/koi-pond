@@ -73,7 +73,7 @@ def run(display, rig, out_path, text=None):
         targets = [(W * (0.12 + 0.76 * i / (cols - 1)), H * (0.15 + 0.70 * j / (rows - 1)))
                    for j in range(rows) for i in range(cols)]
         radius = max(14, int(min(W, H) * 0.035))
-        found, results = [], []
+        found, results, dots = [], [], []
         for k, (tx, ty) in enumerate(targets):
             def draw_dot(tx=tx, ty=ty):
                 for (px, py), ok in results:
@@ -86,6 +86,8 @@ def run(display, rig, out_path, text=None):
             log.info("dot %d/%d at (%d,%d): %s (peak %.0f)", k + 1, len(targets), tx, ty,
                      f"camera ({pos[0]:.0f},{pos[1]:.0f})" if pos else "NOT SEEN", peak)
             results.append(((tx, ty), pos is not None))
+            dots.append({"target": [round(tx), round(ty)], "peak": round(peak),
+                         "camera": [round(pos[0], 1), round(pos[1], 1)] if pos else None})
             if pos:
                 found.append((pos, (tx, ty)))
     finally:
@@ -111,7 +113,7 @@ def run(display, rig, out_path, text=None):
             errs = np.array(reprojection_errors(Hm, cam, pond))
     rms = float(np.sqrt((errs ** 2).mean()))
     mapper = Mapper(rig.size, (W, H), Hm)
-    mapper.save(out_path, {"rms_error_px": round(rms, 2), "dots_seen": len(found)})
+    mapper.save(out_path, {"rms_error_px": round(rms, 2), "dots_seen": len(found), "dots": dots})
     log.info("Saved %s (%d dots, rms error %.1f px)", out_path, len(found), rms)
 
     # Show what the camera covers, so you can see whether it sees the whole pond.

@@ -1,0 +1,444 @@
+"""Local data logging, so you can see how the pond behaves over days and tune it.
+
+Everything stays on the Pi, in <state>/logs (/var/lib/koi-pond/logs for the service):
+
+  events-YYYY-MM-DD.jsonl      sessions, visitors, camera status, calibration, warnings and errors
+  metrics-YYYY-MM-DD.jsonl     every N s: fps + frame timing, CPU temp, throttling, memory, camera rates
+  detections-YYYY-MM-DD.jsonl  raw camera detections (rate-limited), including weak ones
+  snapshots/                   camera / projection images (opt-in, or on request)
+
+How it's built:
+  * One JSON object per line. Every record has v (schema version), ts (unix time),
+    sid (session id) and type. See docs/DATA.md for every field.
+  * Writes happen in batches on a background thread, so the render loop never waits on the SD card.
+  * Files are per day and gzipped once the day is over. The oldest are deleted to stay under
+    max_mb / keep_days.
+  * A marker file catches sessions that ended without a clean shutdown (power cut, crash, out of memory).
+  * No images unless you turn them on, and nothing is uploaded anywhere.
+"""
+from __future__ import annotations
+
+import gzip
+import json
+import logging
+import os
+import platform
+import queue
+import shutil
+import threading
+import time
+import traceback
+from pathlib import Path
+
+SCHEMA = 1
+log = logging.getLogger("koipond.datalog")
+FLUSH_SECONDS = 10.0
+
+
+def today():
+    return time.strftime("%Y-%m-%d")
+
+
+def _jsonable(o):
+    if hasattr(o, "item"):  # numpy scalars
+        return o.item()
+    if isinstance(o, (set, tuple)):
+        return list(o)
+    return str(o)
+
+
+class DataLog:
+    def __init__(self, cfg, directory, enabled=None):
+        self.cfg = cfg
+        self.dir = Path(directory)
+        self.enabled = bool(cfg.get("enabled", True)) if enabled is None else bool(enabled)
+        self.sid = time.strftime("%Y%m%d-%H%M%S-") + os.urandom(2).hex()
+        self.dropped = 0
+        self.write_errors = 0
+        self._q = queue.Queue(maxsize=20000)
+        self._open = {}  # stream -> (day, file)
+        self._last_err_log = 0.0
+        self._thread = None
+        if self.enabled:
+            try:
+                (self.dir / "snapshots").mkdir(parents=True, exist_ok=True)
+            except OSError as e:
+                log.error("Data logging is off: can't create %s (%s)", self.dir, e)
+                self.enabled = False
+        if self.enabled:
+            self._thread = threading.Thread(target=self._run, name="datalog", daemon=True)
+            self._thread.start()
+
+    # ------------------------------------------------------------------ producer side (any thread)
+    def record(self, stream, rtype, **fields):
+        if not self.enabled:
+            return
+        rec = {"v": SCHEMA, "ts": round(time.time(), 3), "sid": self.sid, "type": rtype}
+        rec.update(fields)
+        try:
+            self._q.put_nowait((stream, rec))
+        except queue.Full:
+            self.dropped += 1
+
+    def event(self, rtype, **fields):
+        self.record("events", rtype, **fields)
+
+    def metric(self, **fields):
+        self.record("metrics", "metrics", **fields)
+
+    def detection(self, **fields):
+        self.record("detections", "detections", **fields)
+
+    # ------------------------------------------------------------------ sessions
+    def begin_session(self):
+        """Mark this session as running. Returns the previous session id if it never ended cleanly."""
+        if not self.enabled:
+            return None
+        marker = self.dir / ".running"
+        prev = None
+        try:
+            if marker.exists():
+                prev = marker.read_text().strip() or "unknown"
+            marker.write_text(self.sid)
+        except OSError:
+            pass
+        self._q.put(("__maintain__", None))  # gzip old days + prune, on the writer thread
+        return prev
+
+    def end_session(self):
+        if self.enabled:
+            try:
+                (self.dir / ".running").unlink()
+            except OSError:
+                pass
+
+    def close(self, timeout=5.0):
+        if self._thread:
+            self._q.put(None)
+            self._thread.join(timeout)
+            self._thread = None
+
+    # ------------------------------------------------------------------ snapshots
+    def _image_path(self, kind):
+        import pygame
+
+        ext = "jpg" if pygame.image.get_extended() else "bmp"
+        return self.dir / "snapshots" / f"{kind}-{time.strftime('%Y%m%d-%H%M%S')}.{ext}"
+
+    def camera_snapshot(self, gray, detections, reason):
+        """Save a camera frame (grey JPEG) with its detections in the event log. Any thread."""
+        if not self.enabled:
+            return None
+        try:
+            import numpy as np
+            import pygame
+
+            rgb = np.repeat(np.ascontiguousarray(gray)[..., None], 3, axis=2).transpose(1, 0, 2)
+            path = self._image_path("camera")
+            pygame.image.save(pygame.surfarray.make_surface(rgb), str(path))
+        except Exception as e:  # noqa: BLE001
+            log.warning("Camera snapshot failed: %s", e)
+            return None
+        self.event("snapshot", kind="camera", file=path.name, reason=reason, det=detections)
+        self._q.put(("__prune_snapshots__", None))
+        return path
+
+    def pond_snapshot(self, surface, reason, state=None):
+        """Save what the projector is showing, plus a dump of the simulation state. Main thread."""
+        if not self.enabled:
+            return None
+        try:
+            import pygame
+
+            path = self._image_path("pond")
+            pygame.image.save(surface, str(path))
+        except Exception as e:  # noqa: BLE001
+            log.warning("Pond snapshot failed: %s", e)
+            return None
+        self.event("snapshot", kind="pond", file=path.name, reason=reason, state=state or {})
+        self._q.put(("__prune_snapshots__", None))
+        return path
+
+    # ------------------------------------------------------------------ writer thread
+    def _run(self):
+        buf, n = {}, 0
+        last = time.monotonic()
+        while True:
+            try:
+                item = self._q.get(timeout=1.0)
+            except queue.Empty:
+                item = ()
+            if item is None:
+                self._flush(buf)
+                self._close_all()
+                return
+            if item:
+                stream, rec = item
+                if stream == "__maintain__":
+                    self._maintain()
+                    continue
+                if stream == "__prune_snapshots__":
+                    self._prune_snapshots()
+                    continue
+                buf.setdefault(stream, []).append(rec)
+                n += 1
+            if n and (n >= 500 or time.monotonic() - last >= FLUSH_SECONDS):
+                self._flush(buf)
+                buf, n = {}, 0
+                last = time.monotonic()
+
+    def _flush(self, buf):
+        day = today()
+        for stream, recs in buf.items():
+            try:
+                f = self._file(stream, day)
+                f.write("".join(json.dumps(r, separators=(",", ":"), default=_jsonable) + "\n" for r in recs))
+                f.flush()
+                if stream == "events":  # rare and the most valuable after a crash
+                    os.fsync(f.fileno())
+            except OSError as e:
+                self.write_errors += 1
+                if time.monotonic() - self._last_err_log > 600:
+                    self._last_err_log = time.monotonic()
+                    log.error("Can't write logs to %s: %s", self.dir, e)
+
+    def _file(self, stream, day):
+        cur = self._open.get(stream)
+        if cur and cur[0] == day:
+            return cur[1]
+        if cur:  # the day rolled over
+            cur[1].close()
+            del self._open[stream]
+            self._compress(self.dir / f"{stream}-{cur[0]}.jsonl")
+            self._prune()
+        f = open(self.dir / f"{stream}-{day}.jsonl", "a", encoding="utf-8")
+        self._open[stream] = (day, f)
+        return f
+
+    def _close_all(self):
+        for _, f in self._open.values():
+            try:
+                f.flush()
+                os.fsync(f.fileno())
+                f.close()
+            except OSError:
+                pass
+        self._open.clear()
+
+    def _compress(self, path):
+        """Append path's contents to path.gz (multi-member gzip is valid) and delete it."""
+        try:
+            with open(path, "rb") as src, gzip.open(str(path) + ".gz", "ab") as dst:
+                shutil.copyfileobj(src, dst)
+            path.unlink()
+        except OSError as e:
+            log.warning("Couldn't compress %s: %s", path, e)
+
+    def _maintain(self):
+        day = today()
+        for p in sorted(self.dir.glob("*-????-??-??.jsonl")):
+            if p.stem.split("-", 1)[1] < day:
+                self._compress(p)
+        self._prune()
+        self._prune_snapshots()
+
+    def _prune(self):
+        keep_days = float(self.cfg.get("keep_days", 30))
+        budget = float(self.cfg.get("max_mb", 200)) * 1024 * 1024
+        open_now = {self.dir / f"{s}-{d}.jsonl" for s, (d, _) in self._open.items()}
+        files = [p for p in self.dir.glob("*-????-??-??.jsonl*") if p not in open_now]
+        files += list((self.dir / "snapshots").glob("*"))
+        try:
+            files = sorted(((p.stat().st_mtime, p.stat().st_size, p) for p in files), key=lambda t: t[0])
+        except OSError:
+            return
+        total = sum(s for _, s, _ in files) + sum(p.stat().st_size for p in open_now if p.exists())
+        cutoff = time.time() - keep_days * 86400
+        for mtime, size, p in files:
+            if mtime < cutoff or total > budget:
+                try:
+                    p.unlink()
+                    total -= size
+                except OSError:
+                    pass
+
+    def _prune_snapshots(self):
+        keep = int(self.cfg.get("snapshot_keep", 300))
+        snaps = sorted((self.dir / "snapshots").glob("*"), key=lambda p: p.stat().st_mtime)
+        for p in snaps[: max(0, len(snaps) - keep)]:
+            try:
+                p.unlink()
+            except OSError:
+                pass
+
+
+class DataLogHandler(logging.Handler):
+    """Copies WARNING+ log messages (with tracebacks) into the events log."""
+
+    def __init__(self, dlog):
+        super().__init__(logging.WARNING)
+        self.dlog = dlog
+
+    def emit(self, record):
+        if record.name.startswith("koipond.datalog"):
+            return  # never log about logging (no feedback loops)
+        try:
+            fields = {"level": record.levelname, "logger": record.name, "msg": record.getMessage()}
+            if record.exc_info:
+                fields["exc"] = "".join(traceback.format_exception(*record.exc_info))[-4000:]
+            self.dlog.event("log", **fields)
+        except Exception:  # noqa: BLE001
+            self.handleError(record)
+
+
+# ---------------------------------------------------------------------------- measurements
+class FrameStats:
+    """Frame timings for one metrics window."""
+
+    SLOW_MS = 50.0
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.frames = []
+        self.work = [0.0, 0.0, 0.0]
+
+    def add(self, frame_ms, update_ms, draw_ms, present_ms):
+        self.frames.append(frame_ms)
+        self.work[0] += update_ms
+        self.work[1] += draw_ms
+        self.work[2] += present_ms
+
+    def summary(self, window_s):
+        f = sorted(self.frames)
+        n = len(f)
+        if not n:
+            return {"frames": 0, "fps": 0.0}
+        pick = lambda q: round(f[min(n - 1, int(q * n))], 1)  # noqa: E731
+        return {
+            "frames": n,
+            "fps": round(n / max(window_s, 1e-6), 1),
+            "frame_ms": {"p50": pick(0.5), "p95": pick(0.95), "max": round(f[-1], 1)},
+            "work_ms": {"update": round(self.work[0] / n, 2), "draw": round(self.work[1] / n, 2),
+                        "present": round(self.work[2] / n, 2)},
+            "slow_frames": sum(1 for x in f if x > self.SLOW_MS),
+        }
+
+
+def _read(path, default=None):
+    try:
+        with open(path) as fh:
+            return fh.read().strip()
+    except OSError:
+        return default
+
+
+class Health:
+    """Pi health: temperature, throttling/under-voltage, memory, CPU."""
+
+    def __init__(self):
+        self._cpu = self._cpu_s()
+        self._t = time.monotonic()
+        self._hwmon = sorted(Path("/sys/class/hwmon").glob("hwmon*/in0_lcrit_alarm"))
+        self._throttled = None   # bits OR-ed over the window
+        self._undervolt = False
+
+    def poll(self):
+        """Call about once a second. The kernel's voltage monitor clears the firmware's
+        'has occurred' bits every couple of seconds, so a 15 s sample alone would miss short dips."""
+        thr = _read("/sys/devices/platform/soc/soc:firmware/get_throttled")
+        if thr:
+            try:
+                self._throttled = (self._throttled or 0) | int(thr, 16)
+            except ValueError:
+                pass
+        if self._hwmon and any(_read(p) == "1" for p in self._hwmon):
+            self._undervolt = True
+
+    @staticmethod
+    def _cpu_s():
+        t = os.times()
+        return t.user + t.system
+
+    def sample(self):
+        out = {}
+        t = _read("/sys/class/thermal/thermal_zone0/temp")
+        if t and t.lstrip("-").isdigit():
+            out["temp_c"] = round(int(t) / 1000.0, 1)
+        self.poll()
+        if self._throttled is not None:
+            out["throttled"] = self._throttled
+        if self._hwmon:
+            out["undervolt"] = self._undervolt
+        self._throttled, self._undervolt = None, False
+        mem = _read("/proc/meminfo", "")
+        for line in mem.splitlines():
+            if line.startswith("MemAvailable:"):
+                out["mem_avail_mb"] = int(line.split()[1]) // 1024
+        statm = _read("/proc/self/statm")
+        if statm:
+            out["rss_mb"] = round(int(statm.split()[1]) * os.sysconf("SC_PAGE_SIZE") / 1048576, 1)
+        now, cpu = time.monotonic(), self._cpu_s()
+        if now > self._t:
+            out["cpu_pct"] = round(100.0 * (cpu - self._cpu) / (now - self._t), 1)
+        self._cpu, self._t = cpu, now
+        try:
+            out["load1"] = round(os.getloadavg()[0], 2)
+        except OSError:
+            pass
+        return out
+
+
+def git_commit(app_dir):
+    git = Path(app_dir) / ".git"
+    head = _read(git / "HEAD")
+    if not head:
+        return None
+    if not head.startswith("ref:"):
+        return head[:12]
+    ref = head.split(None, 1)[1]
+    sha = _read(git / ref)
+    if not sha:
+        for line in (_read(git / "packed-refs", "") or "").splitlines():
+            if line.endswith(" " + ref):
+                sha = line.split()[0]
+    return sha[:12] if sha else None
+
+
+def session_info(cfg, extra=None):
+    """Everything needed to make sense of a session later."""
+    from . import __version__
+
+    info = {
+        "version": __version__,
+        "commit": git_commit(Path(__file__).resolve().parent.parent),
+        "python": platform.python_version(),
+        "kernel": platform.release(),
+        "arch": platform.machine(),
+        "model": (_read("/proc/device-tree/model") or "").rstrip("\x00") or None,
+        "boot_id": _read("/proc/sys/kernel/random/boot_id"),
+        "uptime_s": round(float((_read("/proc/uptime") or "0").split()[0])),
+        "clock_synced": Path("/run/systemd/timesync/synchronized").exists(),
+        "config": cfg,
+    }
+    for line in (_read("/etc/os-release", "") or "").splitlines():
+        if line.startswith("PRETTY_NAME="):
+            info["os"] = line.split("=", 1)[1].strip('"')
+    try:
+        import numpy
+        import pygame
+
+        info["pygame"] = pygame.version.ver
+        info["sdl"] = ".".join(map(str, pygame.get_sdl_version()))
+        info["numpy"] = numpy.__version__
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from importlib.metadata import version
+
+        info["picamera2"] = version("picamera2")
+    except Exception:  # noqa: BLE001
+        info["picamera2"] = None
+    info.update(extra or {})
+    return info

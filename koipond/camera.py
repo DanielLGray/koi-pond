@@ -50,13 +50,21 @@ class CameraRig:
             self.intrinsics = intr
             cam_num = self.imx500.camera_num
         self.picam2 = Picamera2(cam_num)
-        config = self.picam2.create_preview_configuration(
-            main={"size": CAM_SIZE, "format": "YUV420"},
-            controls={"FrameRate": float(cam_cfg["fps"])},
-            buffer_count=4,
-        )
-        self.picam2.configure(config)
-        self.picam2.start()
+        try:
+            config = self.picam2.create_preview_configuration(
+                main={"size": CAM_SIZE, "format": "YUV420"},
+                controls={"FrameRate": float(cam_cfg["fps"])},
+                buffer_count=4,
+            )
+            self.picam2.configure(config)
+            self.picam2.start()
+        except Exception:
+            # Release the camera, or every retry fails with "camera in use".
+            try:
+                self.picam2.close()
+            except Exception:  # noqa: BLE001
+                pass
+            raise
         self.size = tuple(self.picam2.camera_configuration()["main"]["size"])
         log.info("Camera started: %s %s", self.size, "IMX500 AI" if use_ai else "motion")
 
@@ -66,6 +74,15 @@ class CameraRig:
 
     def metadata(self):
         return self.picam2.capture_metadata()
+
+    def metadata_and_gray(self):
+        """Metadata and image from the same frame (for snapshots with matching boxes)."""
+        req = self.picam2.capture_request()
+        try:
+            w, h = self.size
+            return req.get_metadata(), req.make_array("main")[:h, :w].copy()
+        finally:
+            req.release()
 
     def lock_exposure(self):
         md = self.metadata()
@@ -82,6 +99,21 @@ class CameraRig:
             self.picam2.close()
         except Exception:  # noqa: BLE001 - best effort on shutdown
             pass
+
+
+def open_rig(cam_cfg):
+    """Open the camera like the pond does. Falls back to a plain camera if there's no usable IMX500.
+    Returns (rig, use_ai)."""
+    if cam_cfg["detector"] == "ai":
+        try:
+            return CameraRig(cam_cfg, True), True
+        except ImportError as e:
+            log.warning("IMX500 support didn't import (%s) - using the plain camera.", e)
+        except RuntimeError as e:
+            if "dev-node not found" not in str(e):
+                raise
+            log.warning("No IMX500 AI Camera found - using the plain camera.")
+    return CameraRig(cam_cfg, False), False
 
 
 def class_ids(intrinsics, names):
@@ -103,8 +135,9 @@ def class_ids(intrinsics, names):
     return ids
 
 
-def ai_points(rig, md, wanted, threshold):
-    """Detections as (cx, cy, radius, class, score) in camera pixels, or None if no new inference."""
+def ai_points(rig, md, threshold):
+    """All detections scoring >= threshold, any class, as (cx, cy, radius, class, score) in
+    camera pixels. None if this frame has no new inference result."""
     outs = rig.imx500.get_outputs(md, add_batch=True)
     if outs is None:
         return None
@@ -125,7 +158,7 @@ def ai_points(rig, md, wanted, threshold):
             boxes = boxes[:, [1, 0, 3, 2]]
     pts = []
     for box, score, cls in zip(boxes, scores, classes):
-        if score < threshold or (wanted is not None and int(cls) not in wanted):
+        if score < threshold:
             continue
         x, y, w, h = rig.imx500.convert_inference_coords(box, md, rig.picam2)
         if w <= 0 or h <= 0:
@@ -182,17 +215,36 @@ class MotionDetector:
         return out
 
 
+def usable(cls, score, threshold, wanted):
+    return score >= threshold and (wanted is None or cls in wanted)
+
+
 class CameraWorker(threading.Thread):
-    def __init__(self, cam_cfg, mapper, shared, log_detections=False):
+    """Runs the camera in the background and publishes people positions in pond pixels."""
+
+    def __init__(self, cam_cfg, mapper, shared, log_detections=False, dlog=None, dcfg=None):
         super().__init__(name="camera", daemon=True)
         self.cfg = cam_cfg
         self.mapper = mapper
         self.shared = shared
         self.log_detections = log_detections
+        self.dlog = dlog
+        self.dcfg = dcfg or {}
+        self.snapshot_request = threading.Event()
         self._halt = threading.Event()
 
     def stop(self):
         self._halt.set()
+
+    def _status(self, status):
+        self.shared.set_status(status)
+        if self.dlog:
+            self.dlog.event("camera_status", status=status, detector=self.cfg["detector"])
+
+    def _fallback(self, why):
+        log.warning("%s - falling back to motion detection.", why)
+        self.cfg = dict(self.cfg, detector="motion")
+        self._status("fallback to motion: " + why)
 
     def run(self):
         backoff = 5
@@ -202,54 +254,86 @@ class CameraWorker(threading.Thread):
                 backoff = 5
             except ImportError as e:
                 if self.cfg["detector"] == "ai":
-                    log.warning("IMX500 support didn't import (%s) - falling back to motion detection.", e)
-                    self.cfg = dict(self.cfg, detector="motion")
+                    self._fallback(f"IMX500 support didn't import ({e})")
                     continue
                 log.error("picamera2 is not installed (%s). The pond will run without a camera.", e)
-                self.shared.set_status("no picamera2")
+                self._status("no picamera2")
                 return
-            except RuntimeError as e:
-                if self.cfg["detector"] == "ai" and "dev-node not found" in str(e):
-                    log.warning("No IMX500 AI Camera found - falling back to motion detection.")
-                    self.cfg = dict(self.cfg, detector="motion")
-                    continue
-                log.exception("Camera problem; retrying in %ss", backoff)
-                self.shared.set_status(f"camera error: {e}")
-                self._halt.wait(backoff)
-                backoff = min(backoff * 2, 60)
             except Exception as e:  # noqa: BLE001 - keep the pond running whatever the camera does
+                if self.cfg["detector"] == "ai" and "dev-node not found" in str(e):
+                    self._fallback("No IMX500 AI Camera found")
+                    continue
+                self.shared.counters["errors"] += 1
                 log.exception("Camera problem; retrying in %ss", backoff)
-                self.shared.set_status(f"camera error: {e}")
+                self._status(f"camera error: {e}")
                 self._halt.wait(backoff)
                 backoff = min(backoff * 2, 60)
 
     def _session(self):
         use_ai = self.cfg["detector"] == "ai"
-        self.shared.set_status("starting camera")
+        self._status("starting camera")
         rig = CameraRig(self.cfg, use_ai)
         try:
-            wanted = class_ids(rig.intrinsics, self.cfg["classes"]) if use_ai else None
-            motion = None if use_ai else MotionDetector(self.cfg["motion_threshold"], self.cfg["motion_min_cells"])
-            thr = float(self.cfg["threshold"])
-            pw, ph = self.mapper.pond_size
-            self.shared.set_status("ai" if use_ai else "motion")
-            last_log = 0.0
-            while not self._halt.is_set():
-                if use_ai:
-                    raw = ai_points(rig, rig.metadata(), wanted, thr)
-                    if raw is None:
-                        continue
-                else:
-                    raw = motion.points(rig.gray())
-                pts = []
-                for cx, cy, r, cls, score in raw:
-                    x, y = self.mapper.to_pond(cx, cy)
-                    if -0.15 * pw < x < 1.15 * pw and -0.15 * ph < y < 1.15 * ph:
-                        rr = min(160.0, max(25.0, r * self.mapper.scale_at(cx, cy) * 0.6))
-                        pts.append((x, y, rr))
-                self.shared.publish(pts, "ai" if use_ai else "motion")
-                if self.log_detections and raw and time.monotonic() - last_log > 1.0:
-                    last_log = time.monotonic()
-                    log.info("detections: %s", [(round(c[0]), round(c[1]), c[3], round(c[4], 2)) for c in raw])
+            self._loop(rig, use_ai)
         finally:
             rig.close()
+
+    def _loop(self, rig, use_ai):
+        wanted = class_ids(rig.intrinsics, self.cfg["classes"]) if use_ai else None
+        motion = None if use_ai else MotionDetector(self.cfg["motion_threshold"], self.cfg["motion_min_cells"])
+        thr = float(self.cfg["threshold"])
+        floor = min(thr, float(self.dcfg.get("detection_floor", thr)))
+        det_hz = float(self.dcfg.get("detections_hz", 0))
+        snap_every = float(self.dcfg.get("snapshot_minutes", 10)) * 60 if self.dcfg.get("snapshots") else None
+        pw, ph = self.mapper.pond_size
+        kind = "ai" if use_ai else "motion"
+        counters = self.shared.counters
+        self._status(kind)
+        last_log = last_det = 0.0
+        last_snap = time.monotonic()
+        while not self._halt.is_set():
+            now = time.monotonic()
+            want_img = self.snapshot_request.is_set() or (
+                snap_every is not None and now - last_snap >= snap_every)
+            gray = None
+            if use_ai:
+                if want_img:
+                    md, gray = rig.metadata_and_gray()
+                else:
+                    md = rig.metadata()
+                counters["frames"] += 1
+                raw = ai_points(rig, md, floor)
+                if raw is None:
+                    continue
+            else:
+                gray = rig.gray()
+                counters["frames"] += 1
+                raw = motion.points(gray)
+            counters["inferences"] += 1
+
+            pts, logged = [], []
+            for cx, cy, r, cls, score in raw:
+                x, y = self.mapper.to_pond(cx, cy)
+                use = usable(cls, score, thr, wanted) and -0.15 * pw < x < 1.15 * pw and -0.15 * ph < y < 1.15 * ph
+                if use:
+                    rr = min(160.0, max(25.0, r * self.mapper.scale_at(cx, cy) * 0.6))
+                    pts.append((x, y, rr))
+                logged.append({"c": cls, "s": round(score, 3), "cam": [round(cx), round(cy)], "r": round(r),
+                               "pond": [round(x), round(y)], "use": bool(use)})
+            counters["points"] += len(pts)
+            self.shared.publish(pts, kind)
+
+            if self.dlog and logged and det_hz > 0 and now - last_det >= 1.0 / det_hz:
+                last_det = now
+                self.dlog.detection(kind=kind, det=logged)
+            if want_img and gray is not None:
+                # Periodic snapshots only when someone is there (or hourly, to see the empty floor)
+                requested = self.snapshot_request.is_set()
+                if requested or pts or now - last_snap >= 3600:
+                    if self.dlog:
+                        self.dlog.camera_snapshot(gray, logged, "request" if requested else "periodic")
+                    self.snapshot_request.clear()
+                    last_snap = now
+            if self.log_detections and logged and now - last_log > 1.0:
+                last_log = now
+                log.info("detections: %s", logged)

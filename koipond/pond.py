@@ -8,9 +8,8 @@ import pygame
 
 from .koi import BLACK, Koi, mix
 
-WATER = (16, 52, 66)        # reference water colour (used for blending)
+WATER = (16, 52, 66)        # water colour at brightness 1.0 (fins and deep fish blend toward it)
 RING = (196, 232, 240)      # ripple highlight
-SHADOW = (5, 20, 28)
 
 
 # ---------------------------------------------------------------------------- background
@@ -47,7 +46,7 @@ def _box_blur(a, r):
     return a
 
 
-def make_background(w, h, style, rng):
+def make_background(w, h, style, rng, brightness=1.0):
     """Pre-render the pond floor once. Returns (surface, water reference colour)."""
     surf = pygame.Surface((w, h))
     if style == "dark":
@@ -90,6 +89,7 @@ def make_background(w, h, style, rng):
     full = np.full((h, w), 128.0, np.float32)
     full[:th, :tw] = tex
     img += ((full - 128.0) * 0.30)[..., None]
+    img *= float(brightness)
 
     # Fade to black at the very edge so the projection has no hard rectangle.
     edge_px = 0.07 * min(w, h)
@@ -101,7 +101,7 @@ def make_background(w, h, style, rng):
 
     arr = np.clip(img, 0, 255).astype(np.uint8).transpose(1, 0, 2)
     pygame.surfarray.blit_array(surf, np.ascontiguousarray(arr))
-    return surf, WATER
+    return surf, tuple(int(c * brightness) for c in WATER)
 
 
 # ---------------------------------------------------------------------------- ripples
@@ -234,7 +234,8 @@ class Pond:
         pc, bc = cfg["pond"], cfg["behaviour"]
         self.rng = random.Random(seed)
         self.style = pc["style"]
-        self.bg, self.water = make_background(self.w, self.h, self.style, self.rng)
+        self.bg, self.water = make_background(self.w, self.h, self.style, self.rng,
+                                              float(pc["background_brightness"]))
         self.shadows = self.style != "dark"
         self.margin = 0.08 * min(self.w, self.h)
         self.scare_radius = float(bc["scare_radius"])
@@ -245,6 +246,8 @@ class Pond:
         self.threats = []
         self.calm_spots = []
         self.ripples = []
+        # Running totals, read by the data logger
+        self.counters = {"ripples": 0, "splashes": 0, "footsteps": 0, "gulps": 0}
 
         unit = min(self.w, self.h) / 540.0  # sizes are tuned for a 960x540 canvas
         rng = self.rng
@@ -258,6 +261,8 @@ class Pond:
             for f in self.fish:
                 f.base = lift if f.base == BLACK else f.base
                 f.patches = [(t, o, r, lift if c == BLACK else c) for (t, o, r, c) in f.patches]
+        for f in self.fish:
+            f.brightness = float(pc["fish_brightness"])
         self.pads = []
         for i in range(int(pc["lily_pads"])):
             r = rng.uniform(24, 46) * unit
@@ -275,6 +280,9 @@ class Pond:
         if len(self.ripples) >= self.MAX_RIPPLES:
             self.ripples.pop(0)
         self.ripples.append(Ripple(x, y, strength, self.bg_color_at(x, y), 1.0 if self.shadows else 1.5))
+        self.counters["ripples"] += 1
+        if not scare:
+            self.counters["gulps"] += 1
         if scare:
             radius = self.scare_radius * (0.5 + 0.6 * strength)
             for f in self.fish:
@@ -303,14 +311,16 @@ class Pond:
 
     # -- simulation ---------------------------------------------------------------
     def update(self, dt, people, now):
-        threats, calm = [], []
+        threats, calm, calm_people = [], [], []
         for p in people:
             speed = math.hypot(p.vx, p.vy)
             if p.is_new:
                 self.add_ripple(p.x, p.y, 0.9)
+                self.counters["splashes"] += 1
                 p.is_new = False
             if now - p.still_since >= self.calm_seconds:
                 calm.append((p.x, p.y, p.r + 45))
+                calm_people.append(p)
                 threats.append((p.x, p.y, p.r + 20, 0.6))  # don't swim into feet
             else:
                 s = min(1.0, 0.3 + speed / 240.0)
@@ -318,10 +328,18 @@ class Pond:
             if p.travel >= self.footstep:
                 p.travel = 0.0
                 self.add_ripple(p.x + self.rng.uniform(-6, 6), p.y + self.rng.uniform(-6, 6), 0.55)
+                self.counters["footsteps"] += 1
         self.threats, self.calm_spots = threats, calm
 
         for f in self.fish:
             f.update(dt, self)
+        # Visitor stats: time spent still, and how many koi came to them
+        for p in calm_people:
+            p.calm_time += dt
+            ring = (p.r + 45) * 1.7
+            n = sum(1 for f in self.fish if f.feeding and (f.x - p.x) ** 2 + (f.y - p.y) ** 2 < ring * ring)
+            if n > p.max_feeding:
+                p.max_feeding = n
         self.ripples = [r for r in self.ripples if r.update(dt)]
         for p in self.pads:
             p.update(dt, self.w, self.h, self.rng)
@@ -333,7 +351,9 @@ class Pond:
             f.prepare()
         if self.shadows:
             for f in fish:
-                f.draw_shadow(surf, SHADOW)
+                # Shadow = the local water colour, darkened (a fixed colour glows near the dark edges)
+                bx, by = f.body_point()
+                f.draw_shadow(surf, mix(self.bg_color_at(bx, by), (0, 0, 0), 0.6))
         for f in fish:
             f.draw(surf, self.water)
         for r in self.ripples:

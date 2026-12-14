@@ -45,6 +45,14 @@ def wrap(a):
     return (a + math.pi) % TAU - math.pi
 
 
+def brighten(c, b):
+    """Scale a colour by b. Above 1.0 it also tints toward white, so whites stay white."""
+    if b == 1.0:
+        return c
+    s = (min(255, int(c[0] * b)), min(255, int(c[1] * b)), min(255, int(c[2] * b)))
+    return mix(s, (255, 255, 255), (b - 1.0) * 0.3) if b > 1.0 else s
+
+
 def _red(rng):
     return (rng.randint(208, 236), rng.randint(42, 82), rng.randint(18, 40))
 
@@ -130,6 +138,7 @@ class Koi:
         self.feeding = False
         self.variety = variety or pick_variety(rng)
         self.base, self.patches, self.ridge = make_pattern(self.variety, rng)
+        self.brightness = 1.0
         self._col_key = None
         self._geom = None
 
@@ -231,6 +240,7 @@ class Koi:
         diff = wrap(want - h)
         max_turn = (1.5 + 3.0 * self.fear) * dt
         h += max(-max_turn, min(max_turn, diff)) + self.turn * dt * (1.0 - self.fear)
+        h = wrap(h)  # keep it bounded on installs that run for weeks
         self.heading = h
 
         target = self.cruise * (1.0 + 2.8 * self.fear) * (0.75 if self.feeding else 1.0)
@@ -244,7 +254,8 @@ class Koi:
         self.y = min(hi_y, max(lo_y, self.y))
 
         self.fear = max(0.0, self.fear - dt * 0.35)
-        self.phase += dt * (3.0 + 7.0 * self.speed / self.length)
+        # Wrap at 4*pi: the fins use phase/2, so this keeps every wave continuous.
+        self.phase = (self.phase + dt * (3.0 + 7.0 * self.speed / self.length)) % (2 * TAU)
 
         # Depth wanders; fish surface when calm, dive when scared
         self.depth_timer -= dt
@@ -354,15 +365,17 @@ class Koi:
         self._geom = (qx, qy, nx, ny, w, body, tail, fins, f0x, f0y)
 
     def _colors(self, water):
-        key = (round(self.depth * 20), water)
+        key = (round(self.depth * 20), water, self.brightness)
         if key != self._col_key:
-            dim = self.depth * 0.45
-            base = mix(self.base, water, dim)
+            b = self.brightness
+            body = brighten(self.base, b)
+            dim = self.depth * 0.28  # deeper fish fade a little toward the water colour
+            base = mix(body, water, dim)
             self._cols = (
                 base,
-                mix(self.base, water, 0.42 + dim * 0.5),  # translucent fins
-                mix(self.ridge, water, dim),
-                [mix(c, water, dim) for (_, _, _, c) in self.patches],
+                mix(body, water, 0.30 + dim * 0.5),  # translucent fins
+                mix(brighten(self.ridge, b), water, dim),
+                [mix(brighten(c, b), water, dim) for (_, _, _, c) in self.patches],
                 mix((18, 18, 20), base, 0.25),
             )
             self._col_key = key

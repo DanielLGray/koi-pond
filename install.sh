@@ -153,6 +153,9 @@ ${B}Koi Pond is installed.${N}
   3. Watch the logs / tweak settings:
         koi-pond logs        koi-pond config        koi-pond doctor
 
+  How it's doing (logs are kept in /var/lib/koi-pond/logs):
+        koi-pond stats       koi-pond report      koi-pond snapshot
+
   Other commands: koi-pond preview | demo | test-camera | update | uninstall
 
 EOF

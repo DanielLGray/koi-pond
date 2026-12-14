@@ -19,6 +19,9 @@ Usage: koi-pond <command>
   preview       run in the foreground with detections + fps drawn on the floor
   demo          run with pretend visitors (no camera) to check the projector
   test-camera   print what the camera detects, in the terminal
+  stats [--days N]   summary of the data logs: performance, health, visitors, detections, tips
+  report        bundle logs + system info into ~/koi-pond-report-*.tar.gz to share (--with-images)
+  snapshot      save what the projector and camera see right now (to $STATE/logs/snapshots)
   config        edit $CONFIG, then restart
   doctor        check camera, display, packages and permissions
   update        pull the latest code and restart
@@ -75,6 +78,7 @@ doctor() {
   check "GPU display device (/dev/dri)" bash -c "ls /dev/dri/card*"
   check "HDMI connected" bash -c "grep -qx connected /sys/class/drm/card*-HDMI-A-1/status"
   check "calibration saved" test -f "$STATE/calibration.json"
+  check "data logs being written" bash -c "ls $STATE/logs/events-*.jsonl*"
   check "service enabled" systemctl is-enabled --quiet "$SERVICE"
   check "service running" systemctl is-active --quiet "$SERVICE"
   if command -v rpicam-hello >/dev/null; then
@@ -90,16 +94,32 @@ cmd=${1:-help}
 [ $# -gt 0 ] && shift
 case "$cmd" in
   status) systemctl status "$SERVICE" --no-pager || true ;;
-  logs) journalctl -u "$SERVICE" -f -n 100 2>/dev/null || sudo journalctl -u "$SERVICE" -f -n 100 ;;
+  logs)
+    if id -nG | grep -qwE 'adm|systemd-journal' || [ "$(id -u)" -eq 0 ]; then
+      journalctl -u "$SERVICE" -f -n 100 "$@"
+    else
+      sudo journalctl -u "$SERVICE" -f -n 100 "$@"
+    fi
+    ;;
   start | stop | restart) sudo systemctl "$cmd" "$SERVICE" ;;
   calibrate) pause_service; as_pond_user calibrate "$@" ;;
   preview) pause_service; echo "Ctrl+C to stop"; as_pond_user run --debug "$@" ;;
   demo) pause_service; echo "Ctrl+C to stop"; as_pond_user run --demo --debug "$@" ;;
   test-camera) pause_service; as_pond_user test-camera "$@" ;;
+  stats) as_pond_user stats "$@" ;;
+  report) as_pond_user report "$@" ;;
+  snapshot)
+    systemctl is-active --quiet "$SERVICE" || { echo "The pond isn't running."; exit 1; }
+    sudo systemctl kill -s USR1 "$SERVICE"
+    sleep 2
+    echo "Saved. Latest snapshots:"
+    find "$STATE/logs/snapshots" -type f -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -2 | cut -d' ' -f2-
+    ;;
   config) sudo "${EDITOR:-nano}" "$CONFIG" && sudo systemctl restart "$SERVICE" && echo "Restarted with the new config." ;;
   doctor) doctor ;;
   update)
-    sudo git -C "$APP" fetch -q --depth 1 origin main
+    branch=$(sudo git -C "$APP" rev-parse --abbrev-ref HEAD)
+    sudo git -C "$APP" fetch -q --depth 1 origin "$branch"
     sudo git -C "$APP" reset -q --hard FETCH_HEAD
     sudo systemctl restart "$SERVICE"
     echo "Updated to $(sudo git -C "$APP" log -1 --format='%h %s') and restarted."

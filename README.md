@@ -66,6 +66,9 @@ To update, run the same `curl` line again or `koi-pond update`.
 | `koi-pond preview` | Run in the foreground with detection circles and fps drawn on the floor. |
 | `koi-pond demo` | Pretend visitors, no camera. Good for checking the projector. |
 | `koi-pond test-camera` | Print detections in the terminal while you walk under the camera. |
+| `koi-pond stats` | Summary of the data logs (frame rate, temperature, visitors, detections), with tuning suggestions. |
+| `koi-pond snapshot` | Save what the projector shows and what the camera sees, right now. |
+| `koi-pond report` | Bundle logs and system info into one file to share when asking for help. |
 | `koi-pond config` | Edit settings, then restart. |
 | `koi-pond doctor` | Check the camera, display, packages and permissions. |
 | `koi-pond update` / `uninstall` | |
@@ -79,6 +82,8 @@ projector is switched on after the Pi.
 All settings are in `/etc/koi-pond/config.toml` (see [`config.example.toml`](config.example.toml)).
 These are the ones you're most likely to change:
 
+* `pond.background_brightness` (default 0.55) and `pond.fish_brightness` (default 1.2): dark water
+  and bright koi read best from a projector. Raise or lower them to suit your floor and room light.
 * `pond.style = "dark"` gives a black background, so the fish appear to swim on your actual floor.
 * `pond.fish`, `pond.fish_size`, `pond.lily_pads`
 * `camera.threshold`: person detection is trained mostly on side-on photos, so from straight overhead
@@ -87,6 +92,23 @@ These are the ones you're most likely to change:
   pond ignores motion where it is drawing fish or ripples, so it doesn't chase its own projection.
 * `camera.classes`: the koi react to people, cats and dogs by default.
 * `behaviour.calm_seconds`, `behaviour.curiosity`, `behaviour.scare_radius`
+
+## Logs and data
+
+The pond keeps its own logs in `/var/lib/koi-pond/logs`. Nothing leaves the Pi.
+
+* **Events:** sessions (with version, config and calibration), each visitor (how long they stayed,
+  whether they stood still, how many koi came to them), camera status changes, and every warning
+  and error with its traceback.
+* **Metrics every 15 s:** frame rate and frame-time percentiles, CPU temperature, under-voltage and
+  throttling flags, memory, CPU use, and camera and detection rates.
+* **Detections:** raw camera detections, including ones just below the threshold, so the threshold
+  can be tuned from real data.
+
+The logs rotate daily, are gzipped, and are capped at 200 MB / 30 days. Camera images are off
+unless you turn on `datalog.snapshots` or run `koi-pond snapshot`. Run `koi-pond stats` for a summary
+with suggestions. If you want help tuning, run `koi-pond report` and share the file it makes.
+[docs/DATA.md](docs/DATA.md) lists every field.
 
 ## How it works
 
@@ -102,6 +124,7 @@ IMX500 sensor ──boxes──▶ camera thread ──homography──▶ track
 * `koipond/camera.py`: IMX500 detection (or motion detection), mapped into pond pixels.
 * `koipond/calibrate.py` + `geometry.py`: the projected-dot calibration and the homography.
 * `koipond/display.py`: full-screen output on the Lite console through SDL's `kmsdrm` driver, scaled by the GPU.
+* `koipond/datalog.py`, `stats.py`, `report.py`: the data logs, the summary, and the shareable bundle.
 
 ## Troubleshooting
 
@@ -122,6 +145,7 @@ IMX500 sensor ──boxes──▶ camera thread ──homography──▶ track
 pip install pygame numpy pytest
 python3 -m koipond run --windowed --demo      # click = splash, hold the mouse still = a person standing
 python3 -m pytest tests                       # includes an end-to-end calibration with a simulated camera
+python3 tools/screenshots.py /tmp pond.fish_brightness=1.4   # re-render the README images with other settings
 ```
 
 MIT licensed.

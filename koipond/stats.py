@@ -1,0 +1,300 @@
+"""Summarise the pond's logs:  koi-pond stats [--days 7] [--json]
+
+Reads the JSONL files written by datalog.py. It only needs the standard library, so it
+runs on the Pi or on any computer you copy a report to.
+"""
+from __future__ import annotations
+
+import gzip
+import json
+import statistics
+import time
+from collections import Counter, defaultdict
+from datetime import date, timedelta
+from pathlib import Path
+
+THROTTLE_BITS = {
+    0: "under-voltage now", 1: "CPU frequency capped now", 2: "throttled now", 3: "soft temperature limit now",
+    16: "under-voltage occurred", 17: "CPU frequency capped occurred", 18: "throttling occurred",
+    19: "soft temperature limit occurred",
+}
+COCO_NAMES = {0: "person", 1: "bicycle", 2: "car", 15: "bird", 16: "cat", 17: "dog", 18: "horse",
+              33: "frisbee", 36: "sports ball", 87: "teddy bear", -1: "motion"}
+
+
+def class_name(c):
+    return COCO_NAMES.get(c, f"class {c}")
+
+
+def iter_records(log_dir, days):
+    """Yield (stream, record) from the last `days` days of logs, oldest file first."""
+    since = (date.today() - timedelta(days=max(1, days) - 1)).isoformat()
+    bad = 0
+    for p in sorted(Path(log_dir).glob("*-????-??-??.jsonl*")):
+        stream, rest = p.name.split("-", 1)
+        if rest[:10] < since:
+            continue
+        opener = gzip.open if p.name.endswith(".gz") else open
+        try:
+            with opener(p, "rt", encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    try:
+                        yield stream, json.loads(line)
+                    except ValueError:
+                        bad += 1  # a half-written last line after a power cut
+        except (OSError, EOFError):
+            continue
+
+
+def _median(xs):
+    return round(statistics.median(xs), 2) if xs else None
+
+
+def _pct(n, d):
+    return round(100.0 * n / d, 1) if d else None
+
+
+def summarise(log_dir, days=7):
+    first = last = None
+    sessions = {}
+    unclean = 0
+    no_display = 0
+    snapshots = 0
+    calibrations = []
+    visitors = []
+    warnings = Counter()
+    cam_status = Counter()
+    metrics = []
+    det = defaultdict(lambda: {"n": 0, "used": 0, "scores": []})
+    det_records = 0
+    config = {}
+
+    for stream, r in iter_records(log_dir, days):
+        ts = r.get("ts")
+        if ts:
+            first = ts if first is None else min(first, ts)
+            last = ts if last is None else max(last, ts)
+        t = r.get("type")
+        sid = r.get("sid")
+        if stream == "events":
+            if t == "session_start":
+                sessions.setdefault(sid, {})["start"] = r
+                config = r.get("config") or config
+            elif t == "session_end":
+                sessions.setdefault(sid, {})["end"] = r
+            elif t == "previous_session_unclean":
+                unclean += 1
+            elif t == "visitor":
+                visitors.append(r)
+            elif t == "log":
+                warnings[(r.get("level"), (r.get("msg") or "")[:140])] += 1
+            elif t == "camera_status":
+                cam_status[str(r.get("status")).split(":")[0]] += 1
+            elif t == "calibration":
+                calibrations.append(r)
+            elif t == "no_display":
+                no_display += 1
+            elif t == "snapshot":
+                snapshots += 1
+        elif stream == "metrics":
+            metrics.append(r)
+        elif stream == "detections":
+            det_records += 1
+            for d in r.get("det", []):
+                c = det[d.get("c")]
+                c["n"] += 1
+                c["used"] += bool(d.get("use"))
+                c["scores"].append(d.get("s", 0.0))
+
+    out = {"period": {"days": days, "from": _iso(first), "to": _iso(last)}}
+
+    # Sessions
+    ends = [s["end"] for s in sessions.values() if "end" in s]
+    starts = [s["start"] for s in sessions.values() if "start" in s]
+    out["sessions"] = {
+        "count": len(starts),
+        "runtime_h": round(sum(e.get("runtime_s", 0) for e in ends) / 3600, 1),
+        "end_reasons": dict(Counter(e.get("reason") for e in ends)),
+        "unclean_shutdowns": unclean,
+        "versions": sorted({f"{s.get('version')} ({s.get('commit')})" for s in starts}),
+        "no_display_events": no_display,
+        "snapshots": snapshots,
+    }
+
+    # Performance + health
+    fps = [m["fps"] for m in metrics if m.get("frames")]
+    target = max((m.get("target_fps", 0) for m in metrics), default=0)
+    sysm = [m.get("sys", {}) for m in metrics]
+    throttled = 0
+    for s in sysm:
+        throttled |= int(s.get("throttled", 0) or 0)
+    frames_total = sum(m.get("frames", 0) for m in metrics)
+    out["performance"] = {
+        "windows": len(metrics),
+        "target_fps": target,
+        "fps_median": _median(fps),
+        "fps_worst_10pct": round(sorted(fps)[len(fps) // 10], 1) if fps else None,
+        "below_90pct_of_target_pct": _pct(sum(1 for f in fps if f < 0.9 * target), len(fps)) if target else None,
+        "frame_p95_ms_median": _median([m["frame_ms"]["p95"] for m in metrics if "frame_ms" in m]),
+        "frame_max_ms": max((m["frame_ms"]["max"] for m in metrics if "frame_ms" in m), default=None),
+        "slow_frames_pct": _pct(sum(m.get("slow_frames", 0) for m in metrics), frames_total),
+        "work_ms_median": {k: _median([m["work_ms"][k] for m in metrics if "work_ms" in m])
+                           for k in ("update", "draw", "present")},
+    }
+    temps = [s["temp_c"] for s in sysm if "temp_c" in s]
+    out["health"] = {
+        "temp_c_median": _median(temps),
+        "temp_c_max": max(temps) if temps else None,
+        "throttle_flags": [v for b, v in THROTTLE_BITS.items() if throttled >> b & 1],
+        "undervolt_seen": any(s.get("undervolt") for s in sysm) or bool(throttled & (1 | 1 << 16)),
+        "mem_avail_mb_min": min((s["mem_avail_mb"] for s in sysm if "mem_avail_mb" in s), default=None),
+        "rss_mb_max": max((s["rss_mb"] for s in sysm if "rss_mb" in s), default=None),
+        "cpu_pct_median": _median([s["cpu_pct"] for s in sysm if "cpu_pct" in s]),
+        "log_write_errors": max((m.get("log", {}).get("write_errors", 0) for m in metrics), default=0),
+        "log_dropped": max((m.get("log", {}).get("dropped", 0) for m in metrics), default=0),
+    }
+    cams = [m.get("camera", {}) for m in metrics]
+    out["camera"] = {
+        "status_changes": dict(cam_status),
+        "fps_median": _median([c["fps"] for c in cams if c.get("fps")]),
+        "inference_hz_median": _median([c["inference_hz"] for c in cams if c.get("inference_hz")]),
+        "errors": sum(c.get("errors", 0) for c in cams),
+        "calibrations": [{"ok": c.get("ok"), "rms_error_px": c.get("rms_error_px"), "dots_seen": c.get("dots_seen"),
+                          "at": _iso(c.get("ts"))} for c in calibrations[-3:]],
+    }
+
+    # Visitors
+    dwell = [v.get("dwell_s", 0) for v in visitors]
+    calm = [v for v in visitors if v.get("calm_s", 0) > 0]
+    n_days = max(1, len({_iso(v["ts"])[:10] for v in visitors if v.get("ts")}))
+    out["visitors"] = {
+        "count": len(visitors),
+        "per_active_day": round(len(visitors) / n_days, 1) if visitors else 0,
+        "dwell_s_median": _median(dwell),
+        "very_short_pct": _pct(sum(1 for d in dwell if d < 1.5), len(dwell)),
+        "stood_still_pct": _pct(len(calm), len(visitors)),
+        "koi_came_pct_of_still": _pct(sum(1 for v in calm if v.get("max_feeding", 0) > 0), len(calm)),
+        "koi_per_still_visitor_median": _median([v.get("max_feeding", 0) for v in calm]),
+    }
+
+    # Detections
+    thr = float(config.get("camera", {}).get("threshold", 0.4))
+    by_class = {}
+    for c, d in sorted(det.items(), key=lambda kv: -kv[1]["n"]):
+        sc = sorted(d["scores"])
+        by_class[class_name(c)] = {
+            "n": d["n"], "used": d["used"], "score_median": _median(sc),
+            "hist": _hist(sc),
+            "near_miss": sum(1 for s in sc if thr - 0.15 <= s < thr),
+        }
+    out["detections"] = {"records": det_records, "threshold": thr, "by_class": by_class}
+    out["warnings"] = [{"level": k[0], "msg": k[1], "count": n} for k, n in warnings.most_common(10)]
+    out["calibration_now"] = (starts[-1].get("calibration") if starts else None)
+    out["suggestions"] = suggestions(out, config)
+    return out
+
+
+def _hist(scores):
+    bins = Counter(min(9, int(s * 10)) for s in scores)
+    return {f"{b / 10:.1f}": bins[b] for b in sorted(bins)}
+
+
+def _iso(ts):
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else None
+
+
+def suggestions(s, config):
+    tips = []
+    h, p, v, c = s["health"], s["performance"], s["visitors"], s["camera"]
+    if h["undervolt_seen"]:
+        tips.append("Under-voltage was detected: use a proper 5 V 2.5 A supply and a short, thick cable.")
+    if (h["temp_c_max"] or 0) >= 80 or any("temperature" in f or "throttl" in f for f in h["throttle_flags"]):
+        tips.append(f"The Pi got hot (max {h['temp_c_max']} C) and slowed down: add a heatsink or airflow, "
+                    "and keep it out of the projector's exhaust.")
+    if (p["below_90pct_of_target_pct"] or 0) > 20:
+        tips.append(f"Below the target frame rate {p['below_90pct_of_target_pct']}% of the time: try "
+                    "display.fps = 24, fewer fish, or send 720p (reinstall with KOI_HDMI=1280x720@60).")
+    if h["mem_avail_mb_min"] is not None and h["mem_avail_mb_min"] < 60:
+        tips.append(f"Free memory dropped to {h['mem_avail_mb_min']} MB: close other programs on the Pi.")
+    if s["sessions"]["unclean_shutdowns"]:
+        tips.append(f"{s['sessions']['unclean_shutdowns']} session(s) ended without a clean shutdown "
+                    "(power cut, crash or out of memory). Check 'koi-pond logs' around those times.")
+    if c["errors"]:
+        tips.append(f"{c['errors']} camera errors: re-seat the ribbon cable and run 'koi-pond doctor'.")
+    if h["log_write_errors"] or h["log_dropped"]:
+        tips.append("Some log writes failed or were dropped: is the SD card full or failing? (df -h)")
+    person = s["detections"]["by_class"].get("person")
+    thr = s["detections"]["threshold"]
+    if person and person["n"] >= 50 and person["near_miss"] > 0.3 * person["n"]:
+        tips.append(f"{_pct(person['near_miss'], person['n'])}% of person detections scored just under the "
+                    f"threshold ({thr}). Try camera.threshold = {max(0.2, round(thr - 0.1, 2))}.")
+    if v["count"] >= 20 and (v["very_short_pct"] or 0) > 40:
+        tips.append(f"{v['very_short_pct']}% of visitors lasted under 1.5 s: detections are flickering or "
+                    "false. Raise camera.threshold a little, or look at 'koi-pond preview'.")
+    if s["sessions"]["runtime_h"] >= 2 and v["count"] == 0 and (config.get("camera") or {}).get("enabled", True):
+        tips.append("No visitors were detected at all: walk under the camera while running "
+                    "'koi-pond test-camera', or try camera.detector = \"motion\".")
+    if v["count"] >= 10 and v["stood_still_pct"] and (v["koi_came_pct_of_still"] or 0) < 30:
+        tips.append("Koi rarely reach people standing still: raise behaviour.curiosity or lower calm_seconds.")
+    cal = s.get("calibration_now")
+    if s["sessions"]["count"] and not cal:
+        tips.append("The camera has never been calibrated: run 'koi-pond calibrate'.")
+    elif cal and (cal.get("rms_error_px") or 0) > 8:
+        tips.append(f"Calibration error is high ({cal['rms_error_px']} px): run 'koi-pond calibrate' again.")
+    return tips
+
+
+def format_text(s):
+    L = []
+    w = L.append
+    per, ses, perf, h, cam, vis = (s["period"], s["sessions"], s["performance"], s["health"],
+                                    s["camera"], s["visitors"])
+    w(f"Koi Pond stats - last {per['days']} day(s): {per['from']} -> {per['to']}")
+    w("")
+    w(f"Sessions   {ses['count']} started, {ses['runtime_h']} h running, ends: {ses['end_reasons'] or '-'}, "
+      f"unclean shutdowns: {ses['unclean_shutdowns']}, projector-off events: {ses['no_display_events']}")
+    w(f"           versions: {', '.join(ses['versions']) or '-'}")
+    if not perf["windows"]:
+        w("Frame rate no metrics yet (logged every datalog.metrics_seconds)")
+    else:
+        w(f"Frame rate median {perf['fps_median']} (target {perf['target_fps']}), worst 10%: "
+          f"{perf['fps_worst_10pct']}, below 90% of target: {perf['below_90pct_of_target_pct']}% of the time")
+        w(f"           frame p95 {perf['frame_p95_ms_median']} ms, max {perf['frame_max_ms']} ms, slow frames "
+          f"{perf['slow_frames_pct']}%, work ms {perf['work_ms_median']}")
+    w(f"Health     temp median {h['temp_c_median']} C / max {h['temp_c_max']} C, throttling: "
+      f"{', '.join(h['throttle_flags']) or 'none'}, min free RAM {h['mem_avail_mb_min']} MB, "
+      f"process RSS max {h['rss_mb_max']} MB, CPU {h['cpu_pct_median']}%")
+    w(f"Camera     {cam['fps_median']} fps, {cam['inference_hz_median']} inferences/s, errors {cam['errors']}, "
+      f"status changes {cam['status_changes'] or '-'}")
+    for cal in cam["calibrations"]:
+        w(f"           calibration {cal['at']}: ok={cal['ok']} rms={cal['rms_error_px']} px "
+          f"dots={cal['dots_seen']}")
+    w(f"Visitors   {vis['count']} ({vis['per_active_day']}/day), median stay {vis['dwell_s_median']} s, "
+      f"under 1.5 s: {vis['very_short_pct']}%, stood still: {vis['stood_still_pct']}%, koi came to "
+      f"{vis['koi_came_pct_of_still']}% of those (median {vis['koi_per_still_visitor_median']} koi)")
+    w(f"Detections {s['detections']['records']} logged frames, threshold {s['detections']['threshold']}")
+    for name, d in list(s["detections"]["by_class"].items())[:6]:
+        w(f"           {name:<10} n={d['n']:<6} used={d['used']:<6} median score {d['score_median']}  "
+          f"just under threshold: {d['near_miss']}  scores {d['hist']}")
+    L[:] = [line.replace("None", "-") for line in L]  # tidy missing values (before free-text warnings)
+    if s["warnings"]:
+        w("Warnings")
+        for x in s["warnings"]:
+            w(f"           {x['count']:>4} x {x['level']}: {x['msg']}")
+    w("")
+    if s["suggestions"]:
+        w("Suggestions")
+        for t in s["suggestions"]:
+            w(f"  - {t}")
+    else:
+        w("No problems spotted.")
+    return "\n".join(L)
+
+
+def main(args):
+    from . import config as config_mod
+
+    log_dir = Path(args.logs) if getattr(args, "logs", None) else config_mod.state_dir() / "logs"
+    s = summarise(log_dir, args.days)
+    print(json.dumps(s, indent=2, default=str) if args.json else format_text(s))
+    return 0

@@ -1,0 +1,195 @@
+"""Data logging: files, rotation, budgets, crash markers, stats and reports."""
+import gzip
+import json
+import logging
+import os
+import sys
+import tarfile
+import time
+import types
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+os.environ["SDL_VIDEODRIVER"] = "dummy"
+
+from koipond import config, datalog, stats  # noqa: E402
+
+CFG = dict(config.DEFAULTS["datalog"])
+
+
+def read(path):
+    opener = gzip.open if str(path).endswith(".gz") else open
+    with opener(path, "rt") as f:
+        return [json.loads(line) for line in f]
+
+
+def wait_for(cond, timeout=5):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end and not cond():
+        time.sleep(0.02)
+    return cond()
+
+
+def test_records_have_schema_fields(tmp_path):
+    d = datalog.DataLog(CFG, tmp_path)
+    d.event("hello", x=np.float32(1.5))
+    d.metric(fps=30.0)
+    d.close()
+    ev = read(next(tmp_path.glob("events-*.jsonl")))[0]
+    assert {"v", "ts", "sid", "type"} <= ev.keys() and ev["type"] == "hello" and ev["x"] == 1.5
+    assert read(next(tmp_path.glob("metrics-*.jsonl")))[0]["fps"] == 30.0
+
+
+def test_disabled_writes_nothing(tmp_path):
+    d = datalog.DataLog(CFG, tmp_path / "x", enabled=False)
+    d.event("hello")
+    d.close()
+    assert not (tmp_path / "x").exists()
+
+
+def test_day_rollover_gzips_yesterday(tmp_path, monkeypatch):
+    monkeypatch.setattr(datalog, "FLUSH_SECONDS", 0.0)
+    day = ["2026-01-01"]
+    monkeypatch.setattr(datalog, "today", lambda: day[0])
+    d = datalog.DataLog(CFG, tmp_path)
+    d.event("one")
+    assert wait_for(lambda: (tmp_path / "events-2026-01-01.jsonl").exists())
+    day[0] = "2026-01-02"
+    d.event("two")
+    d.close()
+    assert not (tmp_path / "events-2026-01-01.jsonl").exists()
+    assert read(tmp_path / "events-2026-01-01.jsonl.gz")[0]["type"] == "one"
+    assert read(tmp_path / "events-2026-01-02.jsonl")[0]["type"] == "two"
+
+
+def test_budget_and_age_pruning(tmp_path):
+    old = tmp_path / "metrics-2020-01-01.jsonl.gz"
+    old.write_bytes(b"x" * 1000)
+    os.utime(old, (time.time() - 90 * 86400,) * 2)
+    big = tmp_path / "detections-2026-01-01.jsonl.gz"
+    big.write_bytes(b"x" * 400_000)
+    os.utime(big, (time.time() - 3600,) * 2)
+    d = datalog.DataLog(dict(CFG, keep_days=30, max_mb=0.2), tmp_path)
+    d.begin_session()
+    d.close()
+    assert not old.exists(), "older than keep_days"
+    assert not big.exists(), "over the size budget"
+
+
+def test_unclean_shutdown_detected(tmp_path):
+    a = datalog.DataLog(CFG, tmp_path)
+    a.begin_session()
+    a.close()  # no end_session(): like a power cut
+    b = datalog.DataLog(CFG, tmp_path)
+    assert b.begin_session() == a.sid
+    b.end_session()
+    b.close()
+    c = datalog.DataLog(CFG, tmp_path)
+    assert c.begin_session() is None
+    c.close()
+
+
+def test_warnings_and_tracebacks_go_to_events(tmp_path):
+    d = datalog.DataLog(CFG, tmp_path)
+    h = datalog.DataLogHandler(d)
+    lg = logging.getLogger("koipond.testing")
+    lg.addHandler(h)
+    try:
+        lg.info("not logged")
+        try:
+            1 / 0
+        except ZeroDivisionError:
+            lg.exception("boom")
+    finally:
+        lg.removeHandler(h)
+        d.close()
+    ev = read(next(tmp_path.glob("events-*.jsonl")))
+    assert len(ev) == 1 and ev[0]["msg"] == "boom" and "ZeroDivisionError" in ev[0]["exc"]
+
+
+def test_snapshots_saved_and_capped(tmp_path):
+    d = datalog.DataLog(dict(CFG, snapshot_keep=2), tmp_path)
+    for _ in range(3):
+        assert d.camera_snapshot(np.full((48, 64), 128, np.uint8), [], "test")
+        time.sleep(1.05)  # file names have 1 s resolution
+    d.close()
+    assert len(list((tmp_path / "snapshots").glob("camera-*"))) == 2
+
+
+def test_frame_stats_and_health():
+    f = datalog.FrameStats()
+    for ms in [33.0] * 95 + [80.0] * 5:
+        f.add(ms, 1.0, 2.0, 3.0)
+    s = f.summary(3.3)
+    assert s["frames"] == 100 and s["slow_frames"] == 5 and s["frame_ms"]["p95"] == 80.0
+    assert s["work_ms"] == {"update": 1.0, "draw": 2.0, "present": 3.0}
+    h = datalog.Health()
+    sum(i * i for i in range(200000))
+    assert "cpu_pct" in h.sample()
+
+
+def _write(path, recs):
+    with open(path, "w") as f:
+        for r in recs:
+            f.write(json.dumps(dict({"v": 1, "sid": "s1"}, **r)) + "\n")
+        f.write('{"truncated": \n')  # half-written line after a power cut
+
+
+def test_stats_summary_and_suggestions(tmp_path):
+    day = time.strftime("%Y-%m-%d")
+    now = time.time()
+    cfg = config.load("/nonexistent")
+    _write(tmp_path / f"events-{day}.jsonl", [
+        {"ts": now - 7200, "type": "session_start", "version": "1.1.0", "commit": "abc", "config": cfg,
+         "calibration": {"rms_error_px": 2.1}},
+        {"ts": now - 7000, "type": "previous_session_unclean", "previous_sid": "s0"},
+        *[{"ts": now - 6000 + i, "type": "visitor", "dwell_s": 0.8 if i % 2 else 12.0,
+           "calm_s": 0 if i % 2 else 4.0, "max_feeding": 0 if i % 2 else 3} for i in range(30)],
+        {"ts": now - 10, "type": "log", "level": "WARNING", "logger": "x", "msg": "camera hiccup"},
+        {"ts": now - 5, "type": "session_end", "reason": "signal", "runtime_s": 7195},
+    ])
+    _write(tmp_path / f"metrics-{day}.jsonl", [
+        {"ts": now - 6000 + i * 15, "type": "metrics", "frames": 300, "fps": 20.0, "target_fps": 30,
+         "frame_ms": {"p50": 50, "p95": 70, "max": 120}, "work_ms": {"update": 3, "draw": 25, "present": 12},
+         "slow_frames": 40, "camera": {"fps": 15, "inference_hz": 15, "errors": 0},
+         "sys": {"temp_c": 82.0, "throttled": 0x50005, "mem_avail_mb": 150}} for i in range(10)])
+    _write(tmp_path / f"detections-{day}.jsonl", [
+        {"ts": now - 100, "type": "detections", "det": [{"c": 0, "s": 0.32, "use": False}] * 3 +
+         [{"c": 0, "s": 0.6, "use": True}]} for _ in range(20)])
+    s = stats.summarise(tmp_path, 7)
+    assert s["sessions"]["count"] == 1 and s["sessions"]["unclean_shutdowns"] == 1
+    assert s["visitors"]["count"] == 30 and s["visitors"]["very_short_pct"] == 50.0
+    assert s["health"]["undervolt_seen"] and "under-voltage occurred" in s["health"]["throttle_flags"]
+    assert s["detections"]["by_class"]["person"]["near_miss"] == 60
+    tips = " ".join(s["suggestions"])
+    for want in ("Under-voltage", "got hot", "frame rate", "clean shutdown", "camera.threshold = 0.3",
+                 "under 1.5 s"):
+        assert want in tips, want
+    text = stats.format_text(s)
+    assert "Suggestions" in text and "camera hiccup" in text
+
+
+def test_stats_reads_gzip_and_skips_old_days(tmp_path):
+    with gzip.open(tmp_path / "events-2001-01-01.jsonl.gz", "wt") as f:
+        f.write(json.dumps({"ts": 1, "type": "visitor", "dwell_s": 3}) + "\n")
+    with gzip.open(tmp_path / f"events-{time.strftime('%Y-%m-%d')}.jsonl.gz", "wt") as f:
+        f.write(json.dumps({"ts": time.time(), "type": "visitor", "dwell_s": 3}) + "\n")
+    assert stats.summarise(tmp_path, 7)["visitors"]["count"] == 1
+
+
+def test_report_bundle(tmp_path, monkeypatch):
+    from koipond import report
+
+    state = tmp_path / "state"
+    (state / "logs").mkdir(parents=True)
+    monkeypatch.setenv("STATE_DIRECTORY", str(state))
+    (state / "calibration.json").write_text("{}")
+    _write(state / "logs" / f"events-{time.strftime('%Y-%m-%d')}.jsonl",
+           [{"ts": time.time(), "type": "visitor", "dwell_s": 3}])
+    monkeypatch.setattr(report, "SYSTEM_COMMANDS", ["echo hi"])
+    out = tmp_path / "r.tar.gz"
+    report.main(types.SimpleNamespace(config="/nonexistent", days=7, with_images=False, out=str(out)))
+    names = tarfile.open(out).getnames()
+    for want in ("stats.txt", "stats.json", "system.txt", "journal.txt", "calibration.json", "logs/events-"):
+        assert any(want in n for n in names), want

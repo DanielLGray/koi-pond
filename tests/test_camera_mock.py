@@ -67,6 +67,10 @@ class FakePicamera2:
         time.sleep(0.01)
         return np.zeros((720, 640), np.uint8)
 
+    def capture_request(self):
+        time.sleep(0.01)
+        return FakeRequest()
+
     def set_controls(self, c):
         pass
 
@@ -74,6 +78,17 @@ class FakePicamera2:
         pass
 
     def close(self):
+        pass
+
+
+class FakeRequest:
+    def get_metadata(self):
+        return {}
+
+    def make_array(self, stream):
+        return np.full((720, 640), 90, np.uint8)
+
+    def release(self):
         pass
 
 
@@ -127,3 +142,36 @@ def test_motion_worker_runs(monkeypatch):
     w.stop()
     w.join(2)
     assert shared.snapshot()[3] == "motion"
+
+
+def test_ai_worker_logs_detections_and_snapshot(monkeypatch, tmp_path):
+    install_fakes(monkeypatch)
+    import json
+
+    from koipond import config, datalog
+    from koipond.camera import CameraWorker
+    from koipond.geometry import Mapper
+    from koipond.tracker import SharedDetections
+
+    cfg = config.load("/nonexistent")
+    dlog = datalog.DataLog(cfg["datalog"], tmp_path)
+    shared = SharedDetections()
+    w = CameraWorker(cfg["camera"], Mapper((640, 480), (960, 540)), shared, dlog=dlog, dcfg=cfg["datalog"])
+    w.snapshot_request.set()
+    w.start()
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline and (w.snapshot_request.is_set() or shared.counters["points"] == 0):
+        time.sleep(0.02)
+    w.stop()
+    w.join(2)
+    dlog.close()
+    assert shared.counters["frames"] > 0 and shared.counters["points"] > 0
+    det = [json.loads(line) for line in open(next(tmp_path.glob("detections-*.jsonl")))]
+    first = {d["c"]: d for d in det[0]["det"]}
+    assert first[0]["use"] is True            # person above threshold
+    assert first[16]["use"] is False          # weak cat, logged for tuning (0.2 >= floor 0.15)
+    assert first[61]["use"] is False          # unwanted class still logged
+    events = [json.loads(line) for line in open(next(tmp_path.glob("events-*.jsonl")))]
+    snaps = [e for e in events if e["type"] == "snapshot"]
+    assert snaps and snaps[0]["kind"] == "camera" and (tmp_path / "snapshots" / snaps[0]["file"]).exists()
+    assert any(e["type"] == "camera_status" and e["status"] == "ai" for e in events)
