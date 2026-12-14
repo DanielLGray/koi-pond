@@ -1,0 +1,345 @@
+"""The pond scene: water, koi, ripples and lily pads."""
+from __future__ import annotations
+
+import math
+import random
+
+import pygame
+
+from .koi import BLACK, Koi, mix
+
+WATER = (16, 52, 66)        # reference water colour (used for blending)
+RING = (196, 232, 240)      # ripple highlight
+SHADOW = (5, 20, 28)
+
+
+# ---------------------------------------------------------------------------- background
+def _smooth_noise(w, h, cells, nprng):
+    """Smooth value noise in [0, 1] (bilinear with smoothstep), shape (h, w)."""
+    import numpy as np
+
+    gw = cells + 1
+    gh = max(2, int(round(cells * h / w)) + 1)
+    grid = nprng.random((gh, gw)).astype(np.float32)
+    fx = np.linspace(0, gw - 1, w, dtype=np.float32)
+    fy = np.linspace(0, gh - 1, h, dtype=np.float32)
+    ix = np.minimum(fx.astype(int), gw - 2)
+    iy = np.minimum(fy.astype(int), gh - 2)
+    tx, ty = fx - ix, fy - iy
+    tx = tx * tx * (3 - 2 * tx)
+    ty = (ty * ty * (3 - 2 * ty))[:, None]
+    top = grid[iy][:, ix] * (1 - tx) + grid[iy][:, ix + 1] * tx
+    bot = grid[iy + 1][:, ix] * (1 - tx) + grid[iy + 1][:, ix + 1] * tx
+    return top * (1 - ty) + bot * ty
+
+
+def _box_blur(a, r):
+    """Separable box blur of radius r on a 2-D float array."""
+    import numpy as np
+
+    k = 2 * r + 1
+    for axis in (0, 1):
+        pad = [(0, 0), (0, 0)]
+        pad[axis] = (r + 1, r)
+        c = np.cumsum(np.pad(a, pad, mode="edge"), axis=axis, dtype=np.float32)
+        a = (np.take(c, range(k, c.shape[axis]), axis=axis) -
+             np.take(c, range(0, c.shape[axis] - k), axis=axis)) / k
+    return a
+
+
+def make_background(w, h, style, rng):
+    """Pre-render the pond floor once. Returns (surface, water reference colour)."""
+    surf = pygame.Surface((w, h))
+    if style == "dark":
+        surf.fill((0, 0, 0))
+        return surf, (0, 0, 0)
+
+    import numpy as np
+
+    nprng = np.random.default_rng(rng.randrange(1 << 30))
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    d = np.sqrt(((xx - w / 2) / (w / 2)) ** 2 + ((yy - h / 2) / (h / 2)) ** 2)
+    t = np.clip(d / 1.25, 0.0, 1.0)[..., None]
+    centre = np.array([22, 68, 80], np.float32)
+    edge = np.array([6, 26, 36], np.float32)
+    img = centre * (1 - t) + edge * t
+
+    # Large soft mottling (silt, algae, light) - two octaves of smooth noise.
+    mottle = 0.65 * _smooth_noise(w, h, 9, nprng) + 0.35 * _smooth_noise(w, h, 22, nprng)
+    img *= (0.78 + 0.44 * mottle)[..., None]
+    img[..., 1] += (mottle - 0.5) * 8  # a little greener where it's lighter
+
+    # Pebbles: drawn at half size, then blurred, so they read as stones under water.
+    pw, ph = w // 2, h // 2
+    peb = pygame.Surface((pw, ph))
+    peb.fill((128, 128, 128))
+    density = _smooth_noise(pw, ph, 6, nprng)
+    for _ in range(int(pw * ph / 55)):
+        x, y = rng.randrange(pw), rng.randrange(ph)
+        if rng.random() > density[y, x] * 1.4:
+            continue
+        rx, ry = rng.uniform(1.5, 4.5), rng.uniform(1.2, 3.2)
+        v = rng.randint(96, 150)
+        pygame.draw.ellipse(peb, (v + 6, v + 4, v - 4), (x, y, rx * 2, ry * 2))
+        pygame.draw.ellipse(peb, (v + 22, v + 22, v + 16), (x + rx * 0.3, y + ry * 0.2, rx, ry))
+    tex = pygame.surfarray.array3d(peb).transpose(1, 0, 2).astype(np.float32)[..., 0]
+    tex = _box_blur(_box_blur(tex, 1), 1)
+    tex = np.repeat(np.repeat(tex, 2, axis=0), 2, axis=1)
+    tex = _box_blur(tex, 1)
+    th, tw = tex.shape
+    full = np.full((h, w), 128.0, np.float32)
+    full[:th, :tw] = tex
+    img += ((full - 128.0) * 0.30)[..., None]
+
+    # Fade to black at the very edge so the projection has no hard rectangle.
+    edge_px = 0.07 * min(w, h)
+    ex = np.minimum(xx, w - 1 - xx)
+    ey = np.minimum(yy, h - 1 - yy)
+    f = np.clip(np.minimum(ex, ey) / edge_px, 0.0, 1.0)
+    f = (f * f * (3 - 2 * f))[..., None]
+    img *= f
+
+    arr = np.clip(img, 0, 255).astype(np.uint8).transpose(1, 0, 2)
+    pygame.surfarray.blit_array(surf, np.ascontiguousarray(arr))
+    return surf, WATER
+
+
+# ---------------------------------------------------------------------------- ripples
+class Ripple:
+    __slots__ = ("x", "y", "r", "speed", "age", "life", "strength", "base")
+
+    def __init__(self, x, y, strength, base, gain=1.0):
+        self.x, self.y = x, y
+        self.strength = strength * gain
+        self.r = 2.0
+        self.speed = 55 + 75 * math.sqrt(strength)
+        self.age = 0.0
+        self.life = 1.4 + 1.6 * strength
+        self.base = base
+
+    def update(self, dt):
+        self.age += dt
+        self.r += self.speed * dt
+        self.speed *= max(0.0, 1.0 - dt * 0.35)
+        return self.age < self.life
+
+    def draw(self, surf):
+        fade = (1.0 - self.age / self.life)
+        a0 = self.strength * fade * math.sqrt(fade)
+        rings = 3 if self.strength > 0.45 else 2
+        for k in range(rings):
+            rr = self.r - k * 13
+            if rr < 2:
+                break
+            a = a0 * (1.0 - k * 0.32)
+            if a < 0.04:
+                continue
+            pygame.draw.circle(surf, mix(self.base, RING, min(1.0, a)), (self.x, self.y), rr, 2 if a > 0.3 else 1)
+
+
+# ---------------------------------------------------------------------------- lily pads
+def make_pad_sprite(radius, rng, lotus):
+    size = int(radius * 2 + 6)
+    c = size / 2
+    pad = pygame.Surface((size, size), pygame.SRCALPHA)
+    green = (rng.randint(46, 66), rng.randint(110, 136), rng.randint(46, 62))
+    pygame.draw.circle(pad, mix(green, (0, 0, 0), 0.25), (c, c), radius)
+    pygame.draw.circle(pad, green, (c, c), radius - 2)
+    # Veins
+    vein = mix(green, (0, 0, 0), 0.18)
+    for k in range(9):
+        a = 0.35 + k * (math.tau - 0.7) / 8
+        pygame.draw.line(pad, vein, (c, c), (c + math.cos(a) * radius * 0.9, c + math.sin(a) * radius * 0.9), 1)
+    pygame.draw.circle(pad, mix(green, (255, 255, 255), 0.18), (c - radius * 0.25, c - radius * 0.3), radius * 0.35, 2)
+    # Notch (a wedge cut to the centre)
+    notch = [(c, c), (c + radius + 4, c - radius * 0.22), (c + radius + 4, c + radius * 0.22)]
+    pygame.draw.polygon(pad, (0, 0, 0, 0), notch)
+    if lotus:
+        fx, fy = c - radius * 0.2, c + radius * 0.15
+        pink = (246, rng.randint(150, 180), rng.randint(190, 210))
+        for k in range(8):
+            a = k * math.tau / 8
+            px, py = fx + math.cos(a) * radius * 0.22, fy + math.sin(a) * radius * 0.22
+            pygame.draw.circle(pad, mix(pink, (255, 255, 255), 0.15 if k % 2 else 0.0), (px, py), radius * 0.17)
+        pygame.draw.circle(pad, (250, 214, 96), (fx, fy), radius * 0.11)
+    shadow = pad.copy()
+    shadow.fill((0, 0, 0, 255), special_flags=pygame.BLEND_RGBA_MIN)
+    shadow.fill((255, 255, 255, 80), special_flags=pygame.BLEND_RGBA_MIN)
+    return pad, shadow
+
+
+class LilyPad:
+    def __init__(self, x, y, radius, rng, lotus):
+        self.x, self.y, self.radius = x, y, radius
+        self.vx = rng.uniform(-3, 3)
+        self.vy = rng.uniform(-3, 3)
+        self.angle = rng.uniform(0, 360)
+        self.spin = rng.uniform(-2.0, 2.0)
+        self.sprite, self.shadow = make_pad_sprite(radius, rng, lotus)
+        self._cache_angle = None
+        self._rot = self._rot_shadow = None
+
+    def push(self, sx, sy, amount):
+        dx, dy = self.x - sx, self.y - sy
+        d = math.hypot(dx, dy) or 1.0
+        self.vx += dx / d * amount
+        self.vy += dy / d * amount
+        self.spin += amount * 0.15 * (1 if dx * dy > 0 else -1)
+
+    def update(self, dt, w, h, rng):
+        self.vx += rng.gauss(0, 1) * dt * 1.5
+        self.vy += rng.gauss(0, 1) * dt * 1.5
+        damp = max(0.0, 1.0 - dt * 0.4)
+        self.vx *= damp
+        self.vy *= damp
+        self.spin *= max(0.0, 1.0 - dt * 0.2)
+        self.x += self.vx * dt
+        self.y += self.vy * dt
+        self.angle = (self.angle + self.spin * dt) % 360
+        m = self.radius + 0.05 * min(w, h)
+        if self.x < m:
+            self.vx += (m - self.x) * dt * 2
+        if self.x > w - m:
+            self.vx -= (self.x - (w - m)) * dt * 2
+        if self.y < m:
+            self.vy += (m - self.y) * dt * 2
+        if self.y > h - m:
+            self.vy -= (self.y - (h - m)) * dt * 2
+
+    def speed(self):
+        return math.hypot(self.vx, self.vy)
+
+    def draw_shadow(self, surf):
+        self._rotate()
+        r = self._rot_shadow.get_rect(center=(self.x + 6, self.y + 8))
+        surf.blit(self._rot_shadow, r)
+
+    def draw(self, surf):
+        self._rotate()
+        surf.blit(self._rot, self._rot.get_rect(center=(self.x, self.y)))
+
+    def _rotate(self):
+        if self._cache_angle is None or abs(self.angle - self._cache_angle) > 1.5:
+            self._rot = pygame.transform.rotozoom(self.sprite, self.angle, 1.0)
+            self._rot_shadow = pygame.transform.rotozoom(self.shadow, self.angle, 1.0)
+            self._cache_angle = self.angle
+
+
+# ---------------------------------------------------------------------------- the pond
+class Pond:
+    MAX_RIPPLES = 40
+
+    def __init__(self, size, cfg, seed=None):
+        self.w, self.h = size
+        pc, bc = cfg["pond"], cfg["behaviour"]
+        self.rng = random.Random(seed)
+        self.style = pc["style"]
+        self.bg, self.water = make_background(self.w, self.h, self.style, self.rng)
+        self.shadows = self.style != "dark"
+        self.margin = 0.08 * min(self.w, self.h)
+        self.scare_radius = float(bc["scare_radius"])
+        self.calm_seconds = float(bc["calm_seconds"])
+        self.footstep = float(bc["footstep_spacing"])
+        self.curiosity = float(bc["curiosity"])
+        self.attract_range = 0.55 * max(self.w, self.h)
+        self.threats = []
+        self.calm_spots = []
+        self.ripples = []
+
+        unit = min(self.w, self.h) / 540.0  # sizes are tuned for a 960x540 canvas
+        rng = self.rng
+        self.fish = []
+        for _ in range(int(pc["fish"])):
+            length = rng.uniform(95, 165) * unit * float(pc["fish_size"])
+            self.fish.append(Koi(rng.uniform(0.2, 0.8) * self.w, rng.uniform(0.2, 0.8) * self.h, length, rng))
+        if self.style == "dark":
+            # A projector can't show black: lift black koi to charcoal so they stay visible.
+            lift = (74, 74, 80)
+            for f in self.fish:
+                f.base = lift if f.base == BLACK else f.base
+                f.patches = [(t, o, r, lift if c == BLACK else c) for (t, o, r, c) in f.patches]
+        self.pads = []
+        for i in range(int(pc["lily_pads"])):
+            r = rng.uniform(24, 46) * unit
+            self.pads.append(LilyPad(rng.uniform(0.12, 0.88) * self.w, rng.uniform(0.12, 0.88) * self.h,
+                                     r, rng, lotus=bool(pc["lotus"]) and i % 3 == 0))
+
+    # -- events -----------------------------------------------------------------
+    def bg_color_at(self, x, y):
+        xi = int(min(self.w - 1, max(0, x)))
+        yi = int(min(self.h - 1, max(0, y)))
+        c = self.bg.get_at((xi, yi))
+        return (c[0], c[1], c[2])
+
+    def add_ripple(self, x, y, strength, scare=True):
+        if len(self.ripples) >= self.MAX_RIPPLES:
+            self.ripples.pop(0)
+        self.ripples.append(Ripple(x, y, strength, self.bg_color_at(x, y), 1.0 if self.shadows else 1.5))
+        if scare:
+            radius = self.scare_radius * (0.5 + 0.6 * strength)
+            for f in self.fish:
+                d = math.hypot(f.x - x, f.y - y)
+                if d < radius:
+                    f.scare(x, y, strength * (1.0 - d / radius))
+            for p in self.pads:
+                d = math.hypot(p.x - x, p.y - y)
+                if d < radius:
+                    p.push(x, y, 25 * strength * (1.0 - d / radius))
+
+    def self_motion_near(self, x, y):
+        """True if (x, y) is somewhere our own projection is changing (fish, ripples, drifting pads)."""
+        for f in self.fish:
+            bx, by = f.body_point()
+            if (bx - x) ** 2 + (by - y) ** 2 < (f.length * 0.75) ** 2:
+                return True
+        for r in self.ripples:
+            d = math.hypot(r.x - x, r.y - y)
+            if abs(d - r.r) < 35 + r.speed * 0.3 or d < 30:
+                return True
+        for p in self.pads:
+            if p.speed() > 8 and (p.x - x) ** 2 + (p.y - y) ** 2 < (p.radius * 1.4) ** 2:
+                return True
+        return False
+
+    # -- simulation ---------------------------------------------------------------
+    def update(self, dt, people, now):
+        threats, calm = [], []
+        for p in people:
+            speed = math.hypot(p.vx, p.vy)
+            if p.is_new:
+                self.add_ripple(p.x, p.y, 0.9)
+                p.is_new = False
+            if now - p.still_since >= self.calm_seconds:
+                calm.append((p.x, p.y, p.r + 45))
+                threats.append((p.x, p.y, p.r + 20, 0.6))  # don't swim into feet
+            else:
+                s = min(1.0, 0.3 + speed / 240.0)
+                threats.append((p.x, p.y, p.r + self.scare_radius * (0.5 + 0.6 * s), s))
+            if p.travel >= self.footstep:
+                p.travel = 0.0
+                self.add_ripple(p.x + self.rng.uniform(-6, 6), p.y + self.rng.uniform(-6, 6), 0.55)
+        self.threats, self.calm_spots = threats, calm
+
+        for f in self.fish:
+            f.update(dt, self)
+        self.ripples = [r for r in self.ripples if r.update(dt)]
+        for p in self.pads:
+            p.update(dt, self.w, self.h, self.rng)
+
+    def draw(self, surf):
+        surf.blit(self.bg, (0, 0))
+        fish = sorted(self.fish, key=lambda f: -f.depth)  # deepest first
+        for f in fish:
+            f.prepare()
+        if self.shadows:
+            for f in fish:
+                f.draw_shadow(surf, SHADOW)
+        for f in fish:
+            f.draw(surf, self.water)
+        for r in self.ripples:
+            r.draw(surf)
+        if self.shadows:
+            for p in self.pads:
+                p.draw_shadow(surf)
+        for p in self.pads:
+            p.draw(surf)

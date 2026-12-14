@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+# Koi Pond installer for Raspberry Pi OS Lite (Bookworm or Trixie).
+#
+#   curl -fsSL https://raw.githubusercontent.com/DanielLGray/koi-pond/main/install.sh | bash
+#
+# Run it again any time to update. Options (environment variables):
+#   KOI_REPO=<git url>       install from a fork   (default: https://github.com/DanielLGray/koi-pond.git)
+#   KOI_BRANCH=<branch>      (default: main)
+#   KOI_USER=<user>          user the pond runs as (default: whoever runs the installer)
+#   KOI_HDMI=1920x1080@60    force this HDMI mode at boot (for projectors that are off when the Pi boots)
+#   KOI_NO_START=1           install but don't start the service
+#
+# Everything is wrapped in main() so a half-downloaded script never runs.
+
+set -euo pipefail
+
+main() {
+  local REPO="${KOI_REPO:-https://github.com/DanielLGray/koi-pond.git}"
+  local BRANCH="${KOI_BRANCH:-main}"
+  local PREFIX=/opt/koi-pond
+  local CONF_DIR=/etc/koi-pond
+  local STATE_DIR=/var/lib/koi-pond
+  local UNIT=/etc/systemd/system/koi-pond.service
+
+  if [ -t 1 ]; then B=$'\e[1m'; G=$'\e[32m'; Y=$'\e[33m'; R=$'\e[31m'; N=$'\e[0m'; else B="" G="" Y="" R="" N=""; fi
+  say()  { printf '%s==>%s %s\n' "$G" "$N" "$*"; }
+  warn() { printf '%s!!%s  %s\n' "$Y" "$N" "$*" >&2; }
+  die()  { printf '%sxx%s  %s\n' "$R" "$N" "$*" >&2; exit 1; }
+
+  command -v apt-get >/dev/null || die "This installer needs Raspberry Pi OS (apt-get not found)."
+  local model=""
+  [ -r /proc/device-tree/model ] && model=$(tr -d '\0' </proc/device-tree/model)
+  case "$model" in
+    *"Raspberry Pi"*) say "Installing Koi Pond on: $model" ;;
+    *) warn "This doesn't look like a Raspberry Pi ($model) - continuing anyway." ;;
+  esac
+
+  local SUDO=""
+  if [ "$(id -u)" -ne 0 ]; then
+    command -v sudo >/dev/null || die "Please install sudo or run as root with KOI_USER=<user>."
+    SUDO=sudo
+  fi
+
+  local RUN_USER="${KOI_USER:-${SUDO_USER:-$(id -un)}}"
+  [ "$RUN_USER" = root ] && die "Don't run the pond as root. Run the installer as your normal user (e.g. pi), or set KOI_USER=<user>."
+  id "$RUN_USER" >/dev/null 2>&1 || die "User '$RUN_USER' doesn't exist."
+  local RUN_GROUP
+  RUN_GROUP=$(id -gn "$RUN_USER")
+  say "The pond will run as user '$RUN_USER'."
+
+  # ------------------------------------------------------------------ packages
+  say "Installing packages (this takes a while on a Pi 3A+)..."
+  $SUDO apt-get update -q
+  $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+    git ca-certificates python3 python3-numpy python3-pygame
+  # Camera stack. --no-install-recommends keeps the desktop/Qt bits off a Lite image.
+  if ! $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends python3-picamera2; then
+    warn "python3-picamera2 didn't install - the pond will run without the camera."
+  fi
+  if ! $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -q imx500-all; then
+    warn "imx500-all (AI Camera firmware + models) didn't install - use detector = \"motion\" or fix apt."
+  fi
+  # GPU (KMS/EGL/GLES) + a font for on-screen messages. Best effort: names vary between releases.
+  local p
+  for p in libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri libgbm1 fonts-freefont-ttf; do
+    $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends "$p" >/dev/null 2>&1 \
+      || warn "optional package $p not available (usually fine)"
+  done
+
+  # ------------------------------------------------------------------ code
+  if [ -d "$PREFIX/.git" ]; then
+    say "Updating $PREFIX"
+    $SUDO git -C "$PREFIX" remote set-url origin "$REPO"
+    $SUDO git -C "$PREFIX" fetch -q --depth 1 origin "$BRANCH"
+    $SUDO git -C "$PREFIX" reset -q --hard FETCH_HEAD
+  else
+    say "Downloading $REPO ($BRANCH) to $PREFIX"
+    $SUDO rm -rf "$PREFIX"
+    $SUDO git clone -q --depth 1 --branch "$BRANCH" "$REPO" "$PREFIX"
+  fi
+  $SUDO chmod 755 "$PREFIX/bin/koi-pond"
+  $SUDO ln -sf "$PREFIX/bin/koi-pond" /usr/local/bin/koi-pond
+
+  $SUDO install -d -m 755 "$CONF_DIR"
+  if [ ! -f "$CONF_DIR/config.toml" ]; then
+    $SUDO install -m 644 "$PREFIX/config.example.toml" "$CONF_DIR/config.toml"
+    say "Created $CONF_DIR/config.toml"
+  else
+    say "Kept your existing $CONF_DIR/config.toml"
+  fi
+  $SUDO install -d -o "$RUN_USER" -g "$RUN_GROUP" -m 755 "$STATE_DIR"
+
+  # ------------------------------------------------------------------ permissions
+  local groups="" g
+  for g in video render input; do
+    if getent group "$g" >/dev/null; then
+      groups="$groups $g"
+      $SUDO usermod -aG "$g" "$RUN_USER"
+    fi
+  done
+
+  # ------------------------------------------------------------------ service
+  say "Installing systemd service"
+  sed -e "s|@USER@|$RUN_USER|g" -e "s|@GROUP@|$RUN_GROUP|g" -e "s|@GROUPS@|${groups# }|g" \
+    "$PREFIX/systemd/koi-pond.service" | $SUDO tee "$UNIT" >/dev/null
+  $SUDO systemctl daemon-reload
+  $SUDO systemctl enable -q koi-pond.service
+
+  # ------------------------------------------------------------------ optional HDMI forcing
+  if [ -n "${KOI_HDMI:-}" ]; then
+    local cmdline=/boot/firmware/cmdline.txt
+    [ -f "$cmdline" ] || cmdline=/boot/cmdline.txt
+    if [ -f "$cmdline" ]; then
+      [ -f "$cmdline.koi-backup" ] || $SUDO cp "$cmdline" "$cmdline.koi-backup"
+      $SUDO sed -i -E "s/ ?video=HDMI-A-1:[^ ]*//; s/\$/ video=HDMI-A-1:${KOI_HDMI}D/" "$cmdline"
+      say "Forced HDMI mode $KOI_HDMI in $cmdline (backup: $cmdline.koi-backup). Takes effect after reboot."
+    else
+      warn "Couldn't find cmdline.txt; KOI_HDMI ignored."
+    fi
+  fi
+
+  # ------------------------------------------------------------------ checks
+  say "Checking..."
+  if $SUDO env PYGAME_HIDE_SUPPORT_PROMPT=1 python3 -c "import pygame, numpy" >/dev/null 2>&1; then
+    printf '   pygame + numpy ............ ok\n'
+  else
+    warn "pygame/numpy import failed - see 'koi-pond doctor'"
+  fi
+  if python3 -c "from picamera2.devices import IMX500" 2>/dev/null; then
+    printf '   picamera2 + IMX500 ......... ok\n'
+  else
+    warn "picamera2 IMX500 support didn't import - see 'koi-pond doctor'"
+  fi
+  if command -v rpicam-hello >/dev/null; then
+    if timeout 20 rpicam-hello --list-cameras 2>/dev/null | grep -qi imx500; then
+      printf '   AI Camera (imx500) ......... found\n'
+    else
+      warn "No IMX500 camera seen yet. Check the ribbon cable, then reboot."
+    fi
+  fi
+
+  if [ -z "${KOI_NO_START:-}" ]; then
+    $SUDO systemctl restart koi-pond.service || warn "Service didn't start - run 'koi-pond logs'"
+  fi
+
+  cat <<EOF
+
+${B}Koi Pond is installed.${N}
+
+  1. Reboot once so the camera firmware and permissions load:   sudo reboot
+  2. With the projector on and the floor clear, line up camera + projector:
+        koi-pond calibrate
+  3. Watch the logs / tweak settings:
+        koi-pond logs        koi-pond config        koi-pond doctor
+
+  Other commands: koi-pond preview | demo | test-camera | update | uninstall
+
+EOF
+}
+
+main "$@"

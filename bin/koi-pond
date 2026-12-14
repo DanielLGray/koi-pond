@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# koi-pond - manage the koi pond on this Raspberry Pi.
+set -euo pipefail
+
+APP=/opt/koi-pond
+SERVICE=koi-pond
+CONFIG=/etc/koi-pond/config.toml
+STATE=/var/lib/koi-pond
+REPO_RAW="https://raw.githubusercontent.com/DanielLGray/koi-pond/main/install.sh"
+
+usage() {
+  cat <<EOF
+Usage: koi-pond <command>
+
+  status        is it running?
+  logs          follow the log (Ctrl+C to stop)
+  start | stop | restart
+  calibrate     line up the camera with the projection (floor clear, projector on)
+  preview       run in the foreground with detections + fps drawn on the floor
+  demo          run with pretend visitors (no camera) to check the projector
+  test-camera   print what the camera detects, in the terminal
+  config        edit $CONFIG, then restart
+  doctor        check camera, display, packages and permissions
+  update        pull the latest code and restart
+  uninstall     remove the service and code (--purge also removes config + calibration)
+EOF
+}
+
+svc_user() { systemctl show -p User --value "$SERVICE" 2>/dev/null || true; }
+
+# Run the app as the service user, from the app folder, with the same settings as the service.
+as_pond_user() {
+  local u
+  u=$(svc_user)
+  cd "$APP"
+  if [ -z "$u" ] || [ "$u" = "$(id -un)" ]; then
+    env STATE_DIRECTORY="$STATE" KOI_CONFIG="$CONFIG" python3 -m koipond "$@"
+  else
+    sudo -u "$u" env STATE_DIRECTORY="$STATE" KOI_CONFIG="$CONFIG" python3 -m koipond "$@"
+  fi
+}
+
+RESUME=0
+pause_service() {
+  if systemctl is-active --quiet "$SERVICE"; then
+    echo "(pausing the $SERVICE service; it restarts when you're done)"
+    sudo systemctl stop "$SERVICE"
+    RESUME=1
+  fi
+  trap resume_service EXIT
+}
+resume_service() {
+  if [ "$RESUME" = 1 ]; then
+    sudo systemctl start "$SERVICE"
+    RESUME=0
+  fi
+}
+
+check() { # check <label> <command...>
+  local label=$1; shift
+  if "$@" >/dev/null 2>&1; then printf '  [ok]   %s\n' "$label"; else printf '  [FAIL] %s\n' "$label"; fi
+}
+
+doctor() {
+  echo "Koi Pond doctor"
+  printf '  model: %s\n' "$( { tr -d '\0' </proc/device-tree/model; } 2>/dev/null || echo unknown)"
+  # shellcheck source=/dev/null
+  printf '  os:    %s\n' "$(. /etc/os-release && echo "$PRETTY_NAME")"
+  local u; u=$(svc_user); printf '  user:  %s (groups: %s)\n' "${u:-?}" "$(id -nG "${u:-$(id -un)}" 2>/dev/null)"
+  check "code in $APP" test -f "$APP/koipond/app.py"
+  check "config $CONFIG" test -f "$CONFIG"
+  check "python3 imports pygame + numpy" python3 -c "import pygame, numpy"
+  check "python3 imports picamera2 IMX500" python3 -c "from picamera2.devices import IMX500"
+  check "IMX500 model files" bash -c "ls /usr/share/imx500-models/*.rpk"
+  check "GPU display device (/dev/dri)" bash -c "ls /dev/dri/card*"
+  check "HDMI connected" bash -c "grep -qx connected /sys/class/drm/card*-HDMI-A-1/status"
+  check "calibration saved" test -f "$STATE/calibration.json"
+  check "service enabled" systemctl is-enabled --quiet "$SERVICE"
+  check "service running" systemctl is-active --quiet "$SERVICE"
+  if command -v rpicam-hello >/dev/null; then
+    echo "  cameras:"
+    timeout 20 rpicam-hello --list-cameras 2>&1 | sed 's/^/    /' | head -8 || true
+  fi
+  echo "  free memory: $(free -m | awk '/Mem:/ {print $7}') MB available"
+  echo "  last log lines:"
+  journalctl -u "$SERVICE" -n 8 --no-pager 2>/dev/null | sed 's/^/    /' || true
+}
+
+cmd=${1:-help}
+[ $# -gt 0 ] && shift
+case "$cmd" in
+  status) systemctl status "$SERVICE" --no-pager || true ;;
+  logs) journalctl -u "$SERVICE" -f -n 100 2>/dev/null || sudo journalctl -u "$SERVICE" -f -n 100 ;;
+  start | stop | restart) sudo systemctl "$cmd" "$SERVICE" ;;
+  calibrate) pause_service; as_pond_user calibrate "$@" ;;
+  preview) pause_service; echo "Ctrl+C to stop"; as_pond_user run --debug "$@" ;;
+  demo) pause_service; echo "Ctrl+C to stop"; as_pond_user run --demo --debug "$@" ;;
+  test-camera) pause_service; as_pond_user test-camera "$@" ;;
+  config) sudo "${EDITOR:-nano}" "$CONFIG" && sudo systemctl restart "$SERVICE" && echo "Restarted with the new config." ;;
+  doctor) doctor ;;
+  update)
+    sudo git -C "$APP" fetch -q --depth 1 origin main
+    sudo git -C "$APP" reset -q --hard FETCH_HEAD
+    sudo systemctl restart "$SERVICE"
+    echo "Updated to $(sudo git -C "$APP" log -1 --format='%h %s') and restarted."
+    echo "(For package or service changes, re-run the installer: curl -fsSL $REPO_RAW | bash)"
+    ;;
+  uninstall)
+    read -r -p "Remove Koi Pond from this Pi? [y/N] " ans </dev/tty
+    [[ "$ans" =~ ^[Yy] ]] || exit 0
+    sudo systemctl disable --now "$SERVICE" 2>/dev/null || true
+    sudo rm -f /etc/systemd/system/koi-pond.service /usr/local/bin/koi-pond
+    sudo systemctl daemon-reload
+    sudo rm -rf "$APP"
+    if [ "${1:-}" = "--purge" ]; then sudo rm -rf /etc/koi-pond "$STATE"; fi
+    echo "Removed. (apt packages were left installed.)"
+    ;;
+  help | -h | --help) usage ;;
+  *) usage; exit 1 ;;
+esac
