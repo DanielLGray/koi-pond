@@ -69,7 +69,7 @@ def test_config_types_and_ranges_are_checked(tmp_path, caplog):
     with caplog.at_level(logging.WARNING):
         c = config.load(str(p))
     assert c["pond"]["fish"] == 12 and isinstance(c["pond"]["fish"], int)
-    assert c["pond"]["fish_size"] == 1.0          # bad type -> default
+    assert c["pond"]["fish_size"] == config.load("/nonexistent")["pond"]["fish_size"]  # bad type -> default
     assert c["pond"]["style"] == "water"          # bad choice -> default
     assert c["pond"]["fish_brightness"] == 2.0    # clamped
     assert c["camera"]["classes"] == ["person"]   # string -> list

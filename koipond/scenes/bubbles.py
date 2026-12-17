@@ -17,20 +17,24 @@ RADII = (12, 17, 24, 33, 45, 60)   # at 960x540; the biggest two split when popp
 HUES = 6                           # colour variants per size, cycled for a shimmer
 
 
-def bubble_sprite(r, hue0):
+def bubble_sprite(r, hue0, boost=1.0):
+    """boost > 1 (dark floors): thicker, brighter rim and a little more body, so it reads on wood."""
     pad = 3
     size = int(2 * r + 2 * pad)
     c = size / 2
     s = pygame.Surface((size, size), pygame.SRCALPHA)
-    pygame.draw.circle(s, (140, 180, 255, 22), (c, c), r)               # faint film
-    pygame.draw.circle(s, (210, 230, 255, 28), (c, c), r * 0.78, max(1, int(r / 10)))
+    pygame.draw.circle(s, (140, 180, 255, int(min(90, 22 * boost))), (c, c), r)               # film
+    pygame.draw.circle(s, (210, 230, 255, int(min(120, 28 * boost))), (c, c), r * 0.78, max(1, int(r / 10)))
     n = 40
-    width = max(2, int(r / 11))
+    width = max(2, int(r / 11 * boost))
     for k in range(n):
         a0, a1 = k / n * TAU, (k + 1.15) / n * TAU
         hue = (hue0 + k / n + 0.18 * math.sin(3 * a0)) % 1.0
         rr, gg, bb = colorsys.hsv_to_rgb(hue, 0.55, 1.0)
         alpha = int(110 + 110 * (0.5 + 0.5 * math.cos(a0 - 3.9)))      # brighter toward the light
+        if boost > 1:
+            alpha = min(255, int(alpha * 1.25 + 40))
+            rr, gg, bb = (rr * 0.6 + 0.4, gg * 0.6 + 0.4, bb * 0.6 + 0.4)  # paler = brighter on wood
         pygame.draw.line(s, (int(rr * 255), int(gg * 255), int(bb * 255), alpha),
                          (c + math.cos(a0) * r, c + math.sin(a0) * r),
                          (c + math.cos(a1) * r, c + math.sin(a1) * r), width)
@@ -70,7 +74,9 @@ class Bubbles(Scene):
         self.show_score = bool(bc["show_score"])
         k = self.unit * float(bc["size"])
         self.radii = [r * k for r in RADII]
-        self.sprites = [[bubble_sprite(r, h / HUES) for h in range(HUES)] for r in self.radii]
+        boost = float(cfg["display"]["line_scale"]) if cfg["display"]["outline"] else 1.0
+        self.sprites = [[bubble_sprite(r, h / HUES, boost) for h in range(HUES)] for r in self.radii]
+        self.minimal = cfg["display"]["backdrop"] == "minimal"
         self.bg, self.bg_color = self._background()
         self.bubbles = []
         self.pops = []
@@ -92,6 +98,8 @@ class Bubbles(Scene):
         img *= (0.8 + 0.4 * noise(w, h, 7, rng))[..., None]
         stars = rng.random((h, w)) > 0.9993  # a few faint specks of light
         img[stars] += 40
+        if self.cfg["display"]["backdrop"] == "minimal":
+            img *= 0.15  # on a dark floor the backdrop only greys the wood: let the floor show
         bg = to_surface(edge_fade(img))
         return bg, (10, 11, 28)
 
@@ -286,7 +294,9 @@ class Bubbles(Scene):
         if self.show_score and self.popped:
             from ..ui import text
 
-            text(surf, f"{self.popped} popped", (self.w - 18, 14), 26, (170, 190, 235), anchor="topright")
+            big = self.outline  # dark floor: bigger and brighter or it's lost in the grain
+            text(surf, f"{self.popped} popped", (self.w - 18 * self.unit, 14 * self.unit),
+                 int((40 if big else 26) * self.unit), (235, 240, 255) if big else (170, 190, 235), anchor="topright")
 
     # ------------------------------------------------------------------ interface
     def self_motion_near(self, x, y):

@@ -12,7 +12,7 @@ import math
 import numpy as np
 import pygame
 
-from .common import Path, Scene, edge_fade, local, mix, noise, to_surface
+from .common import Path, Scene, edge_fade, local, lw, mix, noise, to_surface
 
 # Control points as fractions of the canvas (a flowing circuit with a hairpin and an S-bend)
 CIRCUIT = [(0.10, 0.50), (0.13, 0.24), (0.28, 0.13), (0.47, 0.18), (0.58, 0.36), (0.69, 0.21),
@@ -22,12 +22,17 @@ COLORS = [(220, 40, 40), (40, 110, 230), (250, 200, 30), (40, 190, 90), (240, 12
           (230, 230, 230), (40, 200, 210), (150, 90, 40), (120, 120, 255), (255, 120, 160), (90, 90, 90)]
 
 
-def car_sprite(L, W, color, shadow=False):
-    s = pygame.Surface((int(L + 4), int(W + 4)), pygame.SRCALPHA)
-    o = 2
+def car_sprite(L, W, color, shadow=False, rim=0):
+    pad = 2 + rim
+    s = pygame.Surface((int(L + 2 * pad), int(W + 2 * pad)), pygame.SRCALPHA)
+    o = pad
     if shadow:
         pygame.draw.rect(s, (0, 0, 0, 90), (o, o + W * 0.08, L, W * 0.84), border_radius=int(W * 0.3))
         return s
+    if rim:  # a pale halo round the whole car (wheels and wings included) for dark floors
+        halo = (235, 235, 235)
+        pygame.draw.rect(s, halo, (o - rim, o - rim, L + 2 * rim, W + 2 * rim), border_radius=int(W * 0.3))
+        pygame.draw.rect(s, (24, 24, 26), (o, o, L, W), border_radius=int(W * 0.25))
     dark = mix(color, (0, 0, 0), 0.45)
     tyre = (22, 22, 24)
     tw, th = L * 0.2, W * 0.24
@@ -94,7 +99,9 @@ class Race(Scene):
                       self.lanes[i % 2], (300 + self.rng.uniform(-25, 25)) * u)
             car.skill = self.rng.uniform(0.9, 1.06)
             self.cars.append(car)
-            self.sprites.append((car_sprite(self.car_l, self.car_w, col), car_sprite(self.car_l, self.car_w, col, True)))
+            rim = lw(self, 1.2) if self.outline else 0
+            self.sprites.append((car_sprite(self.car_l, self.car_w, col, rim=rim),
+                                 car_sprite(self.car_l, self.car_w, col, True, rim)))
         self.lights = 0.0                     # start-light sequence clock
         self.started = False
         self.counters = {"laps": 0, "overtakes": 0, "spins": 0, "dodges": 0, "stops_for_people": 0}
@@ -121,13 +128,13 @@ class Race(Scene):
         xx = np.arange(w)[None, :].astype(np.float32)
         stripes = (np.sin(xx / (38 * u) * math.pi) > 0).astype(np.float32)
         img = np.zeros((h, w, 3), np.float32)
-        img[...] = np.array([18, 46, 22], np.float32)
+        img[...] = np.array([18, 46, 22], np.float32) * (0.0 if self.minimal else 1.0)
         img *= (0.85 + 0.12 * stripes)[..., None]
         img *= (0.8 + 0.35 * noise(w, h, 10, rng))[..., None]
         surf = to_surface(edge_fade(img, 0.04))
 
         # Trees and tyre stacks on the grass, away from the track
-        for _ in range(60):
+        for _ in range(0 if self.minimal else 60):
             x, y = rng.uniform(0.03, 0.97) * w, rng.uniform(0.05, 0.95) * h
             if p.nearest(x, y)[2] < self.hw + 40 * u:
                 continue
@@ -138,12 +145,16 @@ class Race(Scene):
 
         pts = p.polyline(every=2)
         # Run-off (grey border), asphalt, then markings
+        # On a dark floor the road is lit (so it shows as a lighter band) and the rest stays black
+        road = (96, 98, 104) if self.minimal else (44, 46, 50)
+        if not self.minimal:
+            for x, y in pts:
+                pygame.draw.circle(surf, (78, 80, 84), (x, y), self.hw + 6 * u)
         for x, y in pts:
-            pygame.draw.circle(surf, (78, 80, 84), (x, y), self.hw + 6 * u)
-        for x, y in pts:
-            pygame.draw.circle(surf, (44, 46, 50), (x, y), self.hw)
+            pygame.draw.circle(surf, road, (x, y), self.hw)
+        edge = (240, 240, 240) if self.minimal else (200, 200, 200)
         for side in (1, -1):
-            pygame.draw.lines(surf, (200, 200, 200), True, p.polyline(side * (self.hw - 4 * u), 2), max(2, int(2 * u)))
+            pygame.draw.lines(surf, edge, True, p.polyline(side * (self.hw - 4 * u), 2), max(2, lw(self, 2)))
         # Kerbs (red/white) on the outside of corners
         k = int(10 * u / p.step) or 1
         for i in range(0, p.n, k):
@@ -162,7 +173,8 @@ class Race(Scene):
         # Dashed centre line
         dash = int(16 * u / p.step)
         for i in range(0, p.n - dash, dash * 2):
-            pygame.draw.line(surf, (120, 120, 120), (p.xs[i], p.ys[i]), (p.xs[i + dash], p.ys[i + dash]), 1)
+            pygame.draw.line(surf, (200, 200, 200) if self.minimal else (120, 120, 120),
+                             (p.xs[i], p.ys[i]), (p.xs[i + dash], p.ys[i + dash]), lw(self, 1))
         # Chequered start/finish line at s = 0
         cells = 8
         cw = 2 * self.hw / cells
@@ -320,7 +332,8 @@ class Race(Scene):
         u = self.unit
         for car in self.cars:
             spr, sh = self._rotated(car, car.a + car.spin_angle)
-            surf.blit(sh, sh.get_rect(center=(car.x + 3 * u, car.y + 4 * u)))
+            if not self.minimal:
+                surf.blit(sh, sh.get_rect(center=(car.x + 3 * u, car.y + 4 * u)))
             surf.blit(spr, spr.get_rect(center=(car.x, car.y)))
         if not self.started:  # five red lights, then lights out and go
             x0, y0, a = self.path.offset(20 * u, -(self.hw + 34 * u))  # on the infield side of the line
@@ -336,11 +349,15 @@ class Race(Scene):
             ranked = sorted(self.cars, key=lambda c: (c.laps, c.s), reverse=True)
             cx, cy = self.w * 0.42, self.h * 0.5
             if ranked:
-                text(surf, f"LAP {ranked[0].laps + 1}", (cx, cy - 34 * u), int(30 * u), (230, 230, 230))
+                k = 1.5 if self.outline else 1.0  # bigger on dark floors
+                text(surf, f"LAP {ranked[0].laps + 1}", (cx, cy - 34 * u * k), int(30 * u * k), (245, 245, 245))
                 for i, c in enumerate(ranked[:6]):
-                    x = cx + (i - (min(6, len(ranked)) - 1) / 2) * 22 * u
-                    pygame.draw.rect(surf, c.color, (x - 8 * u, cy - 8 * u, 16 * u, 16 * u), border_radius=3)
-                    text(surf, str(i + 1), (x, cy + 18 * u), int(18 * u), (170, 170, 170))
+                    x = cx + (i - (min(6, len(ranked)) - 1) / 2) * 22 * u * k
+                    if self.outline:
+                        pygame.draw.rect(surf, (235, 235, 235), (x - 10 * u * k, cy - 10 * u * k, 20 * u * k, 20 * u * k),
+                                         border_radius=4)
+                    pygame.draw.rect(surf, c.color, (x - 8 * u * k, cy - 8 * u * k, 16 * u * k, 16 * u * k), border_radius=3)
+                    text(surf, str(i + 1), (x, cy + 18 * u * k), int(18 * u * k), (220, 220, 220) if self.outline else (170, 170, 170))
 
     # ------------------------------------------------------------------ interface
     def self_motion_near(self, x, y):

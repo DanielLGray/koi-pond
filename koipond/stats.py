@@ -266,6 +266,9 @@ def suggestions(s, config):
         tips.append("The camera has never been calibrated: run 'koi-pond calibrate'.")
     elif cal and (cal.get("rms_error_px") or 0) > 8:
         tips.append(f"Calibration error is high ({cal['rms_error_px']} px): run 'koi-pond calibrate' again.")
+    if cal and cal.get("contrast") and cal["contrast"] < 6:
+        tips.append(f"Measured contrast on the floor is only {cal['contrast']:.0f}:1: dim the room, make the image "
+                    "smaller (mount lower or zoom in), or put a light matte mat down. Then 'koi-pond calibrate' again.")
     return tips
 
 

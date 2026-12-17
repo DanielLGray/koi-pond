@@ -107,13 +107,15 @@ def make_background(w, h, style, rng, brightness=1.0):
 
 # ---------------------------------------------------------------------------- ripples
 class Ripple:
-    __slots__ = ("x", "y", "r", "speed", "age", "life", "strength", "base")
+    __slots__ = ("x", "y", "r", "speed", "age", "life", "strength", "base", "width", "spacing")
 
-    def __init__(self, x, y, strength, base, gain=1.0):
+    def __init__(self, x, y, strength, base, gain=1.0, unit=1.0, width=2, spacing=13.0):
         self.x, self.y = x, y
         self.strength = strength * gain
         self.r = 2.0
-        self.speed = 55 + 75 * math.sqrt(strength)
+        self.speed = (55 + 75 * math.sqrt(strength)) * unit
+        self.width = width
+        self.spacing = spacing
         self.age = 0.0
         self.life = 1.4 + 1.6 * strength
         self.base = base
@@ -129,23 +131,29 @@ class Ripple:
         a0 = self.strength * fade * math.sqrt(fade)
         rings = 3 if self.strength > 0.45 else 2
         for k in range(rings):
-            rr = self.r - k * 13
+            rr = self.r - k * self.spacing
             if rr < 2:
                 break
             a = a0 * (1.0 - k * 0.32)
             if a < 0.04:
                 continue
-            pygame.draw.circle(surf, mix(self.base, RING, min(1.0, a)), (self.x, self.y), rr, 2 if a > 0.3 else 1)
+            w = self.width if a > 0.3 else max(1, self.width - 1)
+            pygame.draw.circle(surf, mix(self.base, RING, min(1.0, a)), (self.x, self.y), rr, w)
 
 
 # ---------------------------------------------------------------------------- lily pads
-def make_pad_sprite(radius, rng, lotus):
+def make_pad_sprite(radius, rng, lotus, vivid=False):
     size = int(radius * 2 + 6)
     c = size / 2
     pad = pygame.Surface((size, size), pygame.SRCALPHA)
-    green = (rng.randint(46, 66), rng.randint(110, 136), rng.randint(46, 62))
-    pygame.draw.circle(pad, mix(green, (0, 0, 0), 0.25), (c, c), radius)
-    pygame.draw.circle(pad, green, (c, c), radius - 2)
+    if vivid:  # a light yellow-green with a pale rim reads on a brown floor; a dark green doesn't
+        green = (rng.randint(110, 140), rng.randint(190, 215), rng.randint(70, 95))
+        pygame.draw.circle(pad, mix(green, (255, 255, 255), 0.5), (c, c), radius)
+        pygame.draw.circle(pad, green, (c, c), radius - max(2, radius / 12))
+    else:
+        green = (rng.randint(46, 66), rng.randint(110, 136), rng.randint(46, 62))
+        pygame.draw.circle(pad, mix(green, (0, 0, 0), 0.25), (c, c), radius)
+        pygame.draw.circle(pad, green, (c, c), radius - 2)
     # Veins
     vein = mix(green, (0, 0, 0), 0.18)
     for k in range(9):
@@ -170,13 +178,13 @@ def make_pad_sprite(radius, rng, lotus):
 
 
 class LilyPad:
-    def __init__(self, x, y, radius, rng, lotus):
+    def __init__(self, x, y, radius, rng, lotus, vivid=False):
         self.x, self.y, self.radius = x, y, radius
         self.vx = rng.uniform(-3, 3)
         self.vy = rng.uniform(-3, 3)
         self.angle = rng.uniform(0, 360)
         self.spin = rng.uniform(-2.0, 2.0)
-        self.sprite, self.shadow = make_pad_sprite(radius, rng, lotus)
+        self.sprite, self.shadow = make_pad_sprite(radius, rng, lotus, vivid)
         self._cache_angle = None
         self._rot = self._rot_shadow = None
 
@@ -265,13 +273,17 @@ class Pond(Scene):
             for f in self.fish:
                 f.base = lift if f.base == BLACK else f.base
                 f.patches = [(t, o, r, lift if c == BLACK else c) for (t, o, r, c) in f.patches]
+        self.minimal = cfg["display"]["backdrop"] == "minimal"
+        self.ls = float(cfg["display"]["line_scale"])
+        rim = max(1.5, 1.3 * self.unit * self.ls) if cfg["display"]["outline"] else 0.0
         for f in self.fish:
             f.brightness = float(pc["fish_brightness"])
+            f.rim = rim
         self.pads = []
         for i in range(int(pc["lily_pads"])):
             r = rng.uniform(24, 46) * unit
             self.pads.append(LilyPad(rng.uniform(0.12, 0.88) * self.w, rng.uniform(0.12, 0.88) * self.h,
-                                     r, rng, lotus=bool(pc["lotus"]) and i % 3 == 0))
+                                     r, rng, lotus=bool(pc["lotus"]) and i % 3 == 0, vivid=bool(rim)))
 
     # -- scene interface ---------------------------------------------------------
     def poke(self, x, y):
@@ -298,7 +310,10 @@ class Pond(Scene):
     def add_ripple(self, x, y, strength, scare=True):
         if len(self.ripples) >= self.MAX_RIPPLES:
             self.ripples.pop(0)
-        self.ripples.append(Ripple(x, y, strength, self.bg_color_at(x, y), 1.0 if self.shadows else 1.5))
+        gain = (1.0 if self.shadows else 1.5) * (1.0 + 0.3 * (self.ls - 1.0))
+        self.ripples.append(Ripple(x, y, strength, self.bg_color_at(x, y), gain, self.unit,
+                                   max(1, int(round(2 * self.unit * self.ls))),
+                                   13 * self.unit * max(1.0, self.ls ** 0.5)))
         self.counters["ripples"] += 1
         if not scare:
             self.counters["gulps"] += 1
@@ -371,7 +386,7 @@ class Pond(Scene):
         fish = sorted(self.fish, key=lambda f: -f.depth)  # deepest first
         for f in fish:
             f.prepare()
-        if self.shadows:
+        if self.shadows and not self.minimal:  # a shadow can't show on an unlit floor
             for f in fish:
                 # Shadow = the local water colour, darkened (a fixed colour glows near the dark edges)
                 bx, by = f.body_point()
@@ -380,7 +395,7 @@ class Pond(Scene):
             f.draw(surf, self.water, self.aa)
         for r in self.ripples:
             r.draw(surf)
-        if self.shadows:
+        if self.shadows and not self.minimal:
             for p in self.pads:
                 p.draw_shadow(surf)
         for p in self.pads:

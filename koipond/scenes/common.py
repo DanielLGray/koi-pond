@@ -33,6 +33,11 @@ def scale(c, k):
     return (min(255, int(c[0] * k)), min(255, int(c[1] * k)), min(255, int(c[2] * k)))
 
 
+def lw(scene, px):
+    """A line width of px (at 960x540), scaled for resolution and the floor's line_scale."""
+    return max(1, int(round(px * scene.unit * scene.ls)))
+
+
 class Scene:
     """What every scene provides. Coordinates are canvas pixels (960x540 by default)."""
 
@@ -45,7 +50,11 @@ class Scene:
         self.rng = random.Random(seed)
         self.unit = min(self.w, self.h) / 540.0  # sizes are tuned for a 960x540 canvas
         self.calm_seconds = float(cfg["behaviour"]["calm_seconds"])
-        self.aa = bool(cfg["display"].get("antialias", False))
+        dc = cfg["display"]
+        self.aa = bool(dc.get("antialias", False))
+        self.outline = bool(dc.get("outline", False))       # light rims round moving things
+        self.ls = float(dc.get("line_scale", 1.0))          # line thickness multiplier
+        self.minimal = dc.get("backdrop", "full") == "minimal"  # black surround, lit functional bands
         self.counters = {}
         self.now = 0.0
 

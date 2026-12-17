@@ -16,6 +16,9 @@ log = logging.getLogger("koipond.config")
 DEFAULT_PATH = "/etc/koi-pond/config.toml"
 
 DEFAULTS = {
+    "floor": {
+        "surface": "hardwood",  # hardwood | dark | light | white: what you project onto (see surfaces.py)
+    },
     "scene": {
         "name": "koi",         # koi | bubbles | race | trains | bowling   (koi-pond scene <name> overrides)
         "playlist": [],        # e.g. ["koi", "bubbles", "trains"]: scenes to rotate through
@@ -28,6 +31,9 @@ DEFAULTS = {
         "fps": 30,             # the most frames per second to aim for
         "adaptive_fps": True,  # drop to 30/20 fps if the Pi can't keep up, and try again later
         "antialias": False,    # smooth edges on fish, trains, pins (costs a little CPU)
+        "outline": False,      # light rims round fish, cars, trains, balls (reads well on dark floors)
+        "line_scale": 1.0,     # thicker ripples, rails and markings (2 for wood floors)
+        "backdrop": "full",    # "full" scenery, or "minimal": black surround, lit road/track bed only
         "flip_x": False,       # mirror if the image comes out reversed
         "flip_y": False,
     },
@@ -76,6 +82,7 @@ DEFAULTS = {
     },
     "bowling": {
         "mode": "game",        # "game" = virtual pins + scoring; "spots" = lane + numbered pin dots for real pins
+        "lane": "wood",        # "wood" = projected wooden lane; "lines" = just the markings (your floor is the lane)
         "attract": True,       # roll a demo ball now and then when nobody is playing
     },
     "debug": {
@@ -99,7 +106,9 @@ DEFAULTS = {
 CHOICES = {("pond", "style"): ("water", "dark"), ("camera", "detector"): ("ai", "motion"),
            ("display", "profile"): ("auto", "pi4", "pi5", "pi3", "desktop"),
            ("scene", "name"): ("koi", "bubbles", "race", "trains", "bowling"),
-           ("bowling", "mode"): ("game", "spots")}
+           ("bowling", "mode"): ("game", "spots"), ("bowling", "lane"): ("wood", "lines"),
+           ("floor", "surface"): ("hardwood", "dark", "light", "white"),
+           ("display", "backdrop"): ("full", "minimal")}
 RANGES = {
     ("display", "width"): (160, 3840), ("display", "height"): (90, 2160), ("display", "fps"): (5, 60),
     ("pond", "fish"): (0, 40), ("pond", "fish_size"): (0.3, 3.0), ("pond", "lily_pads"): (0, 20),
@@ -111,7 +120,7 @@ RANGES = {
     ("datalog", "detection_floor"): (0.0, 0.99), ("datalog", "max_mb"): (5, 100000),
     ("datalog", "keep_days"): (1, 3650), ("datalog", "snapshot_minutes"): (0.5, 1440),
     ("datalog", "snapshot_keep"): (0, 100000),
-    ("scene", "rotate_minutes"): (0.0, 1440.0),
+    ("scene", "rotate_minutes"): (0.0, 1440.0), ("display", "line_scale"): (0.5, 4.0),
     ("bubbles", "count"): (0, 80), ("bubbles", "size"): (0.3, 3.0),
     ("race", "cars"): (0, 12), ("race", "speed"): (0.2, 3.0),
     ("trains", "frequency"): (0.1, 10.0), ("trains", "max_cars"): (1, 12), ("trains", "speed"): (0.2, 3.0),
@@ -177,8 +186,8 @@ def _apply(base, over):
 
 
 def load(path=None):
-    """Defaults, then the hardware profile's defaults, then the user's config file."""
-    from . import hardware
+    """Defaults, then the hardware profile, then the floor surface preset, then the user's file."""
+    from . import hardware, surfaces
 
     path = path or os.environ.get("KOI_CONFIG") or DEFAULT_PATH
     p = Path(path)
@@ -197,6 +206,9 @@ def load(path=None):
     wanted = (raw.get("display") or {}).get("profile", "auto") if isinstance(raw.get("display"), dict) else "auto"
     profile = wanted if wanted in hardware.PROFILES else hardware.detect()
     _apply(cfg, hardware.PROFILES[profile])
+    floor = raw.get("floor") if isinstance(raw.get("floor"), dict) else {}
+    surface = floor.get("surface", cfg["floor"]["surface"])
+    _apply(cfg, surfaces.SURFACES.get(surface, surfaces.SURFACES[cfg["floor"]["surface"]]))
     _merge(cfg, raw)
     _validate(cfg)
     cfg["display"]["profile"] = profile  # record what was actually used

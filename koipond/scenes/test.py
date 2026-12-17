@@ -1,0 +1,103 @@
+"""Floor test pattern:  koi-pond scene test
+
+For setting up the projector on your actual floor. What to look at:
+  * the grey steps: the first one you can tell apart from the unlit floor is your real black
+    level (in a dark room, ideally the second or third step)
+  * the colour swatches: on wood, blues and purples go dark and whites go tan
+  * the line widths: the thinnest one you can see from standing height
+  * the checkerboards: adjust the projector's focus until the finest one is crisp
+  * the corner brackets: they should sit inside the area the camera can see
+  * stand on the floor: a ring follows each person the camera tracks (checks calibration)
+"""
+from __future__ import annotations
+
+import math
+
+import pygame
+
+from .common import Scene, lw
+
+SWATCHES = [("white", (255, 255, 255)), ("yellow", (255, 235, 60)), ("orange", (255, 140, 30)),
+            ("red", (230, 50, 40)), ("pink", (255, 120, 180)), ("purple", (150, 60, 220)),
+            ("blue", (40, 80, 230)), ("cyan", (60, 220, 240)), ("green", (60, 210, 90)),
+            ("koi red", (226, 64, 32)), ("gold", (240, 190, 58)), ("grey", (128, 128, 128))]
+
+
+class TestPattern(Scene):
+    name = "test"
+    title = "Floor test"
+
+    def __init__(self, size, cfg, seed=None):
+        super().__init__(size, cfg, seed)
+        self.surface = cfg["floor"]["surface"]
+        self.people = []
+        self.bg = self._static()
+
+    def _static(self):
+        from ..ui import text
+
+        W, H, u = self.w, self.h, self.unit
+        s = pygame.Surface((W, H))
+        s.fill((0, 0, 0))
+        m = 16 * u
+        text(s, f"FLOOR TEST  -  surface: {self.surface}  -  'koi-pond scene koi' to go back",
+             (W / 2, m + 12 * u), int(26 * u), (230, 230, 230))
+        # Grey steps
+        n = 16
+        x0, x1 = m * 2, W - m * 2
+        y = 60 * u
+        bw = (x1 - x0) / n
+        for i in range(n):
+            v = round(255 * i / (n - 1))
+            pygame.draw.rect(s, (v, v, v), (x0 + i * bw, y, bw - 2 * u, 56 * u))
+            text(s, str(v), (x0 + (i + 0.5) * bw, y + 70 * u), int(18 * u), (200, 200, 200))
+        # Colour swatches
+        y = 160 * u
+        bw = (x1 - x0) / len(SWATCHES)
+        for i, (name, col) in enumerate(SWATCHES):
+            pygame.draw.rect(s, col, (x0 + i * bw, y, bw - 4 * u, 70 * u), border_radius=int(6 * u))
+            text(s, name, (x0 + (i + 0.5) * bw, y + 84 * u), int(17 * u), (200, 200, 200))
+        # Line widths (canvas pixels)
+        y = 280 * u
+        for i, wpx in enumerate((1, 2, 3, 4, 6, 8)):
+            x = x0 + i * 70 * u
+            pygame.draw.line(s, (255, 255, 255), (x, y), (x, y + 120 * u), wpx)
+            text(s, f"{wpx}px", (x, y + 134 * u), int(18 * u), (200, 200, 200))
+        text(s, f"scenes use {lw(self, 2)}px lines", (x0 + 200 * u, y + 160 * u), int(20 * u), (230, 230, 120))
+        # Focus checkerboards (1 px and 3 px)
+        for j, cell in enumerate((1, 3)):
+            cx, cy, size = x0 + 470 * u + j * 150 * u, y, int(120 * u)
+            patch = pygame.Surface((size, size))
+            for yy in range(0, size, cell):
+                for xx in range(0, size, cell):
+                    if ((xx // cell) + (yy // cell)) % 2 == 0:
+                        patch.fill((255, 255, 255), (xx, yy, cell, cell))
+            s.blit(patch, (cx, cy))
+            text(s, f"focus {cell}px", (cx + size / 2, cy + size + 14 * u), int(18 * u), (200, 200, 200))
+        # Text sizes
+        for i, size in enumerate((18, 24, 32, 44)):
+            text(s, f"Text {size}", (x0 + 820 * u, y + 10 * u + i * 34 * u), int(size * u), (255, 255, 255),
+                 anchor="midleft")
+        # Corner brackets + centre cross
+        L = 40 * u
+        t = lw(self, 2)
+        for cx, cy, sx, sy in ((m, m, 1, 1), (W - m, m, -1, 1), (m, H - m, 1, -1), (W - m, H - m, -1, -1)):
+            pygame.draw.line(s, (255, 220, 60), (cx, cy), (cx + sx * L, cy), t)
+            pygame.draw.line(s, (255, 220, 60), (cx, cy), (cx, cy + sy * L), t)
+        pygame.draw.line(s, (255, 220, 60), (W / 2 - L / 2, H - 50 * u), (W / 2 + L / 2, H - 50 * u), t)
+        pygame.draw.line(s, (255, 220, 60), (W / 2, H - 50 * u - L / 2), (W / 2, H - 50 * u + L / 2), t)
+        return s
+
+    def update(self, dt, people, now):
+        self.now = now
+        self.people = [(p.x, p.y, p.r) for p in people]
+
+    def draw(self, surf):
+        surf.blit(self.bg, (0, 0))
+        for x, y, r in self.people:  # where the camera thinks each person is
+            pulse = 1.0 + 0.08 * math.sin(self.now * 6)
+            pygame.draw.circle(surf, (255, 220, 60), (x, y), r * pulse, lw(self, 2))
+            pygame.draw.circle(surf, (255, 220, 60), (x, y), 4 * self.unit)
+
+    def state(self):
+        return {"people": [[round(x), round(y)] for x, y, _ in self.people]}

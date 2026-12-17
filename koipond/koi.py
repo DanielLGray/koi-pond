@@ -143,6 +143,7 @@ class Koi:
         self.variety = variety or pick_variety(rng)
         self.base, self.patches, self.ridge = make_pattern(self.variety, rng)
         self.brightness = 1.0
+        self.rim = 0.0          # >0: a light outline this many pixels wide (for dark floors)
         self._col_key = None
         self._geom = None
 
@@ -338,6 +339,18 @@ class Koi:
             cap.append((qx[0] + (f0x * math.cos(r) + nx[0] * math.sin(r)) * s,
                         qy[0] + (f0y * math.cos(r) + ny[0] * math.sin(r)) * s))
         body = left[::-1] + cap + right
+        outer = None
+        if self.rim > 0:  # the same outline, pushed out by the rim width
+            e = self.rim
+            lo = [(qx[i] + nx[i] * (w[i] + e), qy[i] + ny[i] * (w[i] + e)) for i in range(N)]
+            ro = [(qx[i] - nx[i] * (w[i] + e), qy[i] - ny[i] * (w[i] + e)) for i in range(N)]
+            co = []
+            for deg in (60, 30, 0, -30, -60):
+                r = math.radians(deg)
+                s = w[0] * (1.18 if deg == 0 else 1.05) + e
+                co.append((qx[0] + (f0x * math.cos(r) + nx[0] * math.sin(r)) * s,
+                           qy[0] + (f0y * math.cos(r) + ny[0] * math.sin(r)) * s))
+            outer = lo[::-1] + co + ro
 
         # Tail fin
         e = N - 1
@@ -378,6 +391,7 @@ class Koi:
             ])
 
         self._geom = (qx, qy, nx, ny, w, body, tail, fins, f0x, f0y)
+        self._outer = outer
 
     def _colors(self, water):
         key = (round(self.depth * 20), water, self.brightness)
@@ -392,6 +406,7 @@ class Koi:
                 mix(brighten(self.ridge, b), water, dim),
                 [mix(brighten(c, b), water, dim) for (_, _, _, c) in self.patches],
                 mix((18, 18, 20), base, 0.25),
+                mix(body, (255, 255, 255), 0.65),  # rim: always light, even round a black koi
             )
             self._col_key = key
         return self._cols
@@ -404,10 +419,15 @@ class Koi:
 
     def draw(self, surf, water, aa=False):
         qx, qy, nx, ny, w, body, tail, fins, f0x, f0y = self._geom
-        base, fin, ridge, patch_cols, eye = self._colors(water)
+        base, fin, ridge, patch_cols, eye, rim = self._colors(water)
         poly(surf, fin, tail, aa)
         for f in fins:
             poly(surf, fin, f, aa)
+        if self._outer is not None:
+            pygame.draw.aalines(surf, rim, True, tail)
+            for f in fins:
+                pygame.draw.aalines(surf, rim, True, f)
+            poly(surf, rim, self._outer, aa)
         poly(surf, base, body, aa)
         for (t, o, r, _), col in zip(self.patches, patch_cols):
             j = t * (N - 1)

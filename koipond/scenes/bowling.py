@@ -15,9 +15,10 @@ import math
 import numpy as np
 import pygame
 
-from .common import Scene, disc, edge_fade, mix, noise, poly, to_surface
+from .common import Scene, disc, edge_fade, lw, mix, noise, poly, to_surface
 
 BALL_COLORS = [(40, 70, 200), (150, 40, 170), (200, 40, 50), (20, 140, 130), (230, 140, 30)]
+BRIGHT_BALLS = [(90, 160, 255), (225, 110, 255), (255, 100, 100), (70, 230, 200), (255, 180, 70)]  # for dark floors
 PIN_PROFILE = (0.55, 0.85, 1.0, 0.95, 0.75, 0.5, 0.42, 0.48, 0.55, 0.5, 0.25)  # base -> head, lying down
 
 
@@ -143,6 +144,7 @@ class Bowling(Scene):
         super().__init__(size, cfg, seed)
         bc = cfg["bowling"]
         self.mode = bc["mode"]
+        self.lines_only = bc["lane"] == "lines"  # your floor is the lane: project only the markings
         self.attract = bool(bc["attract"])
         W, H = self.w, self.h
         self.yc = 0.56 * H if self.mode == "game" else 0.5 * H
@@ -180,6 +182,8 @@ class Bowling(Scene):
 
     # ------------------------------------------------------------------ lane
     def _background(self):
+        if self.lines_only:
+            return self._lines_background()
         W, H, k = self.w, self.h, self.k
         rng = np.random.default_rng(self.rng.randrange(1 << 30))
         img = np.zeros((H, W, 3), np.float32)
@@ -223,6 +227,35 @@ class Bowling(Scene):
             pygame.draw.circle(surf, (40, 26, 14), (p.hx, p.hy), self.pr * 0.42)
         return surf
 
+    def _lines_background(self):
+        """Just the markings, bright and bold: on a wooden floor the floor itself is the lane."""
+        W, H, k, u = self.w, self.h, self.k, self.unit
+        surf = pygame.Surface((W, H))
+        surf.fill((0, 0, 0))
+        y0, y1 = self.yc - self.half, self.yc + self.half
+        mark = (245, 228, 170)
+        edge = (235, 235, 235)
+        for y in (y0, y1):  # lane edges, and the outside of each gutter
+            pygame.draw.line(surf, edge, (self.xf, y), (self.xe, y), lw(self, 2))
+            yy = y - self.gutter if y == y0 else y + self.gutter
+            pygame.draw.line(surf, (120, 120, 130), (self.xf, yy), (self.xe, yy), lw(self, 1))
+        pygame.draw.line(surf, (235, 60, 50), (self.xf, y0 - self.gutter), (self.xf, y1 + self.gutter), lw(self, 3))
+        pygame.draw.line(surf, (120, 120, 130), (self.xe, y0), (self.xe, y1), lw(self, 1))
+        board_y = lambda n: self.yc + (n - 20) * 41.5 / 39 * k  # noqa: E731
+        for n in (3, 5, 8, 11, 14, 26, 29, 32, 35, 37):
+            for x in (self.xf - 28 * u, self.xf - 80 * u):
+                pygame.draw.circle(surf, mark, (x, board_y(n)), 4 * u)
+            pygame.draw.circle(surf, mark, (self.xf + 0.12 * (self.xh - self.xf), board_y(n)), 3.5 * u)
+        xa = self.xf + 0.3 * (self.xh - self.xf)
+        for n in (5, 10, 15, 20, 25, 30, 35):
+            ax = xa + (20 - abs(n - 20)) * 4.5 * u
+            y = board_y(n)
+            s = 9 * u
+            pygame.draw.polygon(surf, mark, [(ax + s * 1.8, y), (ax - s, y - s * 0.7), (ax - s, y + s * 0.7)])
+        for p in self.pins:  # the pin spots, as rings you can see
+            pygame.draw.circle(surf, (230, 230, 230), (p.hx, p.hy), self.pr * 0.75, lw(self, 1))
+        return surf
+
     # ------------------------------------------------------------------ helpers
     def _in_lane(self, x, y, margin=0.0):
         return self.x0 - margin < x < self.xe + margin and abs(y - self.yc) < self.half + self.gutter + margin
@@ -231,7 +264,7 @@ class Bowling(Scene):
         return sum(1 for p in self.pins if p.up and not p.out)
 
     def _new_ball(self, x, y):
-        self.ball = Ball(x, y, self.br, self.rng.choice(BALL_COLORS))
+        self.ball = Ball(x, y, self.br, self.rng.choice(BRIGHT_BALLS if self.outline else BALL_COLORS))
 
     def _roll(self, vx, vy):
         b = self.ball
@@ -536,7 +569,10 @@ class Bowling(Scene):
         if b:
             for i, (tx, ty) in enumerate(b.trail[:-1]):
                 pygame.draw.circle(surf, mix((60, 44, 28), b.color, i / 12), (tx, ty), b.r * (0.4 + i * 0.05))
-            pygame.draw.circle(surf, (10, 8, 6), (b.x + 4 * u, b.y + 5 * u), b.r)
+            if self.outline:
+                disc(surf, (240, 240, 240), (b.x, b.y), b.r + lw(self, 1.5), self.aa)
+            else:
+                pygame.draw.circle(surf, (10, 8, 6), (b.x + 4 * u, b.y + 5 * u), b.r)
             disc(surf, b.color, (b.x, b.y), b.r, self.aa)
             pygame.draw.circle(surf, mix(b.color, (255, 255, 255), 0.35), (b.x - b.r * 0.1, b.y - b.r * 0.1), b.r * 0.8)
             pygame.draw.circle(surf, b.color, (b.x + b.r * 0.08, b.y + b.r * 0.08), b.r * 0.72)
@@ -612,8 +648,9 @@ class Bowling(Scene):
         for n in range(10):
             x = x0 + n * bw
             cur = n == min(g.frame, 9) and not g.over
-            pygame.draw.rect(surf, (70, 70, 80) if cur else (40, 40, 46), (x, y0, bw - 3 * u, bh), 2,
-                             border_radius=int(4 * u))
+            box = ((200, 200, 210) if cur else (120, 120, 130)) if self.outline else \
+                ((70, 70, 80) if cur else (40, 40, 46))
+            pygame.draw.rect(surf, box, (x, y0, bw - 3 * u, bh), 2, border_radius=int(4 * u))
             text(surf, str(n + 1), (x + 9 * u, y0 + 10 * u), int(16 * u), (130, 130, 140))
             marks = g.marks(n)
             for k, m in enumerate(marks):

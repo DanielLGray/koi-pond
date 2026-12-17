@@ -1,6 +1,15 @@
 # Koi Pond settings. Edit with:  koi-pond config   (restarts the pond when you save)
 # Anything you delete falls back to the default shown here.
 
+[floor]
+surface = "hardwood"  # what you project onto. It sets good defaults for that floor:
+                      #   hardwood / dark: black surround (the floor shows through), light rims on fish,
+                      #                    cars and trains, lines twice as thick, a lit road and track bed,
+                      #                    bowling as markings only (your floor is the lane)
+                      #   light:  light wood, grey carpet, concrete
+                      #   white:  a white/grey mat or screen (the full scenery: water, grass, wooden lane)
+                      # Check it with:  koi-pond scene test
+
 [scene]
 name = "koi"          # koi | bubbles | race | trains | bowling
                       # ("koi-pond scene <name>" switches instantly and is remembered; it wins over this)
@@ -17,18 +26,21 @@ profile = "auto"     # auto-detects the Pi. Its defaults for the commented-out l
 # fps = 60           # the most frames per second to aim for
 # antialias = true   # smooth edges on fish, trains and pins
 adaptive_fps = true  # drop to 30 (then 20) fps if the Pi can't keep up, and try again later
+# outline = true       # light rims round fish/cars/trains/balls (floor default: on for wood)
+# line_scale = 2.0     # thicker lines (floor default: hardwood 2, light 1.5, white 1)
+# backdrop = "minimal" # "minimal" = black surround + lit road/track; "full" = all the scenery
 flip_x = false       # mirror left/right
 flip_y = false       # mirror top/bottom
 
 [pond]
 style = "water"      # "water" = dark teal pond with pebbles; "dark" = black, so the fish swim on your floor
 fish = 9
-fish_size = 1.0      # 1.3 = bigger koi
+# fish_size = 1.2    # 1.3 = bigger koi (floor default: hardwood 1.2, white 1.0)
 lily_pads = 5
 lotus = true
 seed = 0             # 0 = a new pond each start; any other number = the same fish every time
-background_brightness = 0.55   # water brightness: 1.0 = the original brighter water, 0.3 = very dark
-fish_brightness = 1.2          # koi brightness: 1.0 = true colours, 1.4 = very bright
+# background_brightness = 0.08  # water brightness (floor default: hardwood 0.08, light 0.3, white 0.55)
+# fish_brightness = 1.35        # koi brightness (floor default: hardwood 1.35, white 1.2)
 
 [camera]
 enabled = true
@@ -51,7 +63,7 @@ curiosity = 0.5         # share of koi that come straight away (the rest join ov
 
 [bubbles]
 count = 22              # bubbles on the floor at once
-size = 1.0
+# size = 1.15        # (floor default: hardwood 1.15, white 1.0)
 show_score = true       # "37 popped" in the corner
 
 [race]
@@ -66,6 +78,7 @@ speed = 1.0
 
 [bowling]
 mode = "game"           # "game" = virtual pins + scoring; "spots" = lane + numbered pin dots for real pins
+# lane = "lines"        # "lines" = just the markings; "wood" = a projected wooden lane (floor default)
 attract = true          # roll a demo ball now and then when nobody is playing
 
 [debug]

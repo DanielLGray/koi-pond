@@ -1,5 +1,28 @@
 # Changelog
 
+## 2.1.0: wood floors
+
+* **`floor.surface`**: `hardwood` (the new default), `dark`, `light` or `white`. It's a preset for
+  what you project onto. For hardwood:
+  * a black surround so the floor shows through
+  * light rims on koi, race cars, train cars and bowling balls
+  * lines twice as thick, and ripples bolder and scaled to the resolution
+  * bigger, brighter koi and pale-green lily pads
+  * a lit road and track bed, with grass and ground left dark
+  * bubbles with thicker rims
+  * bowling as markings only (`bowling.lane = "lines"`), since your floor is the lane
+  * bigger scene text
+  Shadows are skipped where they can't show.
+* **`koi-pond scene test`**: a floor test pattern with grey steps, colour swatches, line widths,
+  focus targets and corner brackets, plus a ring that follows each tracked person.
+* **Calibration on dark floors:**
+  * bigger dots, with one retry at a larger size
+  * a measured contrast (projector white vs the unlit floor) with a verdict on screen, saved in
+    calibration.json and checked by `koi-pond stats`
+* `tools/floor_sim.py` previews any frame on hardwood, light wood or white, in a dark, dim or lit room.
+* The new settings `display.outline`, `display.line_scale`, `display.backdrop` and `bowling.lane` can
+  each be set by hand.
+
 ## 2.0.0: Raspberry Pi 4
 
 * **Built for the Pi 4 (4 GB).** A hardware profile is picked automatically from

@@ -15,6 +15,7 @@ and every koi in the pond has joined them about 6 seconds later.
 | `bubbles` | Iridescent soap bubbles drift around. Step on them to pop them; big ones burst into little ones. A bubble machine sends in new streams now and then. |
 | `race` | Race cars lap a circuit with kerbs, start lights and a lap board. Stand on one side of the track and cars steer around you. Block it and they queue up. Stomp on a car and it spins out. |
 | `trains` | Two railway lines cross the floor. Steam, freight and express trains come through. Stand on the line and the train brakes, sounds its horn and waits. The lines cross at a diamond with signals, and a road has a level crossing with flashing lights and gates. |
+| `test` | A floor test pattern for setting up the projector (not in the rotation). |
 | `bowling` | A bowling lane with the ten pin-spot dots. **Game mode:** stand on the approach and a ball appears at your feet; walk toward the pins and it rolls at your pace (or wait at the foul line and it bowls itself). Kicking pins, or rolling a real ball the camera can see, counts too. Full 10-frame scoring is kept. **Spots mode** (`bowling.mode = "spots"`): just the lane and numbered pin rings, for standing real toy pins on. |
 
 | ![bubbles](docs/scene-bubbles.png) | ![race](docs/scene-race.png) |
@@ -59,6 +60,45 @@ with lighter settings (960×540, 30 fps).
   and bounce the image off a 45° mirror. Calibration copes with that too.
 * Dim room light makes the pond look best and helps calibration.
 * Leave room for air around the Pi. If it's in a box on the ceiling, give the box vents or use a fan case.
+
+## Projecting onto a wood floor
+
+Hardwood is a hard surface for a projector. It's mid-brown, so it soaks up most blue light and a
+lot of green. Whites come out tan, blues and purples go dark, thin lines vanish into the grain, and
+any projected "background" only makes the wood look greyer. The default, `floor.surface = "hardwood"`,
+is set up for this:
+
+* **Black surround.** The floor shows through and only the moving things are lit.
+* **Bold shapes.** Fish, cars, trains and balls get light rims, lines are twice as thick, and the koi
+  are bigger and brighter.
+* **Lit road and track bed** instead of dark asphalt and grass, so the track reads as a lighter band.
+* **Bowling as markings only.** Your floor is the lane.
+
+![Before and after on a wood floor](docs/floor-hardwood.png)
+
+What helps most, in order:
+
+1. **A darker room.** Room light washes out a projector far more than anything else.
+   `koi-pond calibrate` now measures the contrast on your floor and tells you if the room is too bright.
+2. **A smaller picture.** The same light spread over a smaller area is brighter: half the width is
+   about four times as bright. Mount the projector lower, or zoom in if it can.
+3. **A mat where people play.** A light grey or white *matte* rug, vinyl mat or foam play mat is two
+   to three times brighter than wood. If you use one, set `floor.surface = "white"` (or `"light"`).
+   Matte beats glossy: a shiny finish bounces the light straight back up at the projector, not
+   toward you.
+4. **Projector settings.**
+   * Use the brightest picture mode, turn brightness up full, and switch eco mode off.
+   * Choose a cool colour temperature to offset the warm wood.
+   * Set keystone to 0, because digital keystone costs brightness and sharpness.
+5. **`koi-pond scene test`.** This projects a floor test pattern:
+   * grey steps, to show which levels you can actually see on your floor
+   * colour swatches
+   * line widths
+   * focus targets
+   * a ring that follows you, to check the calibration
+
+Keep a little light in the room. The AI Camera needs some light to see people. The projection
+itself lights them, so a dim room is fine, but a pitch-black one isn't.
 
 ## Install
 
@@ -111,6 +151,8 @@ projector is switched on after the Pi.
 All settings are in `/etc/koi-pond/config.toml` (see [`config.example.toml`](config.example.toml)).
 These are the ones you're most likely to change:
 
+* `floor.surface`: `hardwood` (the default), `dark`, `light` or `white`. It sets the backdrop, rims,
+  line thickness and colours for what you project onto (see above).
 * `display.profile`: `auto` picks settings for your Pi. A Pi 4 gets 1280×720, up to 60 fps,
   antialiasing, and the camera in its own process at 30 fps. A Pi 3 gets 960×540, 30 fps and a
   camera thread at 15 fps. Any of those can be overridden in the config file.

@@ -11,7 +11,7 @@ import time
 from . import config as config_mod
 from . import hardware
 from .geometry import Mapper
-from .scenes import SCENES, make_scene
+from .scenes import EXTRA, SCENES, make_scene
 from .tracker import PeopleTracker, SharedDetections
 from .ui import text
 
@@ -72,7 +72,7 @@ def _calibration_info(path):
     try:
         with open(path) as f:
             d = json.load(f)
-        return {k: d.get(k) for k in ("created", "rms_error_px", "dots_seen", "camera_size", "pond_size")}
+        return {k: d.get(k) for k in ("created", "rms_error_px", "dots_seen", "contrast", "camera_size", "pond_size")}
     except (OSError, ValueError):
         return None
 
@@ -82,7 +82,7 @@ def read_scene_file(state):
         name = (state / SCENE_FILE).read_text().strip()
     except OSError:
         return None
-    return name if name in SCENES else None
+    return name if name in SCENES + EXTRA else None
 
 
 def write_scene_file(state, name):
@@ -119,7 +119,7 @@ class SceneManager:
         return scene
 
     def switch(self, name, reason):
-        if name not in SCENES or name == self.scene.name:
+        if name not in SCENES + EXTRA or name == self.scene.name:
             return False
         self.scene = self._build(name, reason)
         self.since = 0.0
@@ -261,7 +261,7 @@ def run(args):
         dlog.event("previous_session_unclean", previous_sid=unclean)
 
     first = getattr(args, "scene", None) or read_scene_file(state) or cfg["scene"]["name"]
-    if first not in SCENES:
+    if first not in SCENES + EXTRA:
         log.warning("Unknown scene %r - showing the koi pond", first)
         first = "koi"
 
@@ -518,7 +518,9 @@ def calibrate(args):
     dlog = datalog.DataLog(cfg["datalog"], state / "logs")
     dlog.event("calibration", ok=True, ai=use_ai, **(_calibration_info(out) or {}))
     dlog.close()
+    c = getattr(cal.run, "contrast", None)
     print(f"Calibration saved to {out}: {n}/12 dots, rms error {rms:.1f} px")
+    print(f"Projector contrast on this floor: {f'{c:.0f}:1' if c else '?'} - {cal.contrast_verdict(c)}")
     return 0
 
 

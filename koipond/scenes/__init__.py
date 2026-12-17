@@ -5,11 +5,14 @@
     race     a race track; cars brake, queue and steer around you
     trains   two railway lines, a diamond crossing and a level crossing; trains stop for you
     bowling  a bowling lane with pin-spot dots: walk up to bowl, or use real pins on the dots
+    test     a floor test pattern for setting up the projector (not in the rotation)
 """
 from __future__ import annotations
 
-SCENES = ("koi", "bubbles", "race", "trains", "bowling")
-TITLES = {"koi": "Koi pond", "bubbles": "Bubbles", "race": "Race track", "trains": "Trains", "bowling": "Bowling"}
+SCENES = ("koi", "bubbles", "race", "trains", "bowling")   # the rotation (keys 1-5, "next")
+EXTRA = ("test",)                                           # can be chosen, but not in the rotation
+TITLES = {"koi": "Koi pond", "bubbles": "Bubbles", "race": "Race track", "trains": "Trains", "bowling": "Bowling",
+          "test": "Floor test"}
 
 
 def make_scene(name, size, cfg, seed=None):
@@ -23,6 +26,8 @@ def make_scene(name, size, cfg, seed=None):
         from .trains import Trains as cls
     elif name == "bowling":
         from .bowling import Bowling as cls
+    elif name == "test":
+        from .test import TestPattern as cls
     else:
         raise ValueError(f"unknown scene {name!r} (choose from {', '.join(SCENES)})")
     return cls(size, cfg, seed=seed)

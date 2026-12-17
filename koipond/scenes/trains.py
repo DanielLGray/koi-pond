@@ -12,7 +12,7 @@ import math
 import numpy as np
 import pygame
 
-from .common import Particles, Path, Scene, edge_fade, local, mix, noise, poly, rect_poly, to_surface
+from .common import Particles, Path, Scene, edge_fade, local, lw, mix, noise, poly, rect_poly, to_surface
 
 LINE_A = [(-0.14, 0.64), (0.10, 0.62), (0.30, 0.50), (0.52, 0.52), (0.72, 0.68), (0.90, 0.66), (1.14, 0.58)]
 LINE_B = [(0.40, -0.18), (0.43, 0.10), (0.52, 0.32), (0.50, 0.62), (0.58, 0.90), (0.64, 1.18)]
@@ -87,10 +87,11 @@ class Trains(Scene):
         w, h = self.w, self.h
         rng = np.random.default_rng(self.rng.randrange(1 << 30))
         img = np.zeros((h, w, 3), np.float32)
-        img[...] = np.array([24, 32, 20], np.float32)
+        m = self.minimal  # dark floor: no ground, a lit track bed, bright rails
+        img[...] = np.array([24, 32, 20], np.float32) * (0.0 if m else 1.0)
         img *= (0.75 + 0.45 * noise(w, h, 9, rng))[..., None]
         surf = to_surface(edge_fade(img, 0.04))
-        for _ in range(500):  # grass tufts
+        for _ in range(0 if m else 500):  # grass tufts
             x, y = rng.uniform(0, w), rng.uniform(0, h)
             c = (int(rng.uniform(26, 44)), int(rng.uniform(44, 64)), int(rng.uniform(22, 32)))
             pygame.draw.ellipse(surf, c, (x, y, rng.uniform(3, 8) * u, rng.uniform(2, 5) * u))
@@ -98,27 +99,28 @@ class Trains(Scene):
         # Ballast and sleepers for both lines
         for p in self.lines:
             for x, y in p.polyline(every=2):
-                pygame.draw.circle(surf, (62, 58, 54), (x, y), 21 * u)
+                pygame.draw.circle(surf, (104, 100, 94) if m else (62, 58, 54), (x, y), 21 * u)
             for _ in range(int(p.length / 2)):
                 s = rng.uniform(0, p.length)
                 x, y, _ = p.offset(s, rng.uniform(-19, 19) * u)
-                v = int(rng.uniform(50, 95))
+                v = int(rng.uniform(80, 140) if m else rng.uniform(50, 95))
                 surf.set_at((int(x), int(y)), (v, v - 4, v - 8))
             s = 0.0
             while s < p.length:
                 x, y, a = p.at(s)
-                pygame.draw.polygon(surf, (84, 58, 38), rect_poly(x, y, 5 * u, 30 * u, a))
+                pygame.draw.polygon(surf, (176, 132, 88) if m else (84, 58, 38), rect_poly(x, y, 5 * u, 30 * u, a))
                 s += 13 * u
 
         # The road, drawn over the ballast but under the rails (a level crossing)
         rw = 32 * u
         rx = self.road_x
-        pygame.draw.rect(surf, (42, 42, 46), (rx - rw, 0, rw * 2, h))
+        pygame.draw.rect(surf, (90, 90, 96) if m else (42, 42, 46), (rx - rw, 0, rw * 2, h))
         for side in (-1, 1):
-            pygame.draw.line(surf, (140, 140, 140), (rx + side * (rw - 3 * u), 0), (rx + side * (rw - 3 * u), h), 2)
+            pygame.draw.line(surf, (235, 235, 235) if m else (140, 140, 140),
+                             (rx + side * (rw - 3 * u), 0), (rx + side * (rw - 3 * u), h), lw(self, 2))
         y = 0.0
         while y < h:
-            pygame.draw.line(surf, (170, 150, 60), (rx, y), (rx, y + 14 * u), 2)
+            pygame.draw.line(surf, (250, 210, 70) if m else (170, 150, 60), (rx, y), (rx, y + 14 * u), lw(self, 2))
             y += 30 * u
         cx, cy, _ = self.lines[0].at(self.cross_s)
         for side in (-1, 1):  # stop lines either side of the crossing
@@ -128,8 +130,10 @@ class Trains(Scene):
         # Rails on top
         for p in self.lines:
             for side in (-1, 1):
-                pygame.draw.lines(surf, (36, 34, 32), False, p.polyline(side * (self.gauge + 2 * u), 2), 1)
-                pygame.draw.lines(surf, (158, 158, 166), False, p.polyline(side * self.gauge, 2), max(2, int(3 * u)))
+                if not m:
+                    pygame.draw.lines(surf, (36, 34, 32), False, p.polyline(side * (self.gauge + 2 * u), 2), 1)
+                pygame.draw.lines(surf, (232, 232, 240) if m else (158, 158, 166), False,
+                                  p.polyline(side * self.gauge, 2), max(2, int(3 * u), lw(self, 1.6)))
         # Signal posts at the diamond, and crossing posts at the road
         for line, sd in ((0, self.diamond[0]), (1, self.diamond[1])):
             for direction in (1, -1):
@@ -338,7 +342,11 @@ class Trains(Scene):
         kind, L, col = t.cars[i]
         x, y, a = self._car_pose(t, i)
         W = self.car_w
-        pygame.draw.polygon(surf, (8, 10, 8), rect_poly(x + 3 * u, y + 4 * u, L, W, a))
+        if self.outline:  # pale rim so even dark cars read on a dark floor
+            r = lw(self, 1.2)
+            poly(surf, (235, 235, 235), rect_poly(x, y, L + 2 * r, W + 2 * r, a), self.aa)
+        else:
+            pygame.draw.polygon(surf, (8, 10, 8), rect_poly(x + 3 * u, y + 4 * u, L, W, a))
         poly(surf, col, rect_poly(x, y, L, W, a), self.aa)
         if kind == "steam":
             pygame.draw.polygon(surf, (40, 40, 46), rect_poly(x, y, L * 0.6, W * 0.66, a, dx=L * 0.14))
