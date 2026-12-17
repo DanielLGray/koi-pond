@@ -181,7 +181,8 @@ ${B}Koi Pond is installed.${N}
 
   1. Reboot once so the camera firmware and permissions load:   sudo reboot
   2. With the projector on and the floor clear, line up camera + projector:
-        koi-pond calibrate
+        koi-pond calibrate      (it also rates how bright the room is for your floor)
+     Check focus and brightness on your floor:   koi-pond scene test
   3. Pick a scene (koi, bubbles, race, trains, bowling):
         koi-pond scene bubbles      koi-pond scene next
   4. Watch the logs / tweak settings:
