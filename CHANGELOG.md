@@ -1,5 +1,28 @@
 # Changelog
 
+## 2.0.0: Raspberry Pi 4
+
+* **Built for the Pi 4 (4 GB).** A hardware profile is picked automatically from
+  `/proc/device-tree/model`.
+  * **Pi 4 / 400 / CM4:** 1280×720 canvas, up to 60 fps, antialiased edges, camera at 30 fps in its
+    own process.
+  * **Pi 3A+:** keeps the 960×540 / 30 fps settings.
+  * Override it with `display.profile`, any single setting, or `KOI_PROFILE`.
+* **Camera in its own process.** The camera gets a spare core, free of the render loop's GIL. If it
+  crashes, it's restarted with backoff while the scene keeps running. Messages travel over a one-way
+  pipe with lock-free flags, so a crashing camera can never leave a lock that freezes the app.
+* **Adaptive frame rate.** It steps 60 → 30 → 20 → 15 when the Pi can't keep up, and tries the faster
+  rate again later, waiting longer after each failed attempt. Each step divides 60 Hz evenly, so
+  motion stays smooth. Changes are logged and shown in `koi-pond stats`.
+* **Finds the right DRM card and port.** A Pi 4 has a render-only card plus the display card, and
+  two micro-HDMI ports. The app picks the card with the connected port, sets
+  `SDL_KMSDRM_DEVICE_INDEX`, and logs which port it used.
+* **Installer:** warns about under-voltage and an idle temperature over 70 °C, shows the connected
+  port, and adds `KOI_HDMI_PORT`. `koi-pond doctor` shows the profile, RAM, power and heat, and
+  both HDMI ports.
+* **Stats:** suggestions about frame-rate drops and camera-process restarts.
+* Antialiased drawing uses float points directly, which made it 3× cheaper.
+
 ## 1.2.0
 
 * **New scenes:** `bubbles`, `race` (race track), `trains` and `bowling` (lane with pin-spot dots,

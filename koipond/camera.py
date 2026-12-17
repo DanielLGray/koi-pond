@@ -337,3 +337,216 @@ class CameraWorker(threading.Thread):
             if self.log_detections and logged and now - last_log > 1.0:
                 last_log = now
                 log.info("detections: %s", logged)
+
+
+# ---------------------------------------------------------------------------- camera in its own process
+# Nothing here shares a lock between the processes. A child that crashes mid-call (a segfault in
+# libcamera, a pulled cable) must not be able to leave a lock held, or the app would hang on it.
+# So: messages go up a one-way pipe that only the child writes to (its death reads as EOF), and
+# the stop/snapshot flags are plain shared bytes.
+
+class _Flag:
+    """A cross-process flag with the threading.Event interface, but no lock."""
+
+    def __init__(self, ctx):
+        self._v = ctx.RawValue("b", 0)
+
+    def set(self):
+        self._v.value = 1
+
+    def clear(self):
+        self._v.value = 0
+
+    def is_set(self):
+        return bool(self._v.value)
+
+    def wait(self, timeout=None):
+        end = None if timeout is None else time.monotonic() + timeout
+        while not self.is_set():
+            if end is not None and time.monotonic() >= end:
+                return False
+            time.sleep(0.05)
+        return True
+
+
+class _ToParent:
+    """Child-side stand-ins for SharedDetections and DataLog: everything goes up the pipe."""
+
+    def __init__(self, conn):
+        self.conn = conn
+        self.lock = threading.Lock()   # several child threads may send
+        self.broken = False
+        self.counters = {"frames": 0, "inferences": 0, "points": 0, "errors": 0}
+
+    def _put(self, msg):
+        if self.broken:
+            return
+        try:
+            with self.lock:
+                self.conn.send(msg)
+        except (OSError, EOFError, ValueError):
+            self.broken = True  # the app has gone
+
+    # SharedDetections
+    def publish(self, points, kind):
+        self._put(("publish", points, kind, dict(self.counters)))
+
+    def set_status(self, status):
+        self._put(("status", status))
+
+    # DataLog
+    def event(self, rtype, **fields):
+        self._put(("event", rtype, fields))
+
+    def detection(self, **fields):
+        self._put(("detection", fields))
+
+    def camera_snapshot(self, gray, detections, reason):
+        self._put(("snapshot", gray, detections, reason))
+
+
+class _ForwardLogs(logging.Handler):
+    def __init__(self, link):
+        super().__init__(logging.WARNING)
+        self.link = link
+
+    def emit(self, record):
+        fields = {"level": record.levelname, "logger": record.name, "msg": record.getMessage(),
+                  "process": "camera"}
+        if record.exc_info:
+            import traceback
+
+            fields["exc"] = "".join(traceback.format_exception(*record.exc_info))[-4000:]
+        self.link.event("log", **fields)
+
+
+def _child_main(cam_cfg, H, cam_size, pond_size, dcfg, log_detections, conn, stop, snap, verbose):
+    import os
+    import signal
+
+    from .geometry import Mapper
+    from .logsetup import setup
+
+    setup(verbose)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)            # the app decides when we stop
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())     # systemd stop: close the camera cleanly
+    link = _ToParent(conn)
+    logging.getLogger().addHandler(_ForwardLogs(link))
+    parent = os.getppid()
+
+    def watchdog():  # never outlive the app
+        while not stop.wait(2.0):
+            if os.getppid() != parent or link.broken:
+                stop.set()
+    threading.Thread(target=watchdog, daemon=True).start()
+
+    worker = CameraWorker(cam_cfg, Mapper(cam_size, pond_size, H), link, log_detections, dlog=link, dcfg=dcfg)
+    worker.snapshot_request = snap
+    worker._halt = stop
+    worker.run()
+    conn.close()
+
+
+class CameraProcess:
+    """Runs the camera in a separate process. On a Pi 4 that's another CPU core, free of the
+    render loop's GIL. A camera crash can't take the display down either: the process is
+    restarted and the scene keeps running. Same interface as CameraWorker."""
+
+    def __init__(self, cam_cfg, mapper, shared, log_detections=False, dlog=None, dcfg=None, verbose=False):
+        import multiprocessing as mp
+
+        self.ctx = mp.get_context("spawn")  # a clean interpreter: no SDL/GL state copied by fork
+        self.cfg, self.mapper, self.shared = cam_cfg, mapper, shared
+        self.log_detections, self.dlog, self.dcfg, self.verbose = log_detections, dlog, dcfg or {}, verbose
+        self.stop_flag = _Flag(self.ctx)
+        self.snapshot_request = _Flag(self.ctx)
+        self.proc = None
+        self.conn = None
+        self.restarts = 0
+        self._halt = threading.Event()
+        self._base = dict(shared.counters)
+        self._pump_thread = threading.Thread(target=self._pump, name="camera-link", daemon=True)
+
+    def start(self):
+        self._spawn()
+        self._pump_thread.start()
+
+    def _spawn(self):
+        self._base = dict(self.shared.counters)  # child counters restart from 0
+        self.stop_flag.clear()
+        reader, writer = self.ctx.Pipe(duplex=False)
+        self.proc = self.ctx.Process(
+            target=_child_main, name="koi-camera", daemon=True,
+            args=(self.cfg, self.mapper.H, self.mapper.cam_size, self.mapper.pond_size, self.dcfg,
+                  self.log_detections, writer, self.stop_flag, self.snapshot_request, self.verbose))
+        self.proc.start()
+        writer.close()  # only the child holds the write end, so its death reads as EOF
+        self.conn = reader
+        self.started_at = time.monotonic()
+        log.info("Camera process started (pid %s)", self.proc.pid)
+
+    def _handle(self, msg):
+        kind = msg[0]
+        if kind == "publish":
+            _, pts, k, counters = msg
+            self.shared.publish(pts, k)
+            for key, v in counters.items():
+                self.shared.counters[key] = self._base.get(key, 0) + v
+        elif kind == "status":
+            self.shared.set_status(msg[1])
+        elif self.dlog is None:
+            return
+        elif kind == "event":
+            self.dlog.event(msg[1], **msg[2])
+        elif kind == "detection":
+            self.dlog.detection(**msg[1])
+        elif kind == "snapshot":
+            self.dlog.camera_snapshot(msg[1], msg[2], msg[3])
+
+    def _pump(self):
+        backoff = 5.0
+        while not self._halt.is_set():
+            try:
+                if self.conn.poll(0.5):
+                    self._handle(self.conn.recv())
+                    continue
+            except (EOFError, OSError):
+                time.sleep(0.2)  # the child has gone (or is going): check below
+            except Exception:  # noqa: BLE001 - a garbled message must not stop the link
+                log.exception("Bad message from the camera process")
+            if self.proc.is_alive() or self._halt.is_set():
+                continue
+            code = self.proc.exitcode
+            lived = time.monotonic() - self.started_at
+            if lived > 60:
+                backoff = 5.0
+            log.warning("Camera process exited (code %s) after %.0f s; restarting in %.0f s", code, lived, backoff)
+            self.shared.counters["errors"] += 1
+            self.shared.set_status(f"camera process exited ({code})")
+            if self.dlog:
+                self.dlog.event("camera_process_exit", code=code, lived_s=round(lived, 1))
+            try:
+                self.conn.close()
+            except OSError:
+                pass
+            if self._halt.wait(backoff):
+                break
+            backoff = min(backoff * 2, 60.0)
+            self.restarts += 1
+            self._spawn()
+
+    def stop(self):
+        self._halt.set()
+        self.stop_flag.set()
+
+    def join(self, timeout=3.0):
+        if self._pump_thread.is_alive():
+            self._pump_thread.join(timeout)
+        if self.proc is not None:
+            self.proc.join(timeout)
+            if self.proc.is_alive():
+                self.proc.terminate()
+                self.proc.join(1.0)
+
+    def is_alive(self):
+        return self.proc is not None and self.proc.is_alive()

@@ -377,7 +377,7 @@ class Pond(Scene):
                 bx, by = f.body_point()
                 f.draw_shadow(surf, mix(self.bg_color_at(bx, by), (0, 0, 0), 0.6))
         for f in fish:
-            f.draw(surf, self.water)
+            f.draw(surf, self.water, self.aa)
         for r in self.ripples:
             r.draw(surf)
         if self.shadows:

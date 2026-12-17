@@ -22,9 +22,12 @@ DEFAULTS = {
         "rotate_minutes": 0.0,  # 0 = don't rotate
     },
     "display": {
+        "profile": "auto",     # auto | pi4 | pi5 | pi3 | desktop  (sets the defaults below; see hardware.py)
         "width": 960,          # render size; scaled up by the GPU to the projector's mode
         "height": 540,
-        "fps": 30,
+        "fps": 30,             # the most frames per second to aim for
+        "adaptive_fps": True,  # drop to 30/20 fps if the Pi can't keep up, and try again later
+        "antialias": False,    # smooth edges on fish, trains, pins (costs a little CPU)
         "flip_x": False,       # mirror if the image comes out reversed
         "flip_y": False,
     },
@@ -45,6 +48,7 @@ DEFAULTS = {
         "classes": ["person", "cat", "dog", "sports ball"],
         "threshold": 0.40,
         "fps": 15,
+        "process": False,      # run the camera in its own process (another CPU core; crash-proof)
         "motion_threshold": 22,
         "motion_min_cells": 2,
     },
@@ -93,6 +97,7 @@ DEFAULTS = {
 
 # Allowed values / ranges, checked after loading. Bad values fall back to the default.
 CHOICES = {("pond", "style"): ("water", "dark"), ("camera", "detector"): ("ai", "motion"),
+           ("display", "profile"): ("auto", "pi4", "pi5", "pi3", "desktop"),
            ("scene", "name"): ("koi", "bubbles", "race", "trains", "bowling"),
            ("bowling", "mode"): ("game", "spots")}
 RANGES = {
@@ -163,21 +168,38 @@ def _validate(cfg):
             cfg[sec][key] = fixed
 
 
+def _apply(base, over):
+    for k, v in over.items():
+        if isinstance(v, dict):
+            _apply(base[k], v)
+        else:
+            base[k] = v
+
+
 def load(path=None):
-    cfg = copy.deepcopy(DEFAULTS)
+    """Defaults, then the hardware profile's defaults, then the user's config file."""
+    from . import hardware
+
     path = path or os.environ.get("KOI_CONFIG") or DEFAULT_PATH
     p = Path(path)
+    raw = {}
     if p.is_file():
         if tomllib is None:
             log.warning("Python has no tomllib; ignoring %s and using defaults", p)
         else:
             try:
                 with open(p, "rb") as f:
-                    _merge(cfg, tomllib.load(f))
+                    raw = tomllib.load(f)
                 log.info("Config: %s", p)
             except (OSError, tomllib.TOMLDecodeError) as e:
                 log.error("Could not read %s (%s); using defaults", p, e)
+    cfg = copy.deepcopy(DEFAULTS)
+    wanted = (raw.get("display") or {}).get("profile", "auto") if isinstance(raw.get("display"), dict) else "auto"
+    profile = wanted if wanted in hardware.PROFILES else hardware.detect()
+    _apply(cfg, hardware.PROFILES[profile])
+    _merge(cfg, raw)
     _validate(cfg)
+    cfg["display"]["profile"] = profile  # record what was actually used
     return cfg
 
 

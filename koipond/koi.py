@@ -10,6 +10,8 @@ import math
 
 import pygame
 
+from .scenes.common import poly
+
 TAU = math.tau
 # Half-width of the body at each spine point, nose -> tail peduncle.
 PROFILE = (0.60, 0.84, 0.97, 1.0, 0.97, 0.90, 0.80, 0.68, 0.56, 0.44, 0.34, 0.26)
@@ -400,13 +402,13 @@ class Koi:
         pygame.draw.polygon(surf, color, [(x + off, y + off * 1.2) for x, y in body])
         pygame.draw.polygon(surf, color, [(x + off, y + off * 1.2) for x, y in tail])
 
-    def draw(self, surf, water):
+    def draw(self, surf, water, aa=False):
         qx, qy, nx, ny, w, body, tail, fins, f0x, f0y = self._geom
         base, fin, ridge, patch_cols, eye = self._colors(water)
-        pygame.draw.polygon(surf, fin, tail)
+        poly(surf, fin, tail, aa)
         for f in fins:
-            pygame.draw.polygon(surf, fin, f)
-        pygame.draw.polygon(surf, base, body)
+            poly(surf, fin, f, aa)
+        poly(surf, base, body, aa)
         for (t, o, r, _), col in zip(self.patches, patch_cols):
             j = t * (N - 1)
             i0 = int(j)

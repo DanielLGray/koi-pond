@@ -12,7 +12,7 @@ import math
 import numpy as np
 import pygame
 
-from .common import Particles, Path, Scene, edge_fade, local, mix, noise, rect_poly, to_surface
+from .common import Particles, Path, Scene, edge_fade, local, mix, noise, poly, rect_poly, to_surface
 
 LINE_A = [(-0.14, 0.64), (0.10, 0.62), (0.30, 0.50), (0.52, 0.52), (0.72, 0.68), (0.90, 0.66), (1.14, 0.58)]
 LINE_B = [(0.40, -0.18), (0.43, 0.10), (0.52, 0.32), (0.50, 0.62), (0.58, 0.90), (0.64, 1.18)]
@@ -339,7 +339,7 @@ class Trains(Scene):
         x, y, a = self._car_pose(t, i)
         W = self.car_w
         pygame.draw.polygon(surf, (8, 10, 8), rect_poly(x + 3 * u, y + 4 * u, L, W, a))
-        pygame.draw.polygon(surf, col, rect_poly(x, y, L, W, a))
+        poly(surf, col, rect_poly(x, y, L, W, a), self.aa)
         if kind == "steam":
             pygame.draw.polygon(surf, (40, 40, 46), rect_poly(x, y, L * 0.6, W * 0.66, a, dx=L * 0.14))
             pygame.draw.polygon(surf, (196, 44, 40), rect_poly(x, y, L * 0.3, W, a, dx=-L * 0.34))

@@ -9,6 +9,7 @@ import signal
 import time
 
 from . import config as config_mod
+from . import hardware
 from .geometry import Mapper
 from .scenes import SCENES, make_scene
 from .tracker import PeopleTracker, SharedDetections
@@ -143,6 +144,53 @@ class SceneManager:
             surf.blit(self.black, (0, 0))
 
 
+class FpsGovernor:
+    """Aims for the configured frame rate, but steps down (60 -> 30 -> 20 -> 15) when the Pi
+    can't keep up, and tries the faster rate again later. Levels divide 60 Hz evenly, so motion
+    stays smooth on a 60 Hz projector."""
+
+    LEVELS = (60, 30, 20, 15)
+
+    def __init__(self, max_fps, enabled=True):
+        self.levels = sorted({max_fps, *[lv for lv in self.LEVELS if lv < max_fps]}, reverse=True)
+        self.i = 0
+        self.enabled = enabled
+        self.slow = 0.0
+        self.fast = 0.0
+        self.retry_after = 60.0
+
+    @property
+    def fps(self):
+        return self.levels[self.i]
+
+    def feed(self, frame_ms, work_ms):
+        """Returns (old, new, reason) when the rate changes."""
+        if not self.enabled:
+            return None
+        budget = 1000.0 / self.fps
+        if frame_ms > budget * 1.25:
+            self.slow += frame_ms / 1000.0
+        else:
+            self.slow = max(0.0, self.slow - frame_ms / 2000.0)
+        if self.slow > 4.0 and self.i < len(self.levels) - 1:
+            old = self.fps
+            self.i += 1
+            self.slow = self.fast = 0.0
+            return old, self.fps, "too slow"
+        if self.i > 0:
+            if work_ms < 0.5 * 1000.0 / self.levels[self.i - 1]:
+                self.fast += frame_ms / 1000.0
+            else:
+                self.fast = 0.0
+            if self.fast > self.retry_after:
+                old = self.fps
+                self.i -= 1
+                self.fast = 0.0
+                self.retry_after = min(self.retry_after * 2, 1800.0)  # back off if it fails again
+                return old, self.fps, "headroom"
+        return None
+
+
 class _Window:
     """Per-metrics-window accumulators: people on the floor and the scene's gauges."""
 
@@ -235,9 +283,10 @@ def run(args):
         mapper = Mapper.load(cal_path, CAM_SIZE, size)
 
         if cc["enabled"] and not args.no_camera and not args.demo and not headless:
-            from .camera import CameraWorker
+            from .camera import CameraProcess, CameraWorker
 
-            worker = CameraWorker(cc, mapper, shared, cfg["debug"]["log_detections"], dlog=dlog, dcfg=lc)
+            kind = CameraProcess if cc["process"] else CameraWorker
+            worker = kind(cc, mapper, shared, cfg["debug"]["log_detections"], dlog=dlog, dcfg=lc)
             worker.start()
         demo = DemoVisitors(size[0], size[1], random.Random(seed)) if args.demo else None
         debug = bool(cfg["debug"]["overlay"] or args.debug)
@@ -247,6 +296,8 @@ def run(args):
             "calibration": _calibration_info(cal_path),
             "camera": "off" if worker is None else cc["detector"],
             "scene": scenes.scene.name, "demo": bool(demo), "headless": headless,
+            "profile": dc["profile"], "ram_mb": hardware.ram_mb(),
+            "camera_mode": None if worker is None else ("process" if cc["process"] else "thread"),
         }))
         started = True
 
@@ -270,7 +321,8 @@ def run(args):
             signal.signal(signal.SIGUSR2, flag("scene_file"))   # koi-pond scene <name>
 
         clock = pygame.time.Clock()
-        fps = int(dc["fps"])
+        governor = FpsGovernor(int(dc["fps"]), bool(dc["adaptive_fps"]) and not headless)
+        fps = governor.fps
         last_stamp = 0.0
         mouse_down = False
         frames = datalog.FrameStats()
@@ -357,6 +409,11 @@ def run(args):
             t3 = time.perf_counter()
             frames.add(frame_ms, (t1 - t0) * 1000, (t2 - t1) * 1000, (t3 - t2) * 1000)
             window.add(people, scene)
+            change = governor.feed(frame_ms, (t2 - t0) * 1000)
+            if change:
+                old, fps, why = change
+                log.info("Frame rate %d -> %d fps (%s)", old, fps, why)
+                dlog.event("fps_change", old=old, new=fps, reason=why, scene=scene.name)
 
             if flags["snapshot"]:
                 flags["snapshot"] = False

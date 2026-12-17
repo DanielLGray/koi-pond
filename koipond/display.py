@@ -1,6 +1,7 @@
 """Full-screen output straight to KMS/DRM (no desktop needed on Raspberry Pi OS Lite)."""
 from __future__ import annotations
 
+import glob
 import logging
 import os
 
@@ -11,6 +12,27 @@ class DisplayError(RuntimeError):
     pass
 
 
+def connected_outputs(sys_drm="/sys/class/drm"):
+    """[(card index, connector name)] for every connected display, HDMI first.
+
+    A Pi 4 has two DRM cards: one only renders (v3d) and one drives the HDMI ports (vc4).
+    Their numbering can change between kernels, so look for the one with a live HDMI port."""
+    found = []
+    for status in sorted(glob.glob(os.path.join(sys_drm, "card*-*", "status"))):
+        name = os.path.basename(os.path.dirname(status))  # e.g. card1-HDMI-A-1
+        try:
+            with open(status) as f:
+                if f.read().strip() != "connected":
+                    continue
+        except OSError:
+            continue
+        card = name.split("-", 1)[0]
+        if card[4:].isdigit():
+            found.append((int(card[4:]), name.split("-", 1)[1]))
+    found.sort(key=lambda c: (not c[1].startswith("HDMI"), c[1]))
+    return found
+
+
 class Display:
     def __init__(self, size, windowed=False, flip_x=False, flip_y=False, headless=False):
         os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
@@ -18,6 +40,13 @@ class Display:
             os.environ["SDL_VIDEODRIVER"] = "dummy"
         elif not windowed and not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
             os.environ.setdefault("SDL_VIDEODRIVER", "kmsdrm")
+            outs = connected_outputs()
+            if outs:
+                card, conn = outs[0]
+                os.environ.setdefault("SDL_KMSDRM_DEVICE_INDEX", str(card))
+                log.info("Display output: %s on /dev/dri/card%d", conn, card)
+            else:
+                log.warning("No connected display found in /sys/class/drm (projector off or unplugged?)")
         os.environ.setdefault("SDL_RENDER_SCALE_QUALITY", "linear")
         import pygame
 

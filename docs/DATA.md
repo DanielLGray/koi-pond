@@ -53,16 +53,18 @@ Older days end in `.jsonl.gz`.
 
 | type | fields |
 |---|---|
-| `session_start` | `version`, `commit`, `python`, `pygame`, `sdl`, `numpy`, `picamera2`, `os`, `kernel`, `model`, `boot_id`, `uptime_s`, `clock_synced`, `config` (full effective config), `display` {driver, output, canvas, mode}, `calibration` {created, rms_error_px, dots_seen}, `camera` ("ai"/"motion"/"off"), `demo`, `headless` |
+| `session_start` | `profile` (pi4 / pi3 / …), `ram_mb`, `camera_mode` (process / thread), `version`, `commit`, `python`, `pygame`, `sdl`, `numpy`, `picamera2`, `os`, `kernel`, `model`, `boot_id`, `uptime_s`, `clock_synced`, `config` (full effective config), `display` {driver, output, canvas, mode}, `calibration` {created, rms_error_px, dots_seen}, `camera` ("ai"/"motion"/"off"), `demo`, `headless` |
 | `session_end` | `reason` (signal / quit / frames / error), `frames`, `runtime_s`, `visitors`, `dropped` |
 | `scene` | `name`, `reason` (start / request / key / playlist), `build_ms` |
 | `previous_session_unclean` | `previous_sid` |
+| `fps_change` | `old`, `new`, `reason` ("too slow" / "headroom"), `scene`. The adaptive frame rate stepping down or back up |
+| `camera_process_exit` | `code` (negative = killed by that signal), `lived_s`. The camera process died and is being restarted |
 | `visitor` | logged when someone leaves: `scene`, `cls` (0 person, 16 cat, 17 dog, 36 ball, -1 motion), `pid`, `dwell_s`, `distance_px`, `calm_s` (time standing still), `max_speed` (px/s), `max_feeding` (most koi circling them at once), `start`, `end` [x, y], `r`, `ongoing` (still there at shutdown) |
 | `camera_status` | `status` ("starting camera", "ai", "motion", "camera error: …", "fallback to motion: …"), `detector` |
 | `calibration` | `ok`, `ai`, `rms_error_px`, `dots_seen`, `created` or `error` |
 | `snapshot` | `kind` (camera/pond), `file`, `reason`, plus `det` (camera) or `state` (pond: every fish, person, pad) |
 | `no_display` | `error`. The projector was off or unplugged (logged at most every 10 min) |
-| `log` | every WARNING/ERROR message: `level`, `logger`, `msg`, `exc` (traceback) |
+| `log` | every WARNING/ERROR message: `level`, `logger`, `msg`, `exc` (traceback), `process` ("camera" if it came from the camera process) |
 
 ## Metrics (`metrics-*`)
 

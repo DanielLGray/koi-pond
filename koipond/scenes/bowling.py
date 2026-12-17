@@ -15,7 +15,7 @@ import math
 import numpy as np
 import pygame
 
-from .common import Scene, edge_fade, mix, noise, to_surface
+from .common import Scene, disc, edge_fade, mix, noise, poly, to_surface
 
 BALL_COLORS = [(40, 70, 200), (150, 40, 170), (200, 40, 50), (20, 140, 130), (230, 140, 30)]
 PIN_PROFILE = (0.55, 0.85, 1.0, 0.95, 0.75, 0.5, 0.42, 0.48, 0.55, 0.5, 0.25)  # base -> head, lying down
@@ -537,7 +537,7 @@ class Bowling(Scene):
             for i, (tx, ty) in enumerate(b.trail[:-1]):
                 pygame.draw.circle(surf, mix((60, 44, 28), b.color, i / 12), (tx, ty), b.r * (0.4 + i * 0.05))
             pygame.draw.circle(surf, (10, 8, 6), (b.x + 4 * u, b.y + 5 * u), b.r)
-            pygame.draw.circle(surf, b.color, (b.x, b.y), b.r)
+            disc(surf, b.color, (b.x, b.y), b.r, self.aa)
             pygame.draw.circle(surf, mix(b.color, (255, 255, 255), 0.35), (b.x - b.r * 0.1, b.y - b.r * 0.1), b.r * 0.8)
             pygame.draw.circle(surf, b.color, (b.x + b.r * 0.08, b.y + b.r * 0.08), b.r * 0.72)
             for k in range(3):  # finger holes, rolling round
@@ -575,7 +575,7 @@ class Bowling(Scene):
             jx = math.sin(self.now * 60) * 1.5 * u if p.wobble > 0 else 0.0
             x, y = p.x + jx, p.y
             pygame.draw.circle(surf, (14, 10, 8), (x + 4 * u, y + 5 * u), pr * s)
-            pygame.draw.circle(surf, white, (x, y), pr * s)
+            disc(surf, white, (x, y), pr * s, self.aa)
             pygame.draw.circle(surf, red, (x, y), pr * 0.62 * s, max(1, int(2 * u)))
             pygame.draw.circle(surf, mix(white, (180, 180, 180), 0.3), (x, y), pr * 0.45 * s)
             pygame.draw.circle(surf, white, (x - pr * 0.12, y - pr * 0.12), pr * 0.3 * s)
@@ -591,9 +591,9 @@ class Bowling(Scene):
             wr = wdt * pr
             left.append((p.x + ca * d - sa * wr, p.y + sa * d + ca * wr))
             right.append((p.x + ca * d + sa * wr, p.y + sa * d - ca * wr))
-        poly = left + right[::-1]
-        pygame.draw.polygon(surf, (14, 10, 8), [(x + 3 * u, y + 4 * u) for x, y in poly])
-        pygame.draw.polygon(surf, white, poly)
+        outline = left + right[::-1]
+        pygame.draw.polygon(surf, (14, 10, 8), [(x + 3 * u, y + 4 * u) for x, y in outline])
+        poly(surf, white, outline, self.aa)
         for frac in (0.6, 0.67):
             d = -length / 2 + length * frac
             wr = 0.5 * pr

@@ -1,6 +1,7 @@
 """Re-render the README images with scripted visitors (the same frames every time):
 
     python3 tools/screenshots.py [out_dir] [section.key=value ...]   e.g. pond.background_brightness=0.4
+    KOI_PROFILE=pi4 python3 tools/screenshots.py /tmp               # render as a Pi 4 would (1280x720)
 """
 import math
 import os
@@ -45,38 +46,40 @@ def simulate(scene, seconds, people, shots, out, prefix):
 
 def render(out, overrides=()):
     cfg = load_cfg(overrides)
-    W, H = 960, 540
+    W, H = cfg["display"]["width"], cfg["display"]["height"]
+    k = min(W, H) / 540.0  # the scripts below are written for 960x540
 
     # Koi: a visitor walks in (koi scatter), then stands still (koi flock round them)
     def walker(t):
         x = min(560, -40 + 150 * t)
-        return [(x, 300 + 20 * math.sin(t), 42)] if x < 560 else [(560, 300, 42)]
+        return [(x * k, (300 + 20 * math.sin(t)) * k, 42 * k)] if x < 560 else [(560 * k, 300 * k, 42 * k)]
     simulate(make_scene("koi", (W, H), cfg, seed=11), 14, walker, {3.0: "scatter", 13.9: "pond"}, out, "")
 
     # Bubbles: someone strolls through popping them
     sc = make_scene("bubbles", (W, H), cfg, seed=5)
-    simulate(sc, 32, lambda t: [(100 + (t - 30) * 200, 280, 40)] if t > 30 else [], {31.6: "bubbles"}, out, "scene-")
+    simulate(sc, 32, lambda t: [((100 + (t - 30) * 200) * k, 280 * k, 40 * k)] if t > 30 else [], {31.6: "bubbles"},
+             out, "scene-")
 
     # Race: a person standing on one side of the track
     sc = make_scene("race", (W, H), cfg, seed=3)
     a = sc.path.offset(0.55 * sc.path.length, sc.hw * 0.45)
-    simulate(sc, 26, lambda t: [(a[0], a[1], 40)] if t > 20 else [], {25.5: "race"}, out, "scene-")
+    simulate(sc, 26, lambda t: [(a[0], a[1], 40 * k)] if t > 20 else [], {25.5: "race"}, out, "scene-")
 
     # Trains: someone on the line - the train stops and sounds its horn
     sc = make_scene("trains", (W, H), cfg, seed=2)
     x, y, _ = sc.lines[0].at(sc.diamond[0] + 160)
-    simulate(sc, 15, lambda t: [(x, y, 40)], {14.0: "trains"}, out, "scene-")
+    simulate(sc, 15, lambda t: [(x, y, 40 * k)], {14.0: "trains"}, out, "scene-")
 
     # Bowling: walk up and bowl
     sc = make_scene("bowling", (W, H), cfg, seed=7)
-    pos = {"x": 60.0}
+    pos = {"x": 60.0 * k}
 
     def bowler(t):
         if t < 1.2:
-            return [(pos["x"], sc.yc, 40)]
-        if pos["x"] < sc.xf + 40:
-            pos["x"] += 160 * DT
-            return [(pos["x"], sc.yc, 40)]
+            return [(pos["x"], sc.yc, 40 * k)]
+        if pos["x"] < sc.xf + 40 * k:
+            pos["x"] += 160 * k * DT
+            return [(pos["x"], sc.yc, 40 * k)]
         return []
     simulate(sc, 3.2, bowler, {3.15: "bowling"}, out, "scene-")
 

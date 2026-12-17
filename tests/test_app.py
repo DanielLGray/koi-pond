@@ -28,14 +28,19 @@ def events(state):
     return out
 
 
-def test_headless_demo_run_logs_a_session(tmp_path, monkeypatch):
+@pytest.mark.parametrize("profile", ["pi4", "pi3"])
+def test_headless_demo_run_logs_a_session(tmp_path, monkeypatch, profile):
     monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
+    monkeypatch.setenv("KOI_PROFILE", profile)
+    fps = config.load("/nonexistent")["display"]["fps"]
     assert app.run(run_args()) == 0
     ev = events(tmp_path)
     types_ = [e["type"] for e in ev]
     assert types_.count("session_start") == 1 and types_[-1] == "session_end"
     end = ev[-1]
-    assert end["reason"] == "frames" and end["frames"] == 900 and abs(end["runtime_s"] - 30.0) < 0.1
+    assert end["reason"] == "frames" and end["frames"] == 900 and abs(end["runtime_s"] - 900 / fps) < 0.1
+    start = next(e for e in ev if e["type"] == "session_start")
+    assert start["profile"] == profile and start["config"]["display"]["fps"] == fps
     assert any(e["type"] == "visitor" for e in ev), "demo visitors should be logged"
     assert not (tmp_path / "logs" / ".running").exists()
 

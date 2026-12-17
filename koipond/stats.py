@@ -64,6 +64,8 @@ def summarise(log_dir, days=7):
     visitors = []
     warnings = Counter()
     cam_status = Counter()
+    fps_changes = []
+    camera_exits = 0
     metrics = []
     det = defaultdict(lambda: {"n": 0, "used": 0, "scores": []})
     det_records = 0
@@ -96,6 +98,10 @@ def summarise(log_dir, days=7):
                 no_display += 1
             elif t == "snapshot":
                 snapshots += 1
+            elif t == "fps_change":
+                fps_changes.append(r)
+            elif t == "camera_process_exit":
+                camera_exits += 1
         elif stream == "metrics":
             metrics.append(r)
         elif stream == "detections":
@@ -140,6 +146,8 @@ def summarise(log_dir, days=7):
         "slow_frames_pct": _pct(sum(m.get("slow_frames", 0) for m in metrics), frames_total),
         "work_ms_median": {k: _median([m["work_ms"][k] for m in metrics if "work_ms" in m])
                            for k in ("update", "draw", "present")},
+        "fps_drops": sum(1 for f in fps_changes if f.get("new", 0) < f.get("old", 0)),
+        "fps_drops_by_scene": dict(Counter(f.get("scene") for f in fps_changes if f.get("new", 0) < f.get("old", 0))),
     }
     temps = [s["temp_c"] for s in sysm if "temp_c" in s]
     out["health"] = {
@@ -159,6 +167,7 @@ def summarise(log_dir, days=7):
         "fps_median": _median([c["fps"] for c in cams if c.get("fps")]),
         "inference_hz_median": _median([c["inference_hz"] for c in cams if c.get("inference_hz")]),
         "errors": sum(c.get("errors", 0) for c in cams),
+        "process_restarts": camera_exits,
         "calibrations": [{"ok": c.get("ok"), "rms_error_px": c.get("rms_error_px"), "dots_seen": c.get("dots_seen"),
                           "at": _iso(c.get("ts"))} for c in calibrations[-3:]],
     }
@@ -220,6 +229,13 @@ def suggestions(s, config):
     if (h["temp_c_max"] or 0) >= 80 or any("temperature" in f or "throttl" in f for f in h["throttle_flags"]):
         tips.append(f"The Pi got hot (max {h['temp_c_max']} C) and slowed down: add a heatsink or airflow, "
                     "and keep it out of the projector's exhaust.")
+    if p["fps_drops"] >= 3:
+        worst = max(p["fps_drops_by_scene"].items(), key=lambda kv: kv[1])[0] if p["fps_drops_by_scene"] else "?"
+        tips.append(f"The frame rate had to drop {p['fps_drops']} times (most in '{worst}'): set display.fps = 30, "
+                    "or check the temperature and power supply below.")
+    if c.get("process_restarts"):
+        tips.append(f"The camera process crashed and was restarted {c['process_restarts']} time(s): re-seat the "
+                    "ribbon cable and look at 'koi-pond logs' around those times.")
     if (p["below_90pct_of_target_pct"] or 0) > 20:
         tips.append(f"Below the target frame rate {p['below_90pct_of_target_pct']}% of the time: try "
                     "display.fps = 24, fewer fish, or send 720p (reinstall with KOI_HDMI=1280x720@60).")
@@ -273,7 +289,10 @@ def format_text(s):
     w(f"Health     temp median {h['temp_c_median']} C / max {h['temp_c_max']} C, throttling: "
       f"{', '.join(h['throttle_flags']) or 'none'}, min free RAM {h['mem_avail_mb_min']} MB, "
       f"process RSS max {h['rss_mb_max']} MB, CPU {h['cpu_pct_median']}%")
+    if perf.get("fps_drops"):
+        w(f"           frame rate dropped {perf['fps_drops']} time(s): {perf['fps_drops_by_scene']}")
     w(f"Camera     {cam['fps_median']} fps, {cam['inference_hz_median']} inferences/s, errors {cam['errors']}, "
+      f"process restarts {cam['process_restarts']}, "
       f"status changes {cam['status_changes'] or '-'}")
     for cal in cam["calibrations"]:
         w(f"           calibration {cal['at']}: ok={cal['ok']} rms={cal['rms_error_px']} px "

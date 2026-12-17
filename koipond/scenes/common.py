@@ -6,8 +6,22 @@ import random
 
 import numpy as np
 import pygame
+from pygame import gfxdraw
 
 TAU = math.tau
+
+
+def poly(surf, color, pts, aa=False):
+    """Filled polygon; with aa, an antialiased outline smooths the jaggies."""
+    pygame.draw.polygon(surf, color, pts)
+    if aa:
+        gfxdraw.aapolygon(surf, pts, color)  # pygame 2 takes float points
+
+
+def disc(surf, color, center, r, aa=False):
+    pygame.draw.circle(surf, color, center, r)
+    if aa and r >= 2:
+        gfxdraw.aacircle(surf, int(round(center[0])), int(round(center[1])), int(round(r)), color)
 
 
 def mix(a, b, t):
@@ -31,6 +45,7 @@ class Scene:
         self.rng = random.Random(seed)
         self.unit = min(self.w, self.h) / 540.0  # sizes are tuned for a 960x540 canvas
         self.calm_seconds = float(cfg["behaviour"]["calm_seconds"])
+        self.aa = bool(cfg["display"].get("antialias", False))
         self.counters = {}
         self.now = 0.0
 

@@ -17,6 +17,8 @@ StateDirectory=koi-pond
 ExecStart=/usr/bin/python3 -m koipond run
 Restart=always
 RestartSec=5
+# The app and its camera process both get SIGTERM; give them time to close the camera
+TimeoutStopSec=10
 Nice=-5
 
 [Install]

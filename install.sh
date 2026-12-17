@@ -8,6 +8,7 @@
 #   KOI_BRANCH=<branch>      (default: main)
 #   KOI_USER=<user>          user the pond runs as (default: whoever runs the installer)
 #   KOI_HDMI=1920x1080@60    force this HDMI mode at boot (for projectors that are off when the Pi boots)
+#   KOI_HDMI_PORT=HDMI-A-2   which port KOI_HDMI applies to (Pi 4: HDMI-A-1 = the micro-HDMI next to USB-C)
 #   KOI_NO_START=1           install but don't start the service
 #
 # Everything is wrapped in main() so a half-downloaded script never runs.
@@ -30,8 +31,15 @@ main() {
   command -v apt-get >/dev/null || die "This installer needs Raspberry Pi OS (apt-get not found)."
   local model=""
   [ -r /proc/device-tree/model ] && model=$(tr -d '\0' </proc/device-tree/model)
+  local ram_mb
+  ram_mb=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
   case "$model" in
-    *"Raspberry Pi"*) say "Installing Koi Pond on: $model" ;;
+    *"Raspberry Pi 4"* | *"Compute Module 4"*)  # also matches the Pi 400
+      say "Installing Koi Pond on: $model (${ram_mb} MB) - Pi 4 profile: 1280x720 at up to 60 fps" ;;
+    *"Raspberry Pi 5"*)
+      say "Installing Koi Pond on: $model (${ram_mb} MB) - Pi 4/5 profile (the AI Camera needs its 22-pin cable)" ;;
+    *"Raspberry Pi"*)
+      say "Installing Koi Pond on: $model (${ram_mb} MB) - Pi 3 profile: 960x540 at 30 fps" ;;
     *) warn "This doesn't look like a Raspberry Pi ($model) - continuing anyway." ;;
   esac
 
@@ -49,7 +57,7 @@ main() {
   say "The pond will run as user '$RUN_USER'."
 
   # ------------------------------------------------------------------ packages
-  say "Installing packages (this takes a while on a Pi 3A+)..."
+  say "Installing packages (a few minutes)..."
   $SUDO apt-get update -q
   $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
     git ca-certificates python3 python3-numpy python3-pygame
@@ -87,6 +95,11 @@ main() {
     say "Created $CONF_DIR/config.toml"
   else
     say "Kept your existing $CONF_DIR/config.toml"
+    # Configs from v1.x pinned 960x540 / 30 fps. Comment those lines out so the Pi's profile applies.
+    if grep -q '^width = 960          # size the pond is drawn at' "$CONF_DIR/config.toml"; then
+      $SUDO sed -i.koi-backup -E 's/^(width|height|fps) = /# &/' "$CONF_DIR/config.toml"
+      say "Updated it for hardware profiles (old copy: $CONF_DIR/config.toml.koi-backup)"
+    fi
   fi
   $SUDO install -d -o "$RUN_USER" -g "$RUN_GROUP" -m 755 "$STATE_DIR"
 
@@ -112,7 +125,8 @@ main() {
     [ -f "$cmdline" ] || cmdline=/boot/cmdline.txt
     if [ -f "$cmdline" ]; then
       [ -f "$cmdline.koi-backup" ] || $SUDO cp "$cmdline" "$cmdline.koi-backup"
-      $SUDO sed -i -E "s/ ?video=HDMI-A-1:[^ ]*//; s/\$/ video=HDMI-A-1:${KOI_HDMI}D/" "$cmdline"
+      local port="${KOI_HDMI_PORT:-HDMI-A-1}"
+      $SUDO sed -i -E "s/ ?video=HDMI-A-[0-9]:[^ ]*//g; s/\$/ video=${port}:${KOI_HDMI}D/" "$cmdline"
       say "Forced HDMI mode $KOI_HDMI in $cmdline (backup: $cmdline.koi-backup). Takes effect after reboot."
     else
       warn "Couldn't find cmdline.txt; KOI_HDMI ignored."
@@ -130,6 +144,24 @@ main() {
     printf '   picamera2 + IMX500 ......... ok\n'
   else
     warn "picamera2 IMX500 support didn't import - see 'koi-pond doctor'"
+  fi
+  if command -v vcgencmd >/dev/null; then
+    local thr temp
+    thr=$(vcgencmd get_throttled 2>/dev/null | cut -d= -f2)
+    temp=$(vcgencmd measure_temp 2>/dev/null | tr -dc '0-9.')
+    if [ -n "$thr" ] && [ "$thr" != "0x0" ]; then
+      warn "The Pi reports power/heat problems (get_throttled=$thr). A Pi 4 needs the 5.1 V 3 A USB-C supply."
+    fi
+    if [ -n "$temp" ] && [ "${temp%.*}" -ge 70 ] 2>/dev/null; then
+      warn "CPU is at ${temp} C while idle - fit a heatsink or fan case, especially near the projector."
+    fi
+  fi
+  local outs
+  outs=$(grep -l '^connected' /sys/class/drm/card*-HDMI-A-*/status 2>/dev/null | sed -E 's|.*/card[0-9]+-(HDMI-A-[0-9])/status|\1|' | tr '\n' ' ')
+  if [ -n "$outs" ]; then
+    printf '   projector on ............... %s\n' "$outs"
+  else
+    warn "No HDMI display connected right now (that's fine if the projector is off)."
   fi
   if command -v rpicam-hello >/dev/null; then
     if timeout 20 rpicam-hello --list-cameras 2>/dev/null | grep -qi imx500; then

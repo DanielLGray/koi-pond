@@ -110,8 +110,16 @@ doctor() {
   check "python3 imports pygame + numpy" python3 -c "import pygame, numpy"
   check "python3 imports picamera2 IMX500" python3 -c "from picamera2.devices import IMX500"
   check "IMX500 model files" bash -c "ls /usr/share/imx500-models/*.rpk"
+  printf '  profile: %s (%s MB RAM)\n' "$(cd "$APP" && python3 -c 'from koipond import hardware; print(hardware.detect())' 2>/dev/null || echo '?')" \
+    "$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)"
+  if command -v vcgencmd >/dev/null; then
+    printf '  power/heat: %s, %s\n' "$(vcgencmd get_throttled 2>/dev/null)" "$(vcgencmd measure_temp 2>/dev/null)"
+  fi
   check "GPU display device (/dev/dri)" bash -c "ls /dev/dri/card*"
-  check "HDMI connected" bash -c "grep -qx connected /sys/class/drm/card*-HDMI-A-1/status"
+  check "HDMI connected" bash -c "grep -qx connected /sys/class/drm/card*-HDMI-A-*/status"
+  for s in /sys/class/drm/card*-HDMI-A-*/status; do
+    [ -r "$s" ] && printf '         %s: %s\n' "$(basename "$(dirname "$s")")" "$(cat "$s")"
+  done
   check "calibration saved" test -f "$STATE/calibration.json"
   check "data logs being written" bash -c "ls $STATE/logs/events-*.jsonl*"
   check "service enabled" systemctl is-enabled --quiet "$SERVICE"

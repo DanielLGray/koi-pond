@@ -25,19 +25,27 @@ Switch scenes with `koi-pond scene trains` (or `koi-pond scene next`). The chang
 remembered after a reboot. To rotate automatically, set `scene.playlist` and `scene.rotate_minutes`.
 With a USB keyboard plugged into the Pi, the keys **1–5** pick a scene and **N** moves to the next one.
 
-It runs on a **Raspberry Pi 3A+** with **Raspberry Pi OS Lite** (headless, no desktop). The
-**Raspberry Pi AI Camera** (Sony IMX500) and a **HAPPRUN H1** projector both hang from the ceiling,
-pointing down. The camera runs person detection on the sensor itself, so the Pi's CPU is left free
-for the animation. Projected fish never get mistaken for people.
+It's built for a **Raspberry Pi 4 (4 GB)** running **Raspberry Pi OS Lite** (headless, no desktop).
+The **Raspberry Pi AI Camera** (Sony IMX500) and a **HAPPRUN H1** projector both hang from the
+ceiling, pointing down. The camera runs person detection on the sensor itself, and projected fish
+never get mistaken for people.
+
+On a Pi 4 the scenes are drawn at 1280×720 with smooth (antialiased) edges, aiming for 60 frames a
+second. The camera runs in its own process on a separate CPU core. If the camera crashes, it's
+restarted and the scene carries on. The software detects which Pi it's on, so a Pi 3A+ still works
+with lighter settings (960×540, 30 fps).
 
 ## Hardware
 
 | Part | Notes |
 |---|---|
-| Raspberry Pi 3A+ | Use a 5 V 2.5 A supply. |
-| Raspberry Pi AI Camera (IMX500) | Use the **standard 15-pin** ribbon cable from the box (the 22-pin one is for the Pi 5). Plug it into the CSI port with the silver contacts facing the HDMI port. |
-| HAPPRUN H1 projector | Native 1920×1080 over HDMI. The pond is drawn at 960×540, and the Pi's GPU scales it up exactly 2×. |
-| Full-size HDMI cable, ceiling mounts | |
+| Raspberry Pi 4 Model B, 4 GB | 2 GB is enough too. A Pi 400 or CM4 also works. |
+| Official Raspberry Pi 15 W USB-C supply (5.1 V 3 A) | A weaker phone charger causes under-voltage and slowdowns. `koi-pond stats` will tell you. |
+| Heatsink or fan case | The Pi sits in a warm spot next to the projector. It slows itself down at 80 °C, which drops the frame rate. |
+| Raspberry Pi AI Camera (IMX500) | Use the **standard 15-pin** ribbon cable from the box (the 22-pin one is for a Pi 5). It goes in the port marked CAMERA, between the micro-HDMI ports and the audio jack. The silver contacts face the HDMI ports and the blue side faces the USB ports. |
+| HAPPRUN H1 projector | Native 1920×1080 over HDMI. The Pi draws at 1280×720 and its GPU scales up to 1080p. |
+| **Micro-HDMI to HDMI cable** | The Pi 4 has two micro-HDMI ports. Use **HDMI 0**, the one next to the USB-C power socket. |
+| Ceiling mounts | |
 
 ### Mounting
 
@@ -50,11 +58,12 @@ for the animation. Projected fish never get mistaken for people.
 * The H1 is a tabletop projector, so keep its vents clear when it points down. If it runs hot, mount it level
   and bounce the image off a 45° mirror. Calibration copes with that too.
 * Dim room light makes the pond look best and helps calibration.
+* Leave room for air around the Pi. If it's in a box on the ceiling, give the box vents or use a fan case.
 
 ## Install
 
-1. Flash **Raspberry Pi OS Lite (64-bit)** with Raspberry Pi Imager. In the Imager settings, set a
-   username, Wi-Fi and **enable SSH**.
+1. Flash **Raspberry Pi OS Lite (64-bit)** for the Raspberry Pi 4 with Raspberry Pi Imager. In the
+   Imager settings, set a username, Wi-Fi and **enable SSH**.
 2. SSH in and run:
 
    ```bash
@@ -102,6 +111,9 @@ projector is switched on after the Pi.
 All settings are in `/etc/koi-pond/config.toml` (see [`config.example.toml`](config.example.toml)).
 These are the ones you're most likely to change:
 
+* `display.profile`: `auto` picks settings for your Pi. A Pi 4 gets 1280×720, up to 60 fps,
+  antialiasing, and the camera in its own process at 30 fps. A Pi 3 gets 960×540, 30 fps and a
+  camera thread at 15 fps. Any of those can be overridden in the config file.
 * `pond.background_brightness` (default 0.55) and `pond.fish_brightness` (default 1.2): dark water
   and bright koi read best from a projector. Raise or lower them to suit your floor and room light.
 * `pond.style = "dark"` gives a black background, so the fish appear to swim on your actual floor.
@@ -138,7 +150,7 @@ with suggestions. If you want help tuning, run `koi-pond report` and share the f
 ## How it works
 
 ```
-IMX500 sensor ──boxes──▶ camera thread ──homography──▶ tracker ──▶ pond sim ──▶ pygame ──▶ KMS/DRM ──▶ HDMI ──▶ H1
+IMX500 sensor ──boxes──▶ camera process ──pipe──▶ homography ──▶ tracker ──▶ pond sim ──▶ pygame ──▶ KMS/DRM ──▶ HDMI ──▶ H1
  (MobileNet-SSD on-chip)   (picamera2)   (calibration)  (who's still,  (koi, ripples,  (no X/Wayland
                                                          who's moving)   lily pads)      needed)
 ```
@@ -148,7 +160,9 @@ IMX500 sensor ──boxes──▶ camera thread ──homography──▶ track
 * `koipond/koi.py`: each koi is a chain of spine points that follows its head, with a travelling
   wave for the tail beat. It has nine varieties (kohaku, sanke, showa, tancho, ogon and more).
 * `koipond/pond.py`: the pre-rendered pond floor, ripples, drifting lily pads, and the reactions to people.
-* `koipond/camera.py`: IMX500 detection (or motion detection), mapped into pond pixels.
+* `koipond/camera.py`: IMX500 detection (or motion detection), mapped into pond pixels. It runs in
+  its own process on a Pi 4 (`CameraProcess`) or as a thread on a Pi 3 (`CameraWorker`).
+* `koipond/hardware.py`: Pi model detection and the per-model defaults.
 * `koipond/calibrate.py` + `geometry.py`: the projected-dot calibration and the homography.
 * `koipond/display.py`: full-screen output on the Lite console through SDL's `kmsdrm` driver, scaled by the GPU.
 * `koipond/datalog.py`, `stats.py`, `report.py`: the data logs, the summary, and the shareable bundle.
@@ -156,15 +170,20 @@ IMX500 sensor ──boxes──▶ camera thread ──homography──▶ track
 ## Troubleshooting
 
 * **Nothing on the projector.** Check `koi-pond logs`. "No display" means the projector was off or
-  unplugged. The service retries every 5 s. If it never appears, reinstall with
-  `KOI_HDMI=1920x1080@60` and reboot.
+  unplugged, and the service retries every 5 s. On a Pi 4, `koi-pond doctor` lists both micro-HDMI
+  ports and which one is connected. The app finds the right one by itself. If the picture still never
+  appears, reinstall with `KOI_HDMI=1920x1080@60` (add `KOI_HDMI_PORT=HDMI-A-2` if you're on the
+  second port) and reboot.
 * **Camera not found.** Run `koi-pond doctor`. Re-seat the ribbon cable (silver contacts facing the
   HDMI port) and reboot. The first start after boot can take a minute or two while the neural network
   firmware uploads to the camera.
 * **Fish don't react.** Run `koi-pond test-camera` and walk under the camera. If nothing is printed,
   lower `camera.threshold` or switch to `detector = "motion"`. If detections show up in the wrong place, run
   `koi-pond calibrate` again.
-* **Choppy.** Lower `display.fps` to 24, `pond.fish` to 6, or the canvas to 800×450. You can also have the Pi send 720p instead of 1080p by reinstalling with `KOI_HDMI=1280x720@60`.
+* **Choppy.** The frame rate drops by itself (60 → 30 → 20) when the Pi can't keep up, then tries
+  60 again later. Each change is logged, and `koi-pond stats` shows how often it happened and in
+  which scene. If it keeps happening, check the temperature and power supply under `Health` in
+  `koi-pond stats`, or set `display.fps = 30`. On a Pi 3A+, lower `pond.fish` or set the canvas to 800×450.
 
 ## Develop on a laptop
 
