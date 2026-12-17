@@ -1,4 +1,4 @@
-"""Entry points: run the pond, calibrate, or test the camera from a terminal."""
+"""Entry points: run the projector scenes, calibrate, or test the camera from a terminal."""
 from __future__ import annotations
 
 import json
@@ -10,30 +10,17 @@ import time
 
 from . import config as config_mod
 from .geometry import Mapper
+from .scenes import SCENES, make_scene
 from .tracker import PeopleTracker, SharedDetections
+from .ui import text
 
 log = logging.getLogger("koipond")
 CALIBRATION_FILE = "calibration.json"
-
-_fonts = {}
-
-
-def text(surf, msg, centre, size=22, color=(230, 240, 240)):
-    """Draw centred text; silently skipped if no font is available."""
-    import pygame
-
-    try:
-        if size not in _fonts:
-            pygame.font.init()
-            _fonts[size] = pygame.font.Font(None, size)
-        img = _fonts[size].render(msg, True, color)
-        surf.blit(img, img.get_rect(center=centre))
-    except Exception:  # noqa: BLE001 - text is optional
-        pass
+SCENE_FILE = "scene"  # in the state folder; written by `koi-pond scene <name>`
 
 
 class DemoVisitors:
-    """Fake people for testing without a camera (--demo). Uses the pond's own clock."""
+    """Fake people for testing without a camera (--demo). Uses the scene's own clock."""
 
     def __init__(self, w, h, rng):
         self.w, self.h, self.rng = w, h, rng
@@ -69,15 +56,15 @@ class DemoVisitors:
         return [(v["x"], v["y"], 40.0)]
 
 
-def _overlay(surf, people, status, fps, calibrated, pond, now):
+def _overlay(surf, people, status, fps, calibrated, scene, now):
     import pygame
 
     for p in people:
-        calm = now - p.still_since >= pond.calm_seconds
+        calm = now - p.still_since >= scene.calm_seconds
         pygame.draw.circle(surf, (90, 255, 140) if calm else (255, 200, 60), (p.x, p.y), p.r, 2)
-        text(surf, f"#{p.pid}", (p.x, p.y - p.r - 10), 20)
-    text(surf, f"{fps:4.1f} fps | camera: {status} | {'calibrated' if calibrated else 'NOT calibrated'}",
-         (pond.w // 2, 16), 22)
+        text(surf, f"#{p.pid}" + (f" c{p.cls}" if p.cls else ""), (p.x, p.y - p.r - 10), 20)
+    text(surf, f"{scene.name} | {fps:4.1f} fps | camera: {status} | "
+               f"{'calibrated' if calibrated else 'NOT calibrated'}", (scene.w // 2, 16), 22)
 
 
 def _calibration_info(path):
@@ -89,44 +76,97 @@ def _calibration_info(path):
         return None
 
 
-def _pond_state(pond, people, fps, status):
-    return {
-        "fps": round(fps, 1),
-        "camera": status,
-        "people": [p.summary() for p in people],
-        "fish": [{"variety": f.variety, "x": round(f.x), "y": round(f.y), "heading": round(f.heading, 2),
-                  "speed": round(f.speed, 1), "fear": round(f.fear, 2), "depth": round(f.depth, 2),
-                  "feeding": f.feeding} for f in pond.fish],
-        "ripples": len(pond.ripples),
-        "pads": [[round(p.x), round(p.y)] for p in pond.pads],
-    }
+def read_scene_file(state):
+    try:
+        name = (state / SCENE_FILE).read_text().strip()
+    except OSError:
+        return None
+    return name if name in SCENES else None
+
+
+def write_scene_file(state, name):
+    try:
+        (state / SCENE_FILE).write_text(name + "\n")
+    except OSError as e:
+        log.warning("Couldn't remember the scene choice: %s", e)
+
+
+class SceneManager:
+    """Owns the current scene: switching (with a short fade), the playlist and logging."""
+
+    FADE = 0.6
+
+    def __init__(self, size, cfg, seed, dlog, first):
+        import pygame
+
+        self.size, self.cfg, self.seed, self.dlog = size, cfg, seed, dlog
+        sc = cfg["scene"]
+        self.playlist = [n for n in sc["playlist"] if n in SCENES]
+        self.rotate_s = float(sc["rotate_minutes"]) * 60.0
+        self.since = 0.0
+        self.fade = 0.0
+        self.black = pygame.Surface(size)
+        self.black.fill((0, 0, 0))
+        self.scene = self._build(first, "start")
+
+    def _build(self, name, reason):
+        t = time.perf_counter()
+        scene = make_scene(name, self.size, self.cfg, seed=self.seed)
+        ms = round((time.perf_counter() - t) * 1000)
+        log.info("Scene: %s (%s, built in %d ms)", name, reason, ms)
+        self.dlog.event("scene", name=name, reason=reason, build_ms=ms)
+        return scene
+
+    def switch(self, name, reason):
+        if name not in SCENES or name == self.scene.name:
+            return False
+        self.scene = self._build(name, reason)
+        self.since = 0.0
+        self.fade = self.FADE
+        return True
+
+    def next(self, reason):
+        order = self.playlist or list(SCENES)
+        i = order.index(self.scene.name) if self.scene.name in order else -1
+        return self.switch(order[(i + 1) % len(order)], reason)
+
+    def tick(self, dt):
+        self.since += dt
+        self.fade = max(0.0, self.fade - dt)
+        if self.rotate_s > 0 and self.since >= self.rotate_s:
+            self.since = 0.0
+            self.next("playlist")
+
+    def draw_fade(self, surf):
+        if self.fade > 0:
+            self.black.set_alpha(int(255 * self.fade / self.FADE))
+            surf.blit(self.black, (0, 0))
 
 
 class _Window:
-    """Per-metrics-window accumulators for what's happening in the pond."""
+    """Per-metrics-window accumulators: people on the floor and the scene's gauges."""
 
     def __init__(self):
         self.frames = 0
         self.people_sum = 0
         self.people_max = 0
-        self.feeding_max = 0
-        self.fear_sum = 0.0
-        self.ripples_sum = 0
         self.motion_rejected = 0
+        self.g_sum = {}
+        self.g_max = {}
 
-    def add(self, people, pond):
+    def add(self, people, scene):
         self.frames += 1
         self.people_sum += len(people)
         self.people_max = max(self.people_max, len(people))
-        self.feeding_max = max(self.feeding_max, sum(1 for f in pond.fish if f.feeding))
-        self.fear_sum += sum(f.fear for f in pond.fish) / max(1, len(pond.fish))
-        self.ripples_sum += len(pond.ripples)
+        for k, v in scene.gauges().items():
+            self.g_sum[k] = self.g_sum.get(k, 0) + v
+            self.g_max[k] = max(self.g_max.get(k, v), v)
 
     def summary(self):
         n = max(1, self.frames)
         return {"people_avg": round(self.people_sum / n, 2), "people_max": self.people_max,
-                "feeding_max": self.feeding_max, "fear_avg": round(self.fear_sum / n, 3),
-                "ripples_avg": round(self.ripples_sum / n, 1), "motion_rejected": self.motion_rejected}
+                "motion_rejected": self.motion_rejected,
+                "gauges": {k: {"avg": round(self.g_sum[k] / n, 3), "max": self.g_max[k]} for k in self.g_sum}}
 
 
 class _Collect(logging.Handler):
@@ -138,6 +178,9 @@ class _Collect(logging.Handler):
 
     def emit(self, record):
         self.records.append(record)
+
+
+SCENE_KEYS = "12345"
 
 
 def run(args):
@@ -157,7 +200,6 @@ def run(args):
     from . import datalog
     from .camera import CAM_SIZE
     from .display import Display, DisplayError
-    from .pond import Pond
     import pygame
 
     dlog = datalog.DataLog(lc, state / "logs", enabled=lc["enabled"] and not args.no_log)
@@ -170,18 +212,23 @@ def run(args):
         log.warning("The previous session (%s) didn't shut down cleanly (power cut, crash or kill?)", unclean)
         dlog.event("previous_session_unclean", previous_sid=unclean)
 
+    first = getattr(args, "scene", None) or read_scene_file(state) or cfg["scene"]["name"]
+    if first not in SCENES:
+        log.warning("Unknown scene %r - showing the koi pond", first)
+        first = "koi"
+
     worker = None
     display = None
     started = False
     reason = "error"
     frame = 0
     visitors = 0
-    now = 0.0  # the pond's own clock (sum of frame steps): consistent in live, demo and test runs
+    now = 0.0  # the scenes' own clock (sum of frame steps): consistent in live, demo and test runs
     try:
         display = Display(size, windowed=args.windowed, flip_x=dc["flip_x"], flip_y=dc["flip_y"],
                           headless=headless)
         seed = cfg["pond"]["seed"] or None
-        pond = Pond(size, cfg, seed=seed)
+        scenes = SceneManager(size, cfg, seed, dlog, first)
         tracker = PeopleTracker()
         shared = SharedDetections()
         cal_path = state / CALIBRATION_FILE
@@ -199,26 +246,28 @@ def run(args):
                         "canvas": list(size), "mode": display.mode},
             "calibration": _calibration_info(cal_path),
             "camera": "off" if worker is None else cc["detector"],
-            "demo": bool(demo), "headless": headless,
+            "scene": scenes.scene.name, "demo": bool(demo), "headless": headless,
         }))
         started = True
 
         running = True
-        snapshot_wanted = False
+        flags = {"snapshot": False, "scene_file": False}
 
         def stop(*_):
             nonlocal running, reason
             running = False
             reason = "signal"
 
-        def want_snapshot(*_):
-            nonlocal snapshot_wanted
-            snapshot_wanted = True
+        def flag(name):
+            def handler_(*_):
+                flags[name] = True
+            return handler_
 
         signal.signal(signal.SIGTERM, stop)
         signal.signal(signal.SIGINT, stop)
         if hasattr(signal, "SIGUSR1"):
-            signal.signal(signal.SIGUSR1, want_snapshot)  # koi-pond snapshot
+            signal.signal(signal.SIGUSR1, flag("snapshot"))     # koi-pond snapshot
+            signal.signal(signal.SIGUSR2, flag("scene_file"))   # koi-pond scene <name>
 
         clock = pygame.time.Clock()
         fps = int(dc["fps"])
@@ -230,32 +279,48 @@ def run(args):
         metrics_every = float(lc["metrics_seconds"])
         last_metrics = last_poll = time.monotonic()
         prev_cam = dict(shared.counters)
-        prev_pond = dict(pond.counters)
-        log.info("Pond running: %d koi, %s style, camera=%s, session %s", len(pond.fish), pond.style,
+        prev_counters = dict(scenes.scene.counters)
+        log.info("Running: scene=%s, camera=%s, session %s", scenes.scene.name,
                  "off" if worker is None else cc["detector"], dlog.sid)
         while running:
             frame_ms = (1000.0 / fps) if headless else float(clock.tick(fps))
             dt = min(frame_ms / 1000.0, 0.1)
             now += dt
+            scene = scenes.scene
             for ev in pygame.event.get():
                 if ev.type == pygame.QUIT:
                     running, reason = False, "quit"
                 elif ev.type == pygame.KEYDOWN:
+                    key = ev.unicode.lower() if ev.unicode else ""
                     if ev.key in (pygame.K_ESCAPE, pygame.K_q):
                         running, reason = False, "quit"
                     elif ev.key == pygame.K_d:
                         debug = not debug
                     elif ev.key == pygame.K_s:
-                        snapshot_wanted = True
+                        flags["snapshot"] = True
+                    elif ev.key in (pygame.K_n, pygame.K_TAB):
+                        scenes.next("key")
+                        write_scene_file(state, scenes.scene.name)
+                    elif key and key in SCENE_KEYS:
+                        scenes.switch(SCENES[SCENE_KEYS.index(key)], "key")
+                        write_scene_file(state, scenes.scene.name)
                     elif ev.key == pygame.K_SPACE:
-                        pond.add_ripple(random.uniform(0, size[0]), random.uniform(0, size[1]), 0.9)
+                        scene.poke(random.uniform(0, size[0]), random.uniform(0, size[1]))
                 elif ev.type == pygame.MOUSEBUTTONDOWN:
                     mouse_down = True
-                    pond.add_ripple(*ev.pos, 0.8)
+                    scene.poke(*ev.pos)
                 elif ev.type == pygame.MOUSEBUTTONUP:
                     mouse_down = False
+            if flags["scene_file"]:
+                flags["scene_file"] = False
+                wanted = read_scene_file(state)
+                if wanted:
+                    scenes.switch(wanted, "request")
+            if scenes.scene is not scene:  # switched: start the new scene's counters from zero
+                scene = scenes.scene
+                prev_counters = {}
 
-            # Who's on the pond this frame?
+            # Who's on the floor this frame?
             if demo or (args.windowed and worker is None):
                 pts = demo.points(now, dt) if demo else []
                 if mouse_down:
@@ -268,32 +333,36 @@ def run(args):
                     last_stamp = stamp
                     if kind == "motion":
                         n0 = len(pts)
-                        pts = [p for p in pts if not pond.self_motion_near(p[0], p[1])]
+                        pts = [p for p in pts if not scene.self_motion_near(p[0], p[1])]
                         window.motion_rejected += n0 - len(pts)
                     people = tracker.update(pts, now)
                 else:
                     people = tracker.expire(now)
             for p in tracker.departed:
                 visitors += 1
-                dlog.event("visitor", **p.summary())
+                dlog.event("visitor", scene=scene.name, **p.summary())
             tracker.departed.clear()
 
             t0 = time.perf_counter()
-            pond.update(dt, people, now)
+            scenes.tick(dt)
+            scene.update(dt, people, now)
             t1 = time.perf_counter()
-            pond.draw(display.canvas)
+            scene.draw(display.canvas)
+            scenes.draw_fade(display.canvas)
             status = shared.snapshot()[2] if worker else ("demo" if demo else "off")
             if debug:
-                _overlay(display.canvas, people, status, clock.get_fps(), mapper.calibrated, pond, now)
+                _overlay(display.canvas, people, status, clock.get_fps(), mapper.calibrated, scene, now)
             t2 = time.perf_counter()
             display.present()
             t3 = time.perf_counter()
             frames.add(frame_ms, (t1 - t0) * 1000, (t2 - t1) * 1000, (t3 - t2) * 1000)
-            window.add(people, pond)
+            window.add(people, scene)
 
-            if snapshot_wanted:
-                snapshot_wanted = False
-                path = dlog.pond_snapshot(display.canvas, "request", _pond_state(pond, people, clock.get_fps(), status))
+            if flags["snapshot"]:
+                flags["snapshot"] = False
+                snap = {"scene": scene.name, "fps": round(clock.get_fps(), 1), "camera": status,
+                        "people": [p.summary() for p in people], **scene.state()}
+                path = dlog.pond_snapshot(display.canvas, "request", snap)
                 if worker:
                     worker.snapshot_request.set()
                 log.info("Snapshot saved: %s", path)
@@ -307,16 +376,16 @@ def run(args):
                 cam = dict(shared.counters)
                 d_cam = {k: cam[k] - prev_cam.get(k, 0) for k in cam}
                 dlog.metric(
-                    window_s=round(span, 1), target_fps=fps, **frames.summary(span), **window.summary(),
-                    visitors_total=visitors,
-                    pond={k: v - prev_pond.get(k, 0) for k, v in pond.counters.items()},
+                    window_s=round(span, 1), target_fps=fps, scene=scene.name,
+                    **frames.summary(span), **window.summary(), visitors_total=visitors,
+                    counters={k: v - prev_counters.get(k, 0) for k, v in scene.counters.items()},
                     camera={"status": status, "fps": round(d_cam["frames"] / span, 1),
                             "inference_hz": round(d_cam["inferences"] / span, 1),
                             "points": d_cam["points"], "errors": d_cam["errors"]},
                     sys=health.sample(),
                     log={"dropped": dlog.dropped, "write_errors": dlog.write_errors},
                 )
-                prev_cam, prev_pond = cam, dict(pond.counters)
+                prev_cam, prev_counters = cam, dict(scene.counters)
                 frames.reset()
                 window = _Window()
                 last_metrics = t_now
@@ -330,7 +399,7 @@ def run(args):
             log.info("Saved %s", args.screenshot)
         for p in tracker.people:  # still standing there when we stopped
             visitors += 1
-            dlog.event("visitor", ongoing=True, **p.summary())
+            dlog.event("visitor", ongoing=True, scene=scenes.scene.name, **p.summary())
     except DisplayError as e:
         # Normal while the projector is off: systemd retries every 5 s, so note it at most every 10 min.
         marker = state / "logs" / ".no_display"
@@ -347,7 +416,7 @@ def run(args):
         reason = "no_display"
         raise
     except Exception:
-        log.exception("The pond crashed")
+        log.exception("Crashed")
         raise
     finally:
         if worker:

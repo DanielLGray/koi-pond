@@ -317,7 +317,7 @@ class CameraWorker(threading.Thread):
                 use = usable(cls, score, thr, wanted) and -0.15 * pw < x < 1.15 * pw and -0.15 * ph < y < 1.15 * ph
                 if use:
                     rr = min(160.0, max(25.0, r * self.mapper.scale_at(cx, cy) * 0.6))
-                    pts.append((x, y, rr))
+                    pts.append((x, y, rr, cls))
                 logged.append({"c": cls, "s": round(score, 3), "cam": [round(cx), round(cy)], "r": round(r),
                                "pond": [round(x), round(y)], "use": bool(use)})
             counters["points"] += len(pts)

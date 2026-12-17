@@ -1,6 +1,12 @@
 # Koi Pond settings. Edit with:  koi-pond config   (restarts the pond when you save)
 # Anything you delete falls back to the default shown here.
 
+[scene]
+name = "koi"          # koi | bubbles | race | trains | bowling
+                      # ("koi-pond scene <name>" switches instantly and is remembered; it wins over this)
+playlist = []         # e.g. ["koi", "bubbles", "trains", "race", "bowling"] to rotate through
+rotate_minutes = 0.0  # minutes per scene when rotating (0 = stay put)
+
 [display]
 width = 960          # size the pond is drawn at; the GPU scales it to the projector (1080p -> exactly 2x)
 height = 540
@@ -23,7 +29,7 @@ enabled = true
 detector = "ai"      # "ai" = IMX500 on-sensor detection (ignores the projected fish)
                      # "motion" = CPU motion detection (try this if people aren't detected from straight above)
 model = "/usr/share/imx500-models/imx500_network_ssd_mobilenetv2_fpnlite_320x320_pp.rpk"
-classes = ["person", "cat", "dog"]   # what the koi react to ("any" = everything)
+classes = ["person", "cat", "dog", "sports ball"]   # what the scenes react to ("any" = everything)
 threshold = 0.40     # lower = more sensitive (0.25 helps for top-down views), higher = fewer false alarms
 fps = 15
 motion_threshold = 22   # motion mode: brightness change that counts as movement
@@ -31,9 +37,29 @@ motion_min_cells = 2    # motion mode: ignore blobs smaller than this (1 cell ~ 
 
 [behaviour]
 scare_radius = 190      # how far (pond pixels) a moving person scares the koi
-calm_seconds = 2.5      # stand still this long and the koi come and circle you
+calm_seconds = 2.5      # stand still this long and the boldest koi come and circle you
+flock_seconds = 6.0     # ...and this many seconds later, every koi in the pond has joined them
 footstep_spacing = 55   # a ripple every N pixels walked
-curiosity = 0.65        # share of koi that come to visit (0 = shy pond, 1 = all of them)
+curiosity = 0.5         # share of koi that come straight away (the rest join over flock_seconds)
+
+[bubbles]
+count = 22              # bubbles on the floor at once
+size = 1.0
+show_score = true       # "37 popped" in the corner
+
+[race]
+cars = 6
+speed = 1.0
+leaderboard = true      # lap counter and positions in the infield
+
+[trains]
+frequency = 1.0         # 2 = trains twice as often
+max_cars = 7
+speed = 1.0
+
+[bowling]
+mode = "game"           # "game" = virtual pins + scoring; "spots" = lane + numbered pin dots for real pins
+attract = true          # roll a demo ball now and then when nobody is playing
 
 [debug]
 overlay = false         # draw detection circles + fps on the floor

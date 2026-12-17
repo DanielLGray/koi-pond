@@ -163,6 +163,15 @@ def summarise(log_dir, days=7):
                           "at": _iso(c.get("ts"))} for c in calibrations[-3:]],
     }
 
+    # Time and visitors per scene
+    scenes = {}
+    for m in metrics:
+        sc = scenes.setdefault(m.get("scene", "koi"), {"hours": 0.0, "visitors": 0})
+        sc["hours"] += m.get("window_s", 0) / 3600
+    for v in visitors:
+        scenes.setdefault(v.get("scene", "koi"), {"hours": 0.0, "visitors": 0})["visitors"] += 1
+    out["scenes"] = {k: {"hours": round(v["hours"], 2), "visitors": v["visitors"]} for k, v in scenes.items()}
+
     # Visitors
     dwell = [v.get("dwell_s", 0) for v in visitors]
     calm = [v for v in visitors if v.get("calm_s", 0) > 0]
@@ -269,6 +278,9 @@ def format_text(s):
     for cal in cam["calibrations"]:
         w(f"           calibration {cal['at']}: ok={cal['ok']} rms={cal['rms_error_px']} px "
           f"dots={cal['dots_seen']}")
+    if s.get("scenes"):
+        w("Scenes     " + ", ".join(f"{k} {v['hours']} h / {v['visitors']} visitors"
+                                   for k, v in sorted(s["scenes"].items(), key=lambda kv: -kv[1]["hours"])))
     w(f"Visitors   {vis['count']} ({vis['per_active_day']}/day), median stay {vis['dwell_s_median']} s, "
       f"under 1.5 s: {vis['very_short_pct']}%, stood still: {vis['stood_still_pct']}%, koi came to "
       f"{vis['koi_came_pct_of_still']}% of those (median {vis['koi_per_still_visitor_median']} koi)")

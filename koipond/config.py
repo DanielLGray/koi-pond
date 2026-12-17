@@ -16,6 +16,11 @@ log = logging.getLogger("koipond.config")
 DEFAULT_PATH = "/etc/koi-pond/config.toml"
 
 DEFAULTS = {
+    "scene": {
+        "name": "koi",         # koi | bubbles | race | trains | bowling   (koi-pond scene <name> overrides)
+        "playlist": [],        # e.g. ["koi", "bubbles", "trains"]: scenes to rotate through
+        "rotate_minutes": 0.0,  # 0 = don't rotate
+    },
     "display": {
         "width": 960,          # render size; scaled up by the GPU to the projector's mode
         "height": 540,
@@ -37,7 +42,7 @@ DEFAULTS = {
         "enabled": True,
         "detector": "ai",      # "ai" (IMX500 on-sensor detection) or "motion" (CPU frame differencing)
         "model": "/usr/share/imx500-models/imx500_network_ssd_mobilenetv2_fpnlite_320x320_pp.rpk",
-        "classes": ["person", "cat", "dog"],
+        "classes": ["person", "cat", "dog", "sports ball"],
         "threshold": 0.40,
         "fps": 15,
         "motion_threshold": 22,
@@ -45,9 +50,29 @@ DEFAULTS = {
     },
     "behaviour": {
         "scare_radius": 190,   # pond pixels
-        "calm_seconds": 2.5,   # stand still this long and the koi come to you
+        "calm_seconds": 2.5,   # stand still this long and the boldest koi come to you
+        "flock_seconds": 6.0,  # ...and this many seconds later, every koi has come
         "footstep_spacing": 55,
-        "curiosity": 0.65,     # 0..1 share of fish that will come and visit
+        "curiosity": 0.5,      # share of koi that come straight away (the rest join over flock_seconds)
+    },
+    "bubbles": {
+        "count": 22,           # bubbles on the floor at once
+        "size": 1.0,
+        "show_score": True,    # "37 popped" in the corner
+    },
+    "race": {
+        "cars": 6,
+        "speed": 1.0,
+        "leaderboard": True,
+    },
+    "trains": {
+        "frequency": 1.0,      # 2 = trains twice as often
+        "max_cars": 7,
+        "speed": 1.0,
+    },
+    "bowling": {
+        "mode": "game",        # "game" = virtual pins + scoring; "spots" = lane + numbered pin dots for real pins
+        "attract": True,       # roll a demo ball now and then when nobody is playing
     },
     "debug": {
         "overlay": False,      # draw detections + fps on the projection
@@ -67,17 +92,24 @@ DEFAULTS = {
 }
 
 # Allowed values / ranges, checked after loading. Bad values fall back to the default.
-CHOICES = {("pond", "style"): ("water", "dark"), ("camera", "detector"): ("ai", "motion")}
+CHOICES = {("pond", "style"): ("water", "dark"), ("camera", "detector"): ("ai", "motion"),
+           ("scene", "name"): ("koi", "bubbles", "race", "trains", "bowling"),
+           ("bowling", "mode"): ("game", "spots")}
 RANGES = {
     ("display", "width"): (160, 3840), ("display", "height"): (90, 2160), ("display", "fps"): (5, 60),
     ("pond", "fish"): (0, 40), ("pond", "fish_size"): (0.3, 3.0), ("pond", "lily_pads"): (0, 20),
     ("pond", "background_brightness"): (0.0, 2.0), ("pond", "fish_brightness"): (0.3, 2.0),
     ("camera", "threshold"): (0.05, 0.99), ("camera", "fps"): (1, 30),
     ("behaviour", "curiosity"): (0.0, 1.0), ("behaviour", "calm_seconds"): (0.0, 60.0),
+    ("behaviour", "flock_seconds"): (0.0, 120.0),
     ("datalog", "metrics_seconds"): (2, 3600), ("datalog", "detections_hz"): (0.0, 30.0),
     ("datalog", "detection_floor"): (0.0, 0.99), ("datalog", "max_mb"): (5, 100000),
     ("datalog", "keep_days"): (1, 3650), ("datalog", "snapshot_minutes"): (0.5, 1440),
     ("datalog", "snapshot_keep"): (0, 100000),
+    ("scene", "rotate_minutes"): (0.0, 1440.0),
+    ("bubbles", "count"): (0, 80), ("bubbles", "size"): (0.3, 3.0),
+    ("race", "cars"): (0, 12), ("race", "speed"): (0.2, 3.0),
+    ("trains", "frequency"): (0.1, 10.0), ("trains", "max_cars"): (1, 12), ("trains", "speed"): (0.2, 3.0),
 }
 
 

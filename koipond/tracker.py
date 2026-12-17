@@ -35,10 +35,11 @@ class SharedDetections:
 
 class Person:
     __slots__ = ("pid", "x", "y", "r", "vx", "vy", "seen", "still_since", "travel", "is_new",
-                 "born", "start", "distance", "calm_time", "max_speed", "max_feeding")
+                 "born", "start", "distance", "calm_time", "max_speed", "max_feeding", "cls")
 
-    def __init__(self, pid, x, y, r, now):
+    def __init__(self, pid, x, y, r, now, cls=0):
         self.pid = pid
+        self.cls = cls  # detection class: 0 person, 16 cat, 17 dog, 36 sports ball, -1 motion blob
         self.x, self.y, self.r = x, y, r
         self.vx = self.vy = 0.0
         self.seen = now
@@ -64,6 +65,7 @@ class Person:
             "start": [round(self.start[0]), round(self.start[1])],
             "end": [round(self.x), round(self.y)],
             "r": round(self.r),
+            "cls": self.cls,
         }
 
 
@@ -78,10 +80,10 @@ class PeopleTracker:
         self._next = 1
 
     def update(self, points, now):
-        """points: iterable of (x, y, radius) in pond coordinates."""
-        points = list(points)
+        """points: iterable of (x, y, radius[, class]) in canvas coordinates."""
+        points = [(p[0], p[1], p[2], p[3] if len(p) > 3 else 0) for p in points]
         pairs = []
-        for i, (x, y, _) in enumerate(points):
+        for i, (x, y, _, _) in enumerate(points):
             for p in self.people:
                 d = math.hypot(p.x - x, p.y - y)
                 if d < self.match_dist + p.r:
@@ -93,7 +95,8 @@ class PeopleTracker:
                 continue
             used_pts.add(i)
             used_people.add(p.pid)
-            x, y, r = points[i]
+            x, y, r, cls = points[i]
+            p.cls = cls
             dt = max(1e-3, now - p.seen)
             nx = p.x + (x - p.x) * self.alpha
             ny = p.y + (y - p.y) * self.alpha
@@ -110,9 +113,9 @@ class PeopleTracker:
             p.x, p.y = nx, ny
             p.r = p.r * 0.8 + r * 0.2
             p.seen = now
-        for i, (x, y, r) in enumerate(points):
+        for i, (x, y, r, cls) in enumerate(points):
             if i not in used_pts:
-                self.people.append(Person(self._next, x, y, r, now))
+                self.people.append(Person(self._next, x, y, r, now, cls))
                 self._next += 1
         return self.expire(now)
 

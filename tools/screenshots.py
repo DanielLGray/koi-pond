@@ -1,6 +1,6 @@
-"""Re-render the README images with a scripted visitor (same pond every time):
+"""Re-render the README images with scripted visitors (the same frames every time):
 
-    python3 tools/screenshots.py [out_dir] [key=value ...]   e.g. pond.background_brightness=0.4
+    python3 tools/screenshots.py [out_dir] [section.key=value ...]   e.g. pond.background_brightness=0.4
 """
 import math
 import os
@@ -8,36 +8,77 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 
 import pygame  # noqa: E402
 
 from koipond import config  # noqa: E402
-from koipond.pond import Pond  # noqa: E402
+from koipond.scenes import make_scene  # noqa: E402
 from koipond.tracker import PeopleTracker  # noqa: E402
 
+DT = 1 / 30
 
-def render(out_dir, overrides=(), style="water"):
+
+def load_cfg(overrides):
     cfg = config.load("/nonexistent")
-    cfg["pond"]["style"] = style
     for o in overrides:
         key, val = o.split("=", 1)
         sec, k = key.split(".")
-        cfg[sec][k] = type(cfg[sec][k])(float(val) if isinstance(cfg[sec][k], float) else val)
-    pond = Pond((960, 540), cfg, seed=11)
+        cur = cfg[sec][k]
+        cfg[sec][k] = type(cur)(float(val)) if isinstance(cur, (int, float)) and not isinstance(cur, bool) else val
+    return cfg
+
+
+def simulate(scene, seconds, people, shots, out, prefix):
+    """people(t) -> list of points; shots: {time: name}."""
     tr = PeopleTracker()
-    surf = pygame.Surface((960, 540))
-    now, dt = 0.0, 1 / 30
-    # A visitor walks in from the left, stops at (560, 300) and stands still.
-    for _ in range(int(14 / dt)):
-        now += dt
-        x = min(560, -40 + 150 * now)
-        pts = [(x, 300 + 20 * math.sin(now), 42)] if x < 560 else [(560, 300, 42)]
-        pond.update(dt, tr.update(pts, now), now)
-        if abs(now - 3.0) < dt / 2:
-            pond.draw(surf)
-            pygame.image.save(surf, os.path.join(out_dir, f"scatter{'-dark' if style == 'dark' else ''}.png"))
-    pond.draw(surf)
-    pygame.image.save(surf, os.path.join(out_dir, f"pond{'-dark' if style == 'dark' else ''}.png"))
+    surf = pygame.Surface((scene.w, scene.h))
+    now = 0.0
+    for _ in range(int(seconds / DT)):
+        now += DT
+        scene.update(DT, tr.update(people(now), now), now)
+        for t, name in shots.items():
+            if abs(now - t) < DT / 2:
+                scene.draw(surf)
+                pygame.image.save(surf, os.path.join(out, f"{prefix}{name}.png"))
+
+
+def render(out, overrides=()):
+    cfg = load_cfg(overrides)
+    W, H = 960, 540
+
+    # Koi: a visitor walks in (koi scatter), then stands still (koi flock round them)
+    def walker(t):
+        x = min(560, -40 + 150 * t)
+        return [(x, 300 + 20 * math.sin(t), 42)] if x < 560 else [(560, 300, 42)]
+    simulate(make_scene("koi", (W, H), cfg, seed=11), 14, walker, {3.0: "scatter", 13.9: "pond"}, out, "")
+
+    # Bubbles: someone strolls through popping them
+    sc = make_scene("bubbles", (W, H), cfg, seed=5)
+    simulate(sc, 32, lambda t: [(100 + (t - 30) * 200, 280, 40)] if t > 30 else [], {31.6: "bubbles"}, out, "scene-")
+
+    # Race: a person standing on one side of the track
+    sc = make_scene("race", (W, H), cfg, seed=3)
+    a = sc.path.offset(0.55 * sc.path.length, sc.hw * 0.45)
+    simulate(sc, 26, lambda t: [(a[0], a[1], 40)] if t > 20 else [], {25.5: "race"}, out, "scene-")
+
+    # Trains: someone on the line - the train stops and sounds its horn
+    sc = make_scene("trains", (W, H), cfg, seed=2)
+    x, y, _ = sc.lines[0].at(sc.diamond[0] + 160)
+    simulate(sc, 15, lambda t: [(x, y, 40)], {14.0: "trains"}, out, "scene-")
+
+    # Bowling: walk up and bowl
+    sc = make_scene("bowling", (W, H), cfg, seed=7)
+    pos = {"x": 60.0}
+
+    def bowler(t):
+        if t < 1.2:
+            return [(pos["x"], sc.yc, 40)]
+        if pos["x"] < sc.xf + 40:
+            pos["x"] += 160 * DT
+            return [(pos["x"], sc.yc, 40)]
+        return []
+    simulate(sc, 3.2, bowler, {3.15: "bowling"}, out, "scene-")
 
 
 if __name__ == "__main__":

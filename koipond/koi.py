@@ -131,6 +131,8 @@ class Koi:
         self.fear = 0.0
         self.flee_x = self.flee_y = 0.0
         self.boldness = rng.random()
+        self.orbit = rng.random()     # how far out this fish circles a visitor (makes a loose crowd)
+        self.approaching = False
         self.depth = rng.uniform(0.05, 0.5)
         self.depth_target = self.depth
         self.depth_timer = rng.uniform(3, 10)
@@ -205,24 +207,35 @@ class Koi:
                     self.fear = min(1.0, w)
                     self.depth_target = 0.7
 
-        # Curiosity: circle a person who is standing still ("feeding time")
+        # Curiosity: someone standing still is "feeding time". Each calm spot has a level that
+        # rises the longer they stay still; the boldest koi come first, then the rest.
         self.feeding = False
-        if self.fear < 0.25 and self.boldness > 1.0 - pond.curiosity:
+        self.approaching = False
+        if self.fear < 0.25:
             best = None
-            for px, py, ring in pond.calm_spots:
-                d = math.hypot(px - self.x, py - self.y)
-                if d < pond.attract_range and (best is None or d < best[0]):
-                    best = (d, px, py, ring)
+            shy = 1.0 - self.boldness
+            for px, py, ring, level in pond.calm_spots:
+                if shy < level:
+                    d = math.hypot(px - self.x, py - self.y)
+                    if d < pond.attract_range and (best is None or d < best[0]):
+                        best = (d, px, py, ring)
             if best:
                 d, px, py, ring = best
+                ring += self.orbit * self.length * 0.45  # loose crowd, not a single circle
                 rx, ry = (self.x - px) / (d or 1.0), (self.y - py) / (d or 1.0)
-                side = 1.0 if (fx * -ry + fy * rx) >= 0 else -1.0  # keep current circling direction
-                tx, ty = -ry * side, rx * side
-                pull = max(-1.0, min(1.5, (d - ring) / ring))
-                dx += tx * 1.4 - rx * pull * 1.8
-                dy += ty * 1.4 - ry * pull * 1.8
+                if d > ring * 2.0:
+                    # Far away: swim straight over, a little eager
+                    dx -= rx * 2.5
+                    dy -= ry * 2.5
+                    self.approaching = True
+                else:
+                    side = 1.0 if (fx * -ry + fy * rx) >= 0 else -1.0  # keep circling the same way
+                    tx, ty = -ry * side, rx * side
+                    pull = max(-1.0, min(1.5, (d - ring) / ring))
+                    dx += tx * 1.2 - rx * pull * 2.0
+                    dy += ty * 1.2 - ry * pull * 2.0
+                    self.feeding = d < ring * 1.5
                 self.depth_target = 0.0
-                self.feeding = d < ring * 1.6
 
         # Lingering flee impulse
         dx += self.flee_x * 3.0
@@ -243,7 +256,7 @@ class Koi:
         h = wrap(h)  # keep it bounded on installs that run for weeks
         self.heading = h
 
-        target = self.cruise * (1.0 + 2.8 * self.fear) * (0.75 if self.feeding else 1.0)
+        target = self.cruise * (1.0 + 2.8 * self.fear) * (0.6 if self.feeding else 1.3 if self.approaching else 1.0)
         k = 3.0 if target > self.speed else 0.8
         self.speed += (target - self.speed) * min(1.0, dt * k)
         self.x += math.cos(h) * self.speed * dt

@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.2.0
+
+* **New scenes:** `bubbles`, `race` (race track), `trains` and `bowling` (lane with pin-spot dots,
+  plus a game mode or a spots-only mode for real pins). Switch with `koi-pond scene <name>` or
+  `next` (instant, remembered after reboot), the keys 1–5 / N, or a timed playlist
+  (`scene.playlist`, `scene.rotate_minutes`).
+* **Koi flocking:** after `calm_seconds` the boldest koi come to a still person, and over
+  `flock_seconds` the whole pond joins them. They swim straight over, then mill around in a loose crowd.
+* The camera now also passes on the detection class, so scenes can tell people from balls. "sports
+  ball" was added to the default classes.
+* Metrics record the scene, its gauges and its counters. `koi-pond stats` shows time and visitors
+  per scene.
+* `koi-pond demo <scene>` and `koi-pond preview <scene>`.
+* `tools/screenshots.py` re-renders every README image.
+
 ## 1.1.0
 
 * **Look:** darker water and brighter koi by default. Both are adjustable with

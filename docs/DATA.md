@@ -55,8 +55,9 @@ Older days end in `.jsonl.gz`.
 |---|---|
 | `session_start` | `version`, `commit`, `python`, `pygame`, `sdl`, `numpy`, `picamera2`, `os`, `kernel`, `model`, `boot_id`, `uptime_s`, `clock_synced`, `config` (full effective config), `display` {driver, output, canvas, mode}, `calibration` {created, rms_error_px, dots_seen}, `camera` ("ai"/"motion"/"off"), `demo`, `headless` |
 | `session_end` | `reason` (signal / quit / frames / error), `frames`, `runtime_s`, `visitors`, `dropped` |
+| `scene` | `name`, `reason` (start / request / key / playlist), `build_ms` |
 | `previous_session_unclean` | `previous_sid` |
-| `visitor` | logged when someone leaves: `pid`, `dwell_s`, `distance_px`, `calm_s` (time standing still), `max_speed` (px/s), `max_feeding` (most koi circling them at once), `start`, `end` [x, y], `r`, `ongoing` (still there at shutdown) |
+| `visitor` | logged when someone leaves: `scene`, `cls` (0 person, 16 cat, 17 dog, 36 ball, -1 motion), `pid`, `dwell_s`, `distance_px`, `calm_s` (time standing still), `max_speed` (px/s), `max_feeding` (most koi circling them at once), `start`, `end` [x, y], `r`, `ongoing` (still there at shutdown) |
 | `camera_status` | `status` ("starting camera", "ai", "motion", "camera error: …", "fallback to motion: …"), `detector` |
 | `calibration` | `ok`, `ai`, `rms_error_px`, `dots_seen`, `created` or `error` |
 | `snapshot` | `kind` (camera/pond), `file`, `reason`, plus `det` (camera) or `state` (pond: every fish, person, pad) |
@@ -66,12 +67,12 @@ Older days end in `.jsonl.gz`.
 ## Metrics (`metrics-*`)
 
 ```json
-{"type": "metrics", "window_s": 15.0, "target_fps": 30, "frames": 448, "fps": 29.9,
+{"type": "metrics", "window_s": 15.0, "target_fps": 30, "scene": "koi", "frames": 448, "fps": 29.9,
  "frame_ms": {"p50": 33.3, "p95": 36.1, "max": 61.0}, "slow_frames": 2,
  "work_ms": {"update": 2.1, "draw": 11.0, "present": 9.4},
- "people_avg": 0.4, "people_max": 2, "feeding_max": 3, "fear_avg": 0.08, "ripples_avg": 2.3,
- "motion_rejected": 0, "visitors_total": 12,
- "pond": {"ripples": 31, "splashes": 1, "footsteps": 9, "gulps": 4},
+ "people_avg": 0.4, "people_max": 2, "motion_rejected": 0, "visitors_total": 12,
+ "gauges": {"feeding": {"avg": 1.2, "max": 9}, "fear": {"avg": 0.08, "max": 0.6}, "ripples": {"avg": 2.3, "max": 7}},
+ "counters": {"ripples": 31, "splashes": 1, "footsteps": 9, "gulps": 4},
  "camera": {"status": "ai", "fps": 15.0, "inference_hz": 14.9, "points": 37, "errors": 0},
  "sys": {"temp_c": 61.2, "throttled": 0, "undervolt": false, "mem_avail_mb": 182,
          "rss_mb": 96.3, "cpu_pct": 71.0, "load1": 1.2},
@@ -85,7 +86,16 @@ Older days end in `.jsonl.gz`.
   every second and OR-ed over the window, because the kernel's voltage monitor clears the "since
   boot" bits every few seconds. `koi-pond stats` decodes it. The kernel's own "Undervoltage
   detected!" lines are in the report's `system.txt`.
-* `camera.points` is how many detections the koi reacted to in the window.
+* `camera.points` is how many detections the scene reacted to in the window.
+* `gauges` (average and maximum over the window) and `counters` (how many in the window) depend on the scene:
+
+| scene | gauges | counters |
+|---|---|---|
+| koi | feeding, fear, ripples | ripples, splashes, footsteps, gulps |
+| bubbles | bubbles | popped, expired, spawned, streams, splits |
+| race | cars_moving, cars_blocked | laps, overtakes, spins, dodges, stops_for_people |
+| trains | trains, waiting | trains, horns, signal_waits, crossing_closures |
+| bowling | standing | rolls, strikes, spares, gutters, games, kicks |
 
 ## Detections (`detections-*`)
 

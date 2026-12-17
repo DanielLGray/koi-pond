@@ -7,6 +7,7 @@ import random
 import pygame
 
 from .koi import BLACK, Koi, mix
+from .scenes.common import Scene
 
 WATER = (16, 52, 66)        # water colour at brightness 1.0 (fins and deep fish blend toward it)
 RING = (196, 232, 240)      # ripple highlight
@@ -226,11 +227,13 @@ class LilyPad:
 
 
 # ---------------------------------------------------------------------------- the pond
-class Pond:
+class Pond(Scene):
+    name = "koi"
+    title = "Koi pond"
     MAX_RIPPLES = 40
 
     def __init__(self, size, cfg, seed=None):
-        self.w, self.h = size
+        super().__init__(size, cfg, seed)
         pc, bc = cfg["pond"], cfg["behaviour"]
         self.rng = random.Random(seed)
         self.style = pc["style"]
@@ -242,7 +245,8 @@ class Pond:
         self.calm_seconds = float(bc["calm_seconds"])
         self.footstep = float(bc["footstep_spacing"])
         self.curiosity = float(bc["curiosity"])
-        self.attract_range = 0.55 * max(self.w, self.h)
+        self.flock_seconds = float(bc["flock_seconds"])
+        self.attract_range = 1.5 * max(self.w, self.h)  # koi come from anywhere in the pond
         self.threats = []
         self.calm_spots = []
         self.ripples = []
@@ -268,6 +272,21 @@ class Pond:
             r = rng.uniform(24, 46) * unit
             self.pads.append(LilyPad(rng.uniform(0.12, 0.88) * self.w, rng.uniform(0.12, 0.88) * self.h,
                                      r, rng, lotus=bool(pc["lotus"]) and i % 3 == 0))
+
+    # -- scene interface ---------------------------------------------------------
+    def poke(self, x, y):
+        self.add_ripple(x, y, 0.8)
+
+    def gauges(self):
+        n = max(1, len(self.fish))
+        return {"feeding": sum(1 for f in self.fish if f.feeding),
+                "fear": round(sum(f.fear for f in self.fish) / n, 3), "ripples": len(self.ripples)}
+
+    def state(self):
+        return {"fish": [{"variety": f.variety, "x": round(f.x), "y": round(f.y), "heading": round(f.heading, 2),
+                          "speed": round(f.speed, 1), "fear": round(f.fear, 2), "depth": round(f.depth, 2),
+                          "feeding": f.feeding} for f in self.fish],
+                "ripples": len(self.ripples), "pads": [[round(p.x), round(p.y)] for p in self.pads]}
 
     # -- events -----------------------------------------------------------------
     def bg_color_at(self, x, y):
@@ -319,7 +338,10 @@ class Pond:
                 self.counters["splashes"] += 1
                 p.is_new = False
             if now - p.still_since >= self.calm_seconds:
-                calm.append((p.x, p.y, p.r + 45))
+                # Bold koi come at calm_seconds; by calm_seconds + flock_seconds every koi has come
+                still = now - p.still_since - self.calm_seconds
+                level = self.curiosity + (1.0 - self.curiosity) * min(1.0, still / max(0.1, self.flock_seconds))
+                calm.append((p.x, p.y, p.r + 45, level))
                 calm_people.append(p)
                 threats.append((p.x, p.y, p.r + 20, 0.6))  # don't swim into feet
             else:
