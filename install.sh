@@ -157,7 +157,7 @@ main() {
     fi
   fi
   local outs
-  outs=$(grep -l '^connected' /sys/class/drm/card*-HDMI-A-*/status 2>/dev/null | sed -E 's|.*/card[0-9]+-(HDMI-A-[0-9])/status|\1|' | tr '\n' ' ')
+  outs=$(grep -l '^connected' /sys/class/drm/card*-HDMI-A-*/status 2>/dev/null | sed -E 's|.*/card[0-9]+-(HDMI-A-[0-9])/status|\1|' | tr '\n' ' ' || true)   # grep finds nothing when the projector is off
   if [ -n "$outs" ]; then
     printf '   projector on ............... %s\n' "$outs"
   else

@@ -20,6 +20,8 @@
   * a measured contrast (projector white vs the unlit floor) with a verdict on screen, saved in
     calibration.json and checked by `koi-pond stats`
 * `tools/floor_sim.py` previews any frame on hardwood, light wood or white, in a dark, dim or lit room.
+* Fixed: the installer stopped part-way (before setting up the service) if no HDMI display was
+  connected while it ran.
 * The new settings `display.outline`, `display.line_scale`, `display.backdrop` and `bowling.lane` can
   each be set by hand.
 
