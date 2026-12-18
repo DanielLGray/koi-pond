@@ -24,7 +24,83 @@ and every koi in the pond has joined them about 6 seconds later.
 
 Switch scenes with `koi-pond scene trains` (or `koi-pond scene next`). The change is instant and is
 remembered after a reboot. To rotate automatically, set `scene.playlist` and `scene.rotate_minutes`.
-With a USB keyboard plugged into the Pi, the keys **1–5** pick a scene and **N** moves to the next one.
+With a mouse, hold the wheel down for a second to move to the next scene.
+
+## Mouse and keyboard
+
+A Bluetooth (or USB) mouse joins in like a person on the floor. A ring follows it. Leave it still
+and the koi come to it, cars steer round it, it pops bubbles, and it can pick up the bowling ball.
+
+| | left click | right click | wheel |
+|---|---|---|---|
+| `koi` | sprinkle food: the koi race over to eat it | a big splash | stir a whirlpool; koi and lily pads swirl round it |
+| `bubbles` | pop a bubble (or blow a new one) | hold to blow a bubble that grows until you let go | a gust: blow bubbles away, or pull them in |
+| `race` | turbo for the nearest car, with sparks | put down a traffic cone (click it again to pick it up) | race speed |
+| `trains` | the nearest train sounds its horn | call a train down the nearest line | train speed |
+| `bowling` | pick up the ball; drag toward the pins and let go to bowl | a fresh rack of pins | steer a rolling ball |
+
+Hold the **wheel button** for a second to move to the next scene. Pair a Bluetooth mouse with
+`koi-pond pair-mouse` (put it in pairing mode first). If moving the mouse "up" goes the wrong way on
+the floor, set `input.mouse_rotate` to 90, 180 or 270. Check it with `koi-pond scene test`, where each
+click shows where it lands.
+
+**The keyboard is for mashing.** Every key is a toy, and the keyboard is mapped onto the floor:
+Q splashes at the top left, M near the bottom, and the space bar along the bottom edge. Mash lots of
+keys at once and something bigger happens: rain on the pond, a bubble fountain, every car on turbo,
+every train's horn. However long it goes on, splashes are capped at 10 a second, and no key can
+switch scenes, quit, or open anything.
+
+The Pi itself is kid-proofed too. With a keyboard on the console, key combinations can reboot it
+(Ctrl+Alt+Del, Alt+SysRq) or switch the screen to a text console (Alt+F1…F12). The pond switches the
+console's keyboard off while it runs, and the installer turns off the reboot combinations and the
+keyboard's power and sleep keys. Install with `KOI_KIDPROOF=0` to skip that.
+
+**Grown-ups:** hold **Esc on its own for 3 seconds** for a menu:
+
+* 1–5: pick a scene
+* T: floor test
+* N: next scene
+* M: mode
+* D: debug
+* S: snapshot
+* Q: quit
+
+Mashing closes the menu again.
+
+## Kids and grown-ups
+
+The camera looks straight down, so a grown-up's head and shoulders are much nearer to it than a
+child's. From the ceiling, an adult looks two to three times as big. The pond uses that:
+
+* **Grown-ups** get **bigger koi**: the fish nearest an adult grow to 1.5× (`people.adult_fish_size`)
+  and shrink back when they swim off. They also get the **weather badge**: a circle floating beside
+  them with today's temperature in the middle and the forecast turning slowly round the rim. The rim
+  turns, so every word passes the side nearest you the right way up. The middle turns to face you.
+  It fades a couple of seconds after you leave.
+* **Kids** get koi that come **sooner** (after 1.2 s of standing still instead of 2.5 s; kids can't
+  stand still for long) and footsteps that leave **rainbow ripples**. Mashing still works for them.
+
+![Grown-up mode: big koi and the weather badge](docs/grown-ups.png)
+
+The split between kid and grown-up depends on your ceiling height and the camera, so teach it:
+
+```bash
+koi-pond teach adult    # a grown-up walks slowly around under the camera for 20 seconds
+koi-pond teach kid      # then a child does
+koi-pond teach show     # what it learned
+```
+
+To decide it yourself, run `koi-pond mode kid` or `koi-pond mode adult`, or pick M in the grown-up
+menu. In adult mode the badge floats around the floor even without a camera. `koi-pond mode auto`
+goes back to the camera deciding. `koi-pond scene test` labels everyone it sees KID or ADULT, with
+their size. `koi-pond stats` shows the sizes it has seen and suggests a better split if the two
+groups don't line up with it.
+
+The weather comes from [Open-Meteo](https://open-meteo.com) (free, no account). Your town is
+worked out from your internet address, or you can set `weather.place = "Portland, Oregon"` (or
+`"45.52, -122.68"`). Temperatures are °F in the US and °C elsewhere (`weather.units`). Check it with
+`koi-pond weather`. Without internet, the badge shows the time and date. Only your location is sent,
+nothing about the floor or the people on it.
 
 It's built for a **Raspberry Pi 4 (4 GB)** running **Raspberry Pi OS Lite** (headless, no desktop).
 The **Raspberry Pi AI Camera** (Sony IMX500) and a **HAPPRUN H1** projector both hang from the
@@ -130,6 +206,10 @@ To update, run the same `curl` line again or `koi-pond update`.
 | | |
 |---|---|
 | `koi-pond scene [name]` | Show or switch the scene: `koi`, `bubbles`, `race`, `trains`, `bowling`, or `next`. |
+| `koi-pond mode [auto\|kid\|adult]` | Who's playing. `auto` lets the camera tell kids from grown-ups. |
+| `koi-pond teach adult\|kid` | Measure how big a grown-up and a kid look from your ceiling (20 s each). |
+| `koi-pond pair-mouse` | Pair a Bluetooth mouse. |
+| `koi-pond weather [place]` | Check the badge's weather, and where it thinks you are. |
 | `koi-pond status` / `logs` | Is it running? Follow the log. |
 | `koi-pond calibrate` | Line up the camera with the projection. |
 | `koi-pond preview` | Run in the foreground with detection circles and fps drawn on the floor. |
@@ -142,8 +222,8 @@ To update, run the same `curl` line again or `koi-pond update`.
 | `koi-pond doctor` | Check the camera, display, packages and permissions. |
 | `koi-pond update` / `uninstall` | |
 
-Installer options are environment variables: `KOI_USER`, `KOI_REPO`, `KOI_BRANCH`, `KOI_NO_START=1`, and
-`KOI_HDMI=1920x1080@60`. That last one forces the HDMI mode at boot, so the pond still appears if the
+Installer options are environment variables: `KOI_USER`, `KOI_REPO`, `KOI_BRANCH`, `KOI_NO_START=1`,
+`KOI_KIDPROOF=0` (leave the keyboard combinations alone), and `KOI_HDMI=1920x1080@60`. That last one forces the HDMI mode at boot, so the pond still appears if the
 projector is switched on after the Pi.
 
 ## Settings
@@ -153,6 +233,9 @@ These are the ones you're most likely to change:
 
 * `floor.surface`: `hardwood` (the default), `dark`, `light` or `white`. It sets the backdrop, rims,
   line thickness and colours for what you project onto (see above).
+* `input.*`: `kid_proof`, `mouse_rotate`, `mouse_speed`, `effects_per_second` (see Mouse and keyboard).
+* `people.*` and `weather.*`: the kid/grown-up split, how big the grown-ups' koi get, and the
+  weather badge's place, units and size.
 * `display.profile`: `auto` picks settings for your Pi. A Pi 4 gets 1280×720, up to 60 fps,
   antialiasing, and the camera in its own process at 30 fps. A Pi 3 gets 960×540, 30 fps and a
   camera thread at 15 fps. Any of those can be overridden in the config file.
@@ -177,10 +260,11 @@ These are the ones you're most likely to change:
 The pond keeps its own logs in `/var/lib/koi-pond/logs`. Nothing leaves the Pi.
 
 * **Events:** sessions (with version, config and calibration), each visitor (how long they stayed,
-  whether they stood still, how many koi came to them), camera status changes, and every warning
-  and error with its traceback.
+  whether they stood still, how many koi came to them, kid or grown-up and how big they looked),
+  mouse sessions, keyboard mashing (how long, how many keys), mode changes, lessons, weather
+  fetches, camera status changes, and every warning and error with its traceback.
 * **Metrics every 15 s:** frame rate and frame-time percentiles, CPU temperature, under-voltage and
-  throttling flags, memory, CPU use, and camera and detection rates.
+  throttling flags, memory, CPU use, camera and detection rates, and keys, clicks and wheel turns.
 * **Detections:** raw camera detections, including ones just below the threshold, so the threshold
   can be tuned from real data.
 
@@ -207,6 +291,10 @@ IMX500 sensor ──boxes──▶ camera process ──pipe──▶ homography
 * `koipond/hardware.py`: Pi model detection and the per-model defaults.
 * `koipond/calibrate.py` + `geometry.py`: the projected-dot calibration and the homography.
 * `koipond/display.py`: full-screen output on the Lite console through SDL's `kmsdrm` driver, scaled by the GPU.
+* `koipond/inputs.py` + `console.py`: the mouse as a visitor, the kid-proof keyboard, the grown-up menu,
+  and muting the text console's keyboard.
+* `koipond/people.py`: kid or grown-up from apparent size, the modes, and `teach`.
+* `koipond/weather.py` + `badge.py`: Open-Meteo in a background thread, and the floating badge.
 * `koipond/datalog.py`, `stats.py`, `report.py`: the data logs, the summary, and the shareable bundle.
 
 ## Troubleshooting
@@ -222,6 +310,13 @@ IMX500 sensor ──boxes──▶ camera process ──pipe──▶ homography
 * **Fish don't react.** Run `koi-pond test-camera` and walk under the camera. If nothing is printed,
   lower `camera.threshold` or switch to `detector = "motion"`. If detections show up in the wrong place, run
   `koi-pond calibrate` again.
+* **Mouse does nothing.** `koi-pond doctor` lists the input devices and Bluetooth mice. A trusted
+  mouse reconnects by itself after a reboot; if it was paired while the pond was running and the
+  ring doesn't appear, `koi-pond restart`. Mice go to sleep: click to wake them.
+* **Everyone counts as a kid (or a grown-up).** Run `koi-pond teach adult` and `koi-pond teach kid`,
+  then `koi-pond scene test` to see the labels.
+* **No weather badge.** It only shows beside grown-ups (or in `koi-pond mode adult`). Run
+  `koi-pond weather` to check the internet and the place.
 * **Choppy.** The frame rate drops by itself (60 → 30 → 20) when the Pi can't keep up, then tries
   60 again later. Each change is logged, and `koi-pond stats` shows how often it happened and in
   which scene. If it keeps happening, check the temperature and power supply under `Health` in
@@ -231,8 +326,8 @@ IMX500 sensor ──boxes──▶ camera process ──pipe──▶ homography
 
 ```bash
 pip install pygame numpy pytest
-python3 -m koipond run --windowed --demo      # click = poke the scene, hold the mouse still = a person standing
-python3 -m koipond run --windowed --scene race   # keys 1-5 / N switch scenes
+python3 -m koipond run --windowed --demo      # the mouse and keys work as on the Pi
+python3 -m koipond run --windowed --scene race   # hold Esc 3 s for the menu (or set input.kid_proof = false)
 python3 -m pytest tests                       # includes an end-to-end calibration with a simulated camera
 python3 tools/screenshots.py /tmp pond.fish_brightness=1.4   # re-render the README images with other settings
 ```

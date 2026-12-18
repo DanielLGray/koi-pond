@@ -53,13 +53,19 @@ Older days end in `.jsonl.gz`.
 
 | type | fields |
 |---|---|
-| `session_start` | `profile` (pi4 / pi3 / …), `ram_mb`, `camera_mode` (process / thread), `version`, `commit`, `python`, `pygame`, `sdl`, `numpy`, `picamera2`, `os`, `kernel`, `model`, `boot_id`, `uptime_s`, `clock_synced`, `config` (full effective config), `display` {driver, output, canvas, mode}, `calibration` {created, rms_error_px, dots_seen}, `camera` ("ai"/"motion"/"off"), `demo`, `headless` |
+| `session_start` | `profile` (pi4 / pi3 / …), `ram_mb`, `camera_mode` (process / thread), `version`, `commit`, `python`, `pygame`, `sdl`, `numpy`, `picamera2`, `os`, `kernel`, `model`, `boot_id`, `uptime_s`, `clock_synced`, `config` (full effective config), `display` {driver, output, canvas, mode}, `calibration` {created, rms_error_px, dots_seen}, `camera` ("ai"/"motion"/"off"), `demo`, `headless`, `people_mode` (auto / kid / adult), `adult_threshold`, `console_muted`, `weather` |
 | `session_end` | `reason` (signal / quit / frames / error), `frames`, `runtime_s`, `visitors`, `dropped` |
-| `scene` | `name`, `reason` (start / request / key / playlist), `build_ms` |
+| `scene` | `name`, `reason` (start / request / input / playlist), `build_ms` |
 | `previous_session_unclean` | `previous_sid` |
 | `fps_change` | `old`, `new`, `reason` ("too slow" / "headroom"), `scene`. The adaptive frame rate stepping down or back up |
 | `camera_process_exit` | `code` (negative = killed by that signal), `lived_s`. The camera process died and is being restarted |
-| `visitor` | logged when someone leaves: `scene`, `cls` (0 person, 16 cat, 17 dog, 36 ball, -1 motion), `pid`, `dwell_s`, `distance_px`, `calm_s` (time standing still), `max_speed` (px/s), `max_feeding` (most koi circling them at once), `start`, `end` [x, y], `r`, `ongoing` (still there at shutdown) |
+| `visitor` | logged when someone leaves: `scene`, `cls` (0 person, 16 cat, 17 dog, 36 ball, -1 motion), `pid`, `dwell_s`, `distance_px`, `calm_s` (time standing still), `max_speed` (px/s), `max_feeding` (most koi circling them at once), `start`, `end` [x, y], `r`, `ongoing` (still there at shutdown), `kind` (adult / kid / null), `kinds_seen` (both if they flipped), `size_med` / `size_lo` / `size_hi` (median, 10th and 90th percentile of how big they looked, as a fraction of the picture height), `size_n` |
+| `mouse` | a mouse session ended (untouched for `idle_seconds`): `scene`, `seconds`, `clicks`, `scrolls`, `distance_px` |
+| `mash` | a keyboard-mashing session ended (no key for 2.5 s): `scene`, `seconds`, `presses` |
+| `mode` | `mode` (auto / kid / adult), `reason` (request / menu) |
+| `teach` | `what` (adult / kid), `detector`, `samples`, `ok`, `size` (median), `threshold` (the new kid/grown-up line), `both`, `warning` or `error` |
+| `weather` | `ok`; if ok: `ms`, `place`, `code` (WMO), `temp`, `units`, `after_fails`; if not: `error`, `fails` (failures are logged at most hourly) |
+| `admin_menu` | someone held Esc for 3 s and opened the grown-up menu |
 | `camera_status` | `status` ("starting camera", "ai", "motion", "camera error: …", "fallback to motion: …"), `detector` |
 | `calibration` | `ok`, `ai`, `rms_error_px`, `dots_seen`, `contrast` (projector white vs the unlit floor, as the camera sees it; under 6:1 is too bright a room), `created` or `error` |
 | `snapshot` | `kind` (camera/pond), `file`, `reason`, plus `det` (camera) or `state` (pond: every fish, person, pad) |
@@ -89,23 +95,32 @@ Older days end in `.jsonl.gz`.
   boot" bits every few seconds. `koi-pond stats` decodes it. The kernel's own "Undervoltage
   detected!" lines are in the report's `system.txt`.
 * `camera.points` is how many detections the scene reacted to in the window.
+* `input`: `keys`, `key_effects` (splashes made), `keys_dropped` (over `effects_per_second`), `mashes`,
+  `clicks`, `right_clicks`, `middle_clicks`, `clicks_dropped`, `scrolls`, `mouse_px` (distance the
+  pointer moved), `admin_opens`. Also `adults_max`, `kids_max`, `mode`, and `weather` (true when the
+  badge has current weather).
 * `gauges` (average and maximum over the window) and `counters` (how many in the window) depend on the scene:
 
 | scene | gauges | counters |
 |---|---|---|
-| koi | feeding, fear, ripples | ripples, splashes, footsteps, gulps |
-| bubbles | bubbles | popped, expired, spawned, streams, splits |
-| race | cars_moving, cars_blocked | laps, overtakes, spins, dodges, stops_for_people |
-| trains | trains, waiting | trains, horns, signal_waits, crossing_closures |
-| bowling | standing | rolls, strikes, spares, gutters, games, kicks |
+| koi | feeding, fear, ripples, big_koi, pellets | ripples, splashes, footsteps, gulps, food, eaten, swirls, rain, big_koi |
+| bubbles | bubbles | popped, expired, spawned, streams, splits, blown, gusts, fountains |
+| race | cars_moving, cars_blocked, cones | laps, overtakes, spins, dodges, stops_for_people, boosts, cones, mashes |
+| trains | trains, waiting | trains, horns, signal_waits, crossing_closures, called, mashes |
+| bowling | standing | rolls, strikes, spares, gutters, games, kicks, grabs, racks, steers |
 
 ## Detections (`detections-*`)
 
 ```json
 {"type": "detections", "kind": "ai",
- "det": [{"c": 0, "s": 0.53, "cam": [322, 241], "r": 48, "pond": [481, 268], "use": true},
-         {"c": 0, "s": 0.31, "cam": [101, 400], "r": 40, "pond": [130, 470], "use": false}]}
+ "det": [{"c": 0, "s": 0.53, "cam": [322, 241], "r": 48, "sz": 0.41, "pond": [481, 268], "use": true},
+         {"c": 0, "s": 0.31, "cam": [101, 400], "r": 40, "sz": 0.18, "pond": [130, 470], "use": false}]}
 ```
+
+`sz` is how big the box looks on the floor: the square root of its area, mapped through the
+calibration, as a fraction of the picture height. Grown-ups' heads and shoulders are nearer the
+ceiling camera, so they come out bigger. It's what tells kids from grown-ups, and `koi-pond stats`
+looks for the two groups in it.
 
 `c` is the COCO class id (0 = person, 16 = cat, 17 = dog, -1 = motion blob), `s` is the score,
 `cam` is the box centre in camera pixels (640×480), `r` is the box size, and `pond` is the position
@@ -125,4 +140,5 @@ m.set_index("time")[["fps"]].plot()                        # frame rate over tim
 pd.json_normalize(m.sys).temp_c.plot()                     # temperature
 ev = pd.concat(pd.read_json(f, lines=True) for f in glob.glob("logs/events-*.jsonl*"))
 ev[ev.type == "visitor"].dwell_s.describe()                # how long people stay
+ev[ev.type == "visitor"].size_med.plot.hist(bins=30)       # kids and grown-ups: two humps?
 ```

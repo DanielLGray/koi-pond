@@ -1,6 +1,7 @@
 """The pond scene: water, koi, ripples and lily pads."""
 from __future__ import annotations
 
+import colorsys
 import math
 import random
 
@@ -106,10 +107,15 @@ def make_background(w, h, style, rng, brightness=1.0):
 
 
 # ---------------------------------------------------------------------------- ripples
-class Ripple:
-    __slots__ = ("x", "y", "r", "speed", "age", "life", "strength", "base", "width", "spacing")
+def rainbow(h):
+    r, g, b = colorsys.hsv_to_rgb(h % 1.0, 0.55, 1.0)
+    return (int(r * 255), int(g * 255), int(b * 255))
 
-    def __init__(self, x, y, strength, base, gain=1.0, unit=1.0, width=2, spacing=13.0):
+
+class Ripple:
+    __slots__ = ("x", "y", "r", "speed", "age", "life", "strength", "base", "width", "spacing", "ring")
+
+    def __init__(self, x, y, strength, base, gain=1.0, unit=1.0, width=2, spacing=13.0, ring=RING):
         self.x, self.y = x, y
         self.strength = strength * gain
         self.r = 2.0
@@ -119,6 +125,7 @@ class Ripple:
         self.age = 0.0
         self.life = 1.4 + 1.6 * strength
         self.base = base
+        self.ring = ring
 
     def update(self, dt):
         self.age += dt
@@ -138,7 +145,7 @@ class Ripple:
             if a < 0.04:
                 continue
             w = self.width if a > 0.3 else max(1, self.width - 1)
-            pygame.draw.circle(surf, mix(self.base, RING, min(1.0, a)), (self.x, self.y), rr, w)
+            pygame.draw.circle(surf, mix(self.base, self.ring, min(1.0, a)), (self.x, self.y), rr, w)
 
 
 # ---------------------------------------------------------------------------- lily pads
@@ -239,6 +246,8 @@ class Pond(Scene):
     name = "koi"
     title = "Koi pond"
     MAX_RIPPLES = 40
+    MAX_PELLETS = 30
+    PELLET_LIFE = 20.0
 
     def __init__(self, size, cfg, seed=None):
         super().__init__(size, cfg, seed)
@@ -258,8 +267,17 @@ class Pond(Scene):
         self.threats = []
         self.calm_spots = []
         self.ripples = []
+        self.pellets = []     # [x, y, age] fish food from a left click
+        self.swirls = []      # [x, y, strength, radius] whirlpools from the mouse wheel
+        self.rain = 0.0       # seconds of rain left (keyboard mashing)
+        self.hue = 0.0
+        pp = cfg["people"]
+        self.kid_calm = float(pp["kid_calm_seconds"])
+        self.kid_flock = float(pp["kid_flock_seconds"])
+        self.adult_scale = float(pp["adult_fish_size"])
         # Running totals, read by the data logger
-        self.counters = {"ripples": 0, "splashes": 0, "footsteps": 0, "gulps": 0}
+        self.counters = {"ripples": 0, "splashes": 0, "footsteps": 0, "gulps": 0, "food": 0, "eaten": 0,
+                         "swirls": 0, "rain": 0, "big_koi": 0}
 
         unit = min(self.w, self.h) / 540.0  # sizes are tuned for a 960x540 canvas
         rng = self.rng
@@ -289,16 +307,55 @@ class Pond(Scene):
     def poke(self, x, y):
         self.add_ripple(x, y, 0.8)
 
+    def press(self, x, y, button):
+        if button == 1:     # sprinkle food: the koi race over to eat it
+            u = self.unit
+            for _ in range(self.rng.randint(4, 6)):
+                if len(self.pellets) >= self.MAX_PELLETS:
+                    self.pellets.pop(0)
+                a, d = self.rng.uniform(0, math.tau), self.rng.uniform(0, 18 * u)
+                self.pellets.append([x + math.cos(a) * d, y + math.sin(a) * d, 0.0])
+            self.add_ripple(x, y, 0.3, scare=False, gulp=False)
+            self.counters["food"] += 1
+        elif button == 3:   # a big splash
+            self.add_ripple(x, y, 1.0)
+            self.counters["splashes"] += 1
+        else:
+            self.poke(x, y)
+
+    def scroll(self, x, y, dy):
+        """Stir the water: the koi and lily pads swirl round the pointer."""
+        u = self.unit
+        for s in self.swirls:
+            if math.hypot(s[0] - x, s[1] - y) < 120 * u:
+                s[0], s[1] = x, y
+                s[2] = max(-3.0, min(3.0, s[2] + 0.45 * dy))
+                break
+        else:
+            self.swirls.append([x, y, max(-3.0, min(3.0, 0.45 * dy)), 260 * u])
+            self.swirls = self.swirls[-3:]
+        self.counters["swirls"] += 1
+
+    def splash(self, x, y, strength=0.6):
+        self.hue = (self.hue + 0.13) % 1.0
+        self.add_ripple(x, y, strength * 0.9, ring=rainbow(self.hue))
+
+    def mash(self):
+        self.rain = 2.5     # a rain shower
+        self.counters["rain"] += 1
+
     def gauges(self):
         n = max(1, len(self.fish))
         return {"feeding": sum(1 for f in self.fish if f.feeding),
-                "fear": round(sum(f.fear for f in self.fish) / n, 3), "ripples": len(self.ripples)}
+                "fear": round(sum(f.fear for f in self.fish) / n, 3), "ripples": len(self.ripples),
+                "big_koi": sum(1 for f in self.fish if f.scale > 1.1), "pellets": len(self.pellets)}
 
     def state(self):
         return {"fish": [{"variety": f.variety, "x": round(f.x), "y": round(f.y), "heading": round(f.heading, 2),
                           "speed": round(f.speed, 1), "fear": round(f.fear, 2), "depth": round(f.depth, 2),
                           "feeding": f.feeding} for f in self.fish],
-                "ripples": len(self.ripples), "pads": [[round(p.x), round(p.y)] for p in self.pads]}
+                "ripples": len(self.ripples), "pads": [[round(p.x), round(p.y)] for p in self.pads],
+                "pellets": len(self.pellets), "swirls": [[round(s[0]), round(s[1]), round(s[2], 2)] for s in self.swirls]}
 
     # -- events -----------------------------------------------------------------
     def bg_color_at(self, x, y):
@@ -307,15 +364,15 @@ class Pond(Scene):
         c = self.bg.get_at((xi, yi))
         return (c[0], c[1], c[2])
 
-    def add_ripple(self, x, y, strength, scare=True):
+    def add_ripple(self, x, y, strength, scare=True, ring=RING, gulp=None):
         if len(self.ripples) >= self.MAX_RIPPLES:
             self.ripples.pop(0)
         gain = (1.0 if self.shadows else 1.5) * (1.0 + 0.3 * (self.ls - 1.0))
         self.ripples.append(Ripple(x, y, strength, self.bg_color_at(x, y), gain, self.unit,
                                    max(1, int(round(2 * self.unit * self.ls))),
-                                   13 * self.unit * max(1.0, self.ls ** 0.5)))
+                                   13 * self.unit * max(1.0, self.ls ** 0.5), ring))
         self.counters["ripples"] += 1
-        if not scare:
+        if (not scare) if gulp is None else gulp:
             self.counters["gulps"] += 1
         if scare:
             radius = self.scare_radius * (0.5 + 0.6 * strength)
@@ -345,18 +402,23 @@ class Pond(Scene):
 
     # -- simulation ---------------------------------------------------------------
     def update(self, dt, people, now):
+        self.now = now
         threats, calm, calm_people = [], [], []
+        u = self.unit
         for p in people:
             speed = math.hypot(p.vx, p.vy)
             if p.is_new:
                 self.add_ripple(p.x, p.y, 0.9)
                 self.counters["splashes"] += 1
                 p.is_new = False
-            if now - p.still_since >= self.calm_seconds:
+            kid = p.kind == "kid"
+            calm_s = self.kid_calm if kid else self.calm_seconds   # kids can't stand still for long
+            flock_s = self.kid_flock if kid else self.flock_seconds
+            if now - p.still_since >= calm_s:
                 # Bold koi come at calm_seconds; by calm_seconds + flock_seconds every koi has come
-                still = now - p.still_since - self.calm_seconds
-                level = self.curiosity + (1.0 - self.curiosity) * min(1.0, still / max(0.1, self.flock_seconds))
-                calm.append((p.x, p.y, p.r + 45, level))
+                still = now - p.still_since - calm_s
+                level = self.curiosity + (1.0 - self.curiosity) * min(1.0, still / max(0.1, flock_s))
+                calm.append((p.x, p.y, p.r + 45, level, p.kind))
                 calm_people.append(p)
                 threats.append((p.x, p.y, p.r + 20, 0.6))  # don't swim into feet
             else:
@@ -364,12 +426,57 @@ class Pond(Scene):
                 threats.append((p.x, p.y, p.r + self.scare_radius * (0.5 + 0.6 * s), s))
             if p.travel >= self.footstep:
                 p.travel = 0.0
-                self.add_ripple(p.x + self.rng.uniform(-6, 6), p.y + self.rng.uniform(-6, 6), 0.55)
+                ring = RING
+                if kid:  # kids leave rainbow footprints
+                    self.hue = (self.hue + 0.11) % 1.0
+                    ring = rainbow(self.hue)
+                self.add_ripple(p.x + self.rng.uniform(-6, 6), p.y + self.rng.uniform(-6, 6), 0.55, ring=ring)
                 self.counters["footsteps"] += 1
+        # Food: every koi comes, and eats what it reaches
+        for pel in self.pellets:
+            pel[2] += dt
+            calm.append((pel[0], pel[1], 6 * u, 1.0, "food"))
         self.threats, self.calm_spots = threats, calm
+
+        # Grown-ups get the big koi: each fish grows toward the size that suits whoever is nearest
+        humans = [p for p in people if p.kind in ("adult", "kid") or p.cls in (0, -1)]
+        for f in self.fish:
+            target = 1.0
+            if humans:
+                near = min(humans, key=lambda p: (p.x - f.x) ** 2 + (p.y - f.y) ** 2)
+                if near.kind == "adult":
+                    target = self.adult_scale
+            elif self.audience == "adult":
+                target = self.adult_scale
+            if target > 1.0 and f.scale_target <= 1.0:
+                self.counters["big_koi"] += 1
+            f.scale_target = target
+
+        for s in self.swirls:
+            s[2] *= max(0.0, 1.0 - dt * 0.45)
+        self.swirls = [s for s in self.swirls if abs(s[2]) > 0.05]
+        if self.rain > 0:
+            self.rain -= dt
+            for _ in range(int(16 * dt) + (1 if self.rng.random() < (16 * dt) % 1 else 0)):
+                self.add_ripple(self.rng.uniform(0.05, 0.95) * self.w, self.rng.uniform(0.05, 0.95) * self.h,
+                                self.rng.uniform(0.15, 0.3), scare=False, gulp=False)
 
         for f in self.fish:
             f.update(dt, self)
+        if self.pellets:
+            keep = []
+            for pel in self.pellets:
+                eater = None
+                for f in self.fish:
+                    if (f.x - pel[0]) ** 2 + (f.y - pel[1]) ** 2 < (0.16 * f.length + 5 * u) ** 2:
+                        eater = f
+                        break
+                if eater:
+                    self.add_ripple(pel[0], pel[1], 0.3, scare=False)
+                    self.counters["eaten"] += 1
+                elif pel[2] < self.PELLET_LIFE:
+                    keep.append(pel)
+            self.pellets = keep
         # Visitor stats: time spent still, and how many koi came to them
         for p in calm_people:
             p.calm_time += dt
@@ -379,6 +486,14 @@ class Pond(Scene):
                 p.max_feeding = n
         self.ripples = [r for r in self.ripples if r.update(dt)]
         for p in self.pads:
+            for sx, sy, s, rad in self.swirls:
+                ox, oy = p.x - sx, p.y - sy
+                d = math.hypot(ox, oy)
+                if 1.0 < d < rad:
+                    w = (1.0 - d / rad) * s
+                    p.vx += -oy / d * w * 30 * u * dt
+                    p.vy += ox / d * w * 30 * u * dt
+                    p.spin += w * 20 * dt
             p.update(dt, self.w, self.h, self.rng)
 
     def draw(self, surf):
@@ -395,8 +510,25 @@ class Pond(Scene):
             f.draw(surf, self.water, self.aa)
         for r in self.ripples:
             r.draw(surf)
+        u = self.unit
+        for sx, sy, s, _ in self.swirls:  # the whirlpool: arcs turning with the current
+            a = min(1.0, abs(s) / 1.5)
+            col = mix(self.bg_color_at(sx, sy), (170, 225, 245), 0.25 + 0.6 * a)
+            spin = self.now * 2.2 * s
+            for k, rr in enumerate((38 * u, 70 * u, 104 * u)):
+                rect = pygame.Rect(0, 0, rr * 2, rr * 2)
+                rect.center = (sx, sy)
+                start = spin * (1.0 - 0.25 * k) + k * 2.1
+                for j in range(2):
+                    a0 = start + j * math.pi
+                    pygame.draw.arc(surf, col, rect, a0, a0 + 1.4, max(1, int(round(2 * u * self.ls))))
         if self.shadows and not self.minimal:
             for p in self.pads:
                 p.draw_shadow(surf)
         for p in self.pads:
             p.draw(surf)
+        for x, y, age in self.pellets:  # food floats on top
+            r = 3.4 * u * (1.0 if age < self.PELLET_LIFE - 3 else max(0.3, (self.PELLET_LIFE - age) / 3))
+            if self.outline:
+                pygame.draw.circle(surf, (255, 255, 240), (x, y), r + max(1.0, 1.2 * u))
+            pygame.draw.circle(surf, (236, 170, 90), (x, y), r)

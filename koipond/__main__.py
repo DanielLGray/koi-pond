@@ -64,6 +64,11 @@ def main(argv=None):
         if args.cmd == "report":
             from . import report
             return report.main(args)
+        if args.cmd == "console-restore":
+            from . import config, console
+            return console.restore_saved(config.state_dir())
+        if args.cmd == "weather":
+            return app.weather_check(args)
         return app.run(args)
     except DisplayError as e:
         logging.getLogger("koipond").error("%s", e)

@@ -122,9 +122,11 @@ def test_ai_worker_publishes_people(monkeypatch):
     pts, stamp, status, kind = shared.snapshot()
     assert kind == "ai" and status == "ai"
     assert len(pts) == 1, pts  # the cat is below threshold, the chair isn't a wanted class
-    x, y, r, cls = pts[0]
+    x, y, r, cls, size = pts[0]
     assert cls == 0
     assert abs(x - 480) < 2 and abs(y - 270) < 2 and 25 <= r <= 160
+    # 64x96 camera px box, scaled ~1.31 onto a 540-high pond: looks ~0.19 of the picture tall
+    assert 0.16 < size < 0.22, size
 
 
 def test_motion_worker_runs(monkeypatch):

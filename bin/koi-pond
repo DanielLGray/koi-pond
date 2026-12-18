@@ -14,6 +14,11 @@ Usage: koi-pond <command>
 
   scene [name]  show or switch the scene: koi, bubbles, race, trains, bowling (or "next");
                 "test" shows a floor test pattern for setting up the projector
+  mode [m]      who's playing: auto (the camera tells kids from grown-ups), kid, or adult
+  teach adult|kid   a grown-up (or a kid) walks around under the camera for 20 s, so it learns
+                how big they look from your ceiling.  teach show | teach reset
+  pair-mouse    pair a Bluetooth mouse (put it in pairing mode first)
+  weather [place]   check the weather badge's internet weather (and where it thinks you are)
   status        is it running?
   logs          follow the log (Ctrl+C to stop)
   start | stop | restart
@@ -63,19 +68,125 @@ current_scene() {
   echo "${s:-koi}"
 }
 
-set_scene() {
-  local name=$1 u
+# write_state <file> <text>: a file in the state folder, owned by the service user
+write_state() {
+  local u
   u=$(svc_user)
   if [ -n "$u" ] && [ "$u" != "$(id -un)" ]; then
-    echo "$name" | sudo -u "$u" tee "$STATE/scene" >/dev/null
+    echo "$2" | sudo -u "$u" tee "$STATE/$1" >/dev/null
   else
-    echo "$name" > "$STATE/scene"
+    echo "$2" > "$STATE/$1"
   fi
-  if systemctl is-active --quiet "$SERVICE"; then
-    sudo systemctl kill -s USR2 "$SERVICE"
-    echo "Switched to: $name"
+}
+
+# tell the running pond to re-read the scene / mode / teach files
+nudge() { systemctl is-active --quiet "$SERVICE" && sudo systemctl kill -s USR2 "$SERVICE"; }
+
+set_scene() {
+  write_state scene "$1"
+  if nudge; then echo "Switched to: $1"; else echo "Will show '$1' when the pond starts."; fi
+}
+
+show_learned() {
+  python3 - "$STATE/people.json" <<'PY'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except (OSError, ValueError):
+    print("Nothing taught yet: using the built-in guess (people.adult_size in the config).")
+    sys.exit(0)
+for det, v in d.items():
+    a, k, t = v.get("adult"), v.get("kid"), v.get("threshold")
+    print(f"  {det} detector: grown-up looks {a if a else '?'}, kid looks {k if k else '?'}"
+          f" -> bigger than {t} counts as a grown-up")
+PY
+}
+
+teach() {
+  local what=${1:-}
+  case "$what" in
+    show) show_learned; return ;;
+    reset)
+      sudo rm -f "$STATE/people.json"; nudge || true
+      echo "Forgotten. Using the built-in guess until you teach it again."; return ;;
+    adult | kid) ;;
+    *) echo "Usage: koi-pond teach adult | kid | show | reset"; exit 1 ;;
+  esac
+  systemctl is-active --quiet "$SERVICE" || { echo "Start the pond first: koi-pond start"; exit 1; }
+  local before after who
+  before=$(stat -c %Y "$STATE/people.json" 2>/dev/null || echo 0)
+  write_state teach "$what"
+  nudge
+  who=$([ "$what" = adult ] && echo "a grown-up" || echo "a kid")
+  echo "For the next 20 seconds: $who (only one person) walks slowly around under the camera,"
+  echo "all over the floor. The projection shows a countdown."
+  for _ in $(seq 1 35); do
+    sleep 1
+    after=$(stat -c %Y "$STATE/people.json" 2>/dev/null || echo 0)
+    [ "$after" != "$before" ] && break
+  done
+  if [ "$after" = "$before" ]; then
+    echo "Didn't learn anything - was anyone in view? See: koi-pond logs"
+    exit 1
+  fi
+  echo "Learned:"
+  show_learned
+  [ "$what" = adult ] && echo "Now: koi-pond teach kid  (with a child walking around), for the best split."
+  return 0
+}
+
+pair_mouse() {
+  command -v bluetoothctl >/dev/null || { echo "Bluetooth tools are missing: sudo apt install bluez"; exit 1; }
+  sudo rfkill unblock bluetooth 2>/dev/null || true
+  sudo systemctl start bluetooth 2>/dev/null || true
+  if ! bluetoothctl power on >/dev/null 2>&1; then
+    echo "Couldn't switch Bluetooth on. Check: sudo systemctl status bluetooth"
+    exit 1
+  fi
+  echo "Put the mouse in pairing mode now (usually: hold its pair/connect button until the light blinks)."
+  echo "If it was paired with a phone or laptop, switch Bluetooth off there first."
+  echo "Looking for up to 30 seconds..."
+  bluetoothctl --timeout 90 scan on >/dev/null 2>&1 &
+  local scan=$! found="" mac name n i
+  for i in $(seq 1 30); do
+    sleep 1
+    while read -r _ mac _; do
+      if bluetoothctl info "$mac" 2>/dev/null | grep -q "Icon: input-mouse"; then found=$mac; break; fi
+    done < <(bluetoothctl devices 2>/dev/null || true)
+    [ -n "$found" ] && break
+  done
+  if [ -z "$found" ]; then
+    local devs=()
+    mapfile -t devs < <(bluetoothctl devices 2>/dev/null || true)
+    if [ ${#devs[@]} -eq 0 ]; then
+      kill "$scan" 2>/dev/null || true
+      echo "Nothing found. Is the mouse in pairing mode, and close to the Pi?"
+      exit 1
+    fi
+    echo "No device said it was a mouse. These were found:"
+    for i in "${!devs[@]}"; do printf '  %d) %s\n' $((i + 1)) "${devs[$i]#Device }"; done
+    read -r -p "Number of your mouse (Enter to give up): " n </dev/tty
+    if ! [[ "$n" =~ ^[0-9]+$ ]] || [ "$n" -lt 1 ] || [ "$n" -gt ${#devs[@]} ]; then
+      kill "$scan" 2>/dev/null || true
+      exit 1
+    fi
+    found=$(awk '{print $2}' <<<"${devs[$((n - 1))]}")
+  fi
+  name=$(bluetoothctl info "$found" 2>/dev/null | sed -n 's/^[[:space:]]*Name: //p')
+  echo "Pairing with ${name:-$found} ($found)..."
+  local ok=1
+  bluetoothctl --agent NoInputNoOutput --timeout 30 pair "$found" || ok=0
+  bluetoothctl trust "$found" >/dev/null || ok=0
+  bluetoothctl --timeout 15 connect "$found" || true
+  kill "$scan" 2>/dev/null || true
+  bluetoothctl scan off >/dev/null 2>&1 || true
+  if [ "$ok" = 1 ] && bluetoothctl info "$found" 2>/dev/null | grep -q "Paired: yes"; then
+    echo "Done: ${name:-the mouse} is paired and trusted, and reconnects by itself after a reboot."
+    echo "Move it - a ring should follow it on the floor. (If not: koi-pond restart)"
   else
-    echo "Will show '$name' when the pond starts."
+    echo "Pairing didn't finish. Try again, or by hand:"
+    echo "  bluetoothctl    then:  scan on   pair $found   trust $found   connect $found"
+    exit 1
   fi
 }
 
@@ -122,6 +233,29 @@ doctor() {
     [ -r "$s" ] && printf '         %s: %s\n' "$(basename "$(dirname "$s")")" "$(cat "$s")"
   done
   check "calibration saved" test -f "$STATE/calibration.json"
+  printf '  mode: %s\n' "$(cat "$STATE/mode" 2>/dev/null || echo "auto (default)")"
+  show_learned | sed 's/^  /    /'
+  check "kid-proof: SysRq combos off" grep -qx 0 /proc/sys/kernel/sysrq
+  check "kid-proof: Ctrl+Alt+Del won't reboot" bash -c 'systemctl is-enabled ctrl-alt-del.target 2>/dev/null | grep -q masked'
+  check "kid-proof: power key ignored" test -f /etc/systemd/logind.conf.d/90-koi-pond.conf
+  echo "  input devices:"
+  sed -n 's/^N: Name="\(.*\)"/    \1/p' /proc/bus/input/devices 2>/dev/null | sort -u | head -12 || true
+  if command -v bluetoothctl >/dev/null; then
+    local mac
+    while read -r _ mac _; do
+      printf '    bluetooth %s: %s\n' "$(bluetoothctl info "$mac" 2>/dev/null | sed -n 's/^[[:space:]]*Name: //p')" \
+        "$(bluetoothctl info "$mac" 2>/dev/null | grep -q 'Connected: yes' && echo connected || echo 'not connected')"
+    done < <(bluetoothctl devices Paired 2>/dev/null || true)
+  fi
+  python3 - "$STATE/weather.json" <<'PY' || true
+import json, sys, time
+try:
+    d = json.load(open(sys.argv[1]))
+    print(f"  weather: {d.get('place') or '?'}: {d.get('temp')} {d.get('words')}, "
+          f"fetched {int((time.time() - d['fetched']) / 60)} min ago")
+except (OSError, ValueError, KeyError):
+    print("  weather: not fetched yet (check: koi-pond weather)")
+PY
   check "data logs being written" bash -c "ls $STATE/logs/events-*.jsonl*"
   check "service enabled" systemctl is-enabled --quiet "$SERVICE"
   check "service running" systemctl is-active --quiet "$SERVICE"
@@ -176,6 +310,22 @@ case "$cmd" in
     set_scene "$name"
     ;;
   test-camera) pause_service; as_pond_user test-camera "$@" ;;
+  mode)
+    if [ $# -eq 0 ]; then
+      echo "Mode: $(cat "$STATE/mode" 2>/dev/null || echo "auto (default)")"
+      echo "Set:  koi-pond mode auto | kid | adult"
+      exit 0
+    fi
+    case "$1" in
+      auto | kid | adult) write_state mode "$1"
+        if nudge; then echo "Mode: $1"; else echo "Mode $1 from the next start."; fi ;;
+      *) echo "Usage: koi-pond mode auto | kid | adult"; exit 1 ;;
+    esac
+    ;;
+  teach) teach "$@" ;;
+  pair-mouse) pair_mouse ;;
+  weather)
+    if [ $# -gt 0 ]; then as_pond_user weather --place "$*"; else as_pond_user weather; fi ;;
   stats) as_pond_user stats "$@" ;;
   report) as_pond_user report "$@" ;;
   snapshot)
@@ -200,6 +350,10 @@ case "$cmd" in
     [[ "$ans" =~ ^[Yy] ]] || exit 0
     sudo systemctl disable --now "$SERVICE" 2>/dev/null || true
     sudo rm -f /etc/systemd/system/koi-pond.service /usr/local/bin/koi-pond
+    # the kid-proofing
+    sudo rm -f /etc/sysctl.d/90-koi-pond.conf /etc/systemd/system.conf.d/90-koi-pond.conf \
+      /etc/systemd/logind.conf.d/90-koi-pond.conf
+    sudo systemctl unmask -q ctrl-alt-del.target 2>/dev/null || true
     sudo systemctl daemon-reload
     sudo rm -rf "$APP"
     if [ "${1:-}" = "--purge" ]; then sudo rm -rf /etc/koi-pond "$STATE"; fi

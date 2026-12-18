@@ -116,6 +116,9 @@ def pick_variety(rng):
 class Koi:
     def __init__(self, x, y, length, rng, variety=None):
         self.rng = rng
+        self.base_length = length
+        self.scale = 1.0          # grows toward scale_target (bigger koi come to grown-ups)
+        self.scale_target = 1.0
         self.length = length
         self.seg = length * 0.74 / (N - 1)
         self.half_w = length * 0.10
@@ -127,6 +130,7 @@ class Koi:
         self.xs = [x - c * i * self.seg for i in range(N)]
         self.ys = [y - s * i * self.seg for i in range(N)]
         self.cruise = length * rng.uniform(0.30, 0.48)  # px/s
+        self.base_cruise = self.cruise
         self.speed = self.cruise
         self.turn = 0.0
         self.phase = rng.uniform(0, TAU)
@@ -146,6 +150,16 @@ class Koi:
         self.rim = 0.0          # >0: a light outline this many pixels wide (for dark floors)
         self._col_key = None
         self._geom = None
+
+    def set_scale(self, s):
+        """Resize the fish (smoothly, a little each frame: the spine follows at the new spacing)."""
+        self.scale = s
+        L = self.base_length * s
+        self.length = L
+        self.seg = L * 0.74 / (N - 1)
+        self.half_w = L * 0.10
+        self.tail_len = L * 0.22 * math.sqrt(self.fin_mult)
+        self.cruise = self.base_cruise * s
 
     # ------------------------------------------------------------------ behaviour
     def scare(self, sx, sy, amount):
@@ -217,7 +231,7 @@ class Koi:
         if self.fear < 0.25:
             best = None
             shy = 1.0 - self.boldness
-            for px, py, ring, level in pond.calm_spots:
+            for px, py, ring, level, *_ in pond.calm_spots:
                 if shy < level:
                     d = math.hypot(px - self.x, py - self.y)
                     if d < pond.attract_range and (best is None or d < best[0]):
@@ -239,6 +253,15 @@ class Koi:
                     dy += ty * 1.2 - ry * pull * 2.0
                     self.feeding = d < ring * 1.5
                 self.depth_target = 0.0
+
+        # Whirlpools (the mouse wheel): swim round with the current
+        for sx, sy, s, rad in pond.swirls:
+            ox, oy = self.x - sx, self.y - sy
+            d = math.hypot(ox, oy)
+            if 1.0 < d < rad:
+                w = (1.0 - d / rad) * s
+                dx += -oy / d * w * 2.2 - ox / d * abs(w) * 0.5
+                dy += ox / d * w * 2.2 - oy / d * abs(w) * 0.5
 
         # Lingering flee impulse
         dx += self.flee_x * 3.0
@@ -288,6 +311,9 @@ class Koi:
                 hx = self.x + math.cos(h) * self.length * 0.05
                 hy = self.y + math.sin(h) * self.length * 0.05
                 pond.add_ripple(hx, hy, 0.3, scare=False)
+
+        if abs(self.scale_target - self.scale) > 0.003:
+            self.set_scale(self.scale + (self.scale_target - self.scale) * min(1.0, dt * 0.7))
 
         self._follow()
 

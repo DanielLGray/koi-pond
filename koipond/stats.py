@@ -70,6 +70,7 @@ def summarise(log_dir, days=7):
     det = defaultdict(lambda: {"n": 0, "used": 0, "scores": []})
     det_records = 0
     config = {}
+    mashes, mouse_sessions, modes, lessons, weather = [], [], [], [], []
 
     for stream, r in iter_records(log_dir, days):
         ts = r.get("ts")
@@ -102,6 +103,16 @@ def summarise(log_dir, days=7):
                 fps_changes.append(r)
             elif t == "camera_process_exit":
                 camera_exits += 1
+            elif t == "mash":
+                mashes.append(r)
+            elif t == "mouse":
+                mouse_sessions.append(r)
+            elif t == "mode":
+                modes.append(r)
+            elif t == "teach":
+                lessons.append(r)
+            elif t == "weather":
+                weather.append(r)
         elif stream == "metrics":
             metrics.append(r)
         elif stream == "detections":
@@ -206,9 +217,65 @@ def summarise(log_dir, days=7):
             "near_miss": sum(1 for s in sc if thr - 0.15 <= s < thr),
         }
     out["detections"] = {"records": det_records, "threshold": thr, "by_class": by_class}
+
+    # Playing: keyboard and mouse
+    play = Counter()
+    for m in metrics:
+        play.update(m.get("input") or {})
+    out["play"] = {**dict(play), "mash_sessions": len(mashes),
+                   "longest_mash_s": max((m.get("seconds", 0) for m in mashes), default=0),
+                   "mouse_sessions": len(mouse_sessions)}
+
+    # Kids and grown-ups
+    humans = [v for v in visitors if v.get("cls") in (0, -1)]
+    sized = [v["size_med"] for v in humans if v.get("size_med") and v.get("size_n", 0) >= 6]
+    thr_now = next((st.get("adult_threshold") for st in reversed(starts) if st.get("adult_threshold")), None)
+    out["people"] = {
+        "adults": sum(1 for v in humans if v.get("kind") == "adult"),
+        "kids": sum(1 for v in humans if v.get("kind") == "kid"),
+        "unknown": sum(1 for v in humans if not v.get("kind")),
+        "both_kinds": sum(1 for v in humans if len(v.get("kinds_seen") or []) > 1),
+        "sizes": len(sized), "size_hist": _size_hist(sized), "threshold": thr_now,
+        "split": split_sizes(sized), "mode_changes": [m.get("mode") for m in modes][-5:],
+        "lessons": [{k: x.get(k) for k in ("what", "ok", "size", "threshold", "samples", "error")} for x in lessons[-4:]],
+    }
+    ok = [x for x in weather if x.get("ok")]
+    bad = [x for x in weather if not x.get("ok")]
+    out["weather"] = {"fetched": len(ok), "failed": len(bad), "last_error": bad[-1].get("error") if bad else None,
+                      "place": ok[-1].get("place") if ok else None}
     out["warnings"] = [{"level": k[0], "msg": k[1], "count": n} for k, n in warnings.most_common(10)]
     out["calibration_now"] = (starts[-1].get("calibration") if starts else None)
     out["suggestions"] = suggestions(out, config)
+    return out
+
+
+def split_sizes(sizes):
+    """Two groups (kids, grown-ups) in the sizes people looked, if the data has them: the split
+    that leaves the least spread (in log size) inside each group."""
+    import math
+
+    xs = sorted(math.log(s) for s in sizes if s > 0)
+    n = len(xs)
+    if n < 10:
+        return None
+    best = None
+    for i in range(3, n - 2):
+        a, b = xs[:i], xs[i:]
+        ma, mb = sum(a) / len(a), sum(b) / len(b)
+        cost = sum((x - ma) ** 2 for x in a) + sum((x - mb) ** 2 for x in b)
+        if best is None or cost < best[0]:
+            best = (cost, i, ma, mb)
+    _, i, ma, mb = best
+    kid, adult = math.exp(xs[i // 2]), math.exp(xs[i + (n - i) // 2])
+    return {"kid": round(kid, 3), "adult": round(adult, 3), "kids_n": i, "adults_n": n - i,
+            "separated": mb - ma > math.log(1.5), "threshold": round(math.sqrt(kid * adult), 3)}
+
+
+def _size_hist(sizes):
+    edges = (0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.7)
+    out = [0] * (len(edges) + 1)
+    for s in sizes:
+        out[sum(1 for e in edges if s >= e)] += 1
     return out
 
 
@@ -261,6 +328,24 @@ def suggestions(s, config):
                     "'koi-pond test-camera', or try camera.detector = \"motion\".")
     if v["count"] >= 10 and v["stood_still_pct"] and (v["koi_came_pct_of_still"] or 0) < 30:
         tips.append("Koi rarely reach people standing still: raise behaviour.curiosity or lower calm_seconds.")
+    pe = s.get("people") or {}
+    sp = pe.get("split")
+    thr_now = pe.get("threshold")
+    if sp and sp["separated"] and thr_now and sp["kids_n"] >= 5 and sp["adults_n"] >= 5 \
+            and abs(sp["threshold"] - thr_now) / thr_now > 0.2:
+        tips.append(f"People looked like two groups, ~{sp['kid']} (kids?) and ~{sp['adult']} (grown-ups?), but the "
+                    f"kid/grown-up line is at {thr_now}. Run 'koi-pond teach adult' and 'koi-pond teach kid', or set "
+                    f"people.adult_size = {sp['threshold']}.")
+    elif pe.get("sizes", 0) >= 30 and (not pe.get("adults") or not pe.get("kids")) and not pe.get("lessons"):
+        tips.append("Everyone was counted as the same kind (all kids or all grown-ups): teach it your room with "
+                    "'koi-pond teach adult' then 'koi-pond teach kid'.")
+    if pe.get("both_kinds", 0) > 0.2 * max(1, pe.get("adults", 0) + pe.get("kids", 0)) and pe.get("both_kinds", 0) >= 5:
+        tips.append(f"{pe['both_kinds']} visitors flipped between kid and grown-up: 'koi-pond teach' would make the "
+                    "split clearer.")
+    we = s.get("weather") or {}
+    if we.get("failed", 0) >= 3 and not we.get("fetched"):
+        tips.append(f"The weather badge never got the weather ({we.get('last_error')}). Check the internet "
+                    "connection, or set weather.place (try 'koi-pond weather').")
     cal = s.get("calibration_now")
     if s["sessions"]["count"] and not cal:
         tips.append("The camera has never been calibrated: run 'koi-pond calibrate'.")
@@ -306,6 +391,23 @@ def format_text(s):
     w(f"Visitors   {vis['count']} ({vis['per_active_day']}/day), median stay {vis['dwell_s_median']} s, "
       f"under 1.5 s: {vis['very_short_pct']}%, stood still: {vis['stood_still_pct']}%, koi came to "
       f"{vis['koi_came_pct_of_still']}% of those (median {vis['koi_per_still_visitor_median']} koi)")
+    pl = s.get("play") or {}
+    if pl.get("keys") or pl.get("clicks") or pl.get("scrolls") or pl.get("mouse_px"):
+        w(f"Play       keys {pl.get('keys', 0)} ({pl.get('keys_dropped', 0)} over the limit), mashing sessions "
+          f"{pl['mash_sessions']} (longest {pl['longest_mash_s']} s), clicks {pl.get('clicks', 0)}, right "
+          f"{pl.get('right_clicks', 0)}, wheel {pl.get('scrolls', 0)}, mouse sessions {pl['mouse_sessions']}, "
+          f"grown-up menu opened {pl.get('admin_opens', 0)}x")
+    pe = s.get("people") or {}
+    if pe.get("adults") or pe.get("kids") or pe.get("unknown"):
+        sp = pe.get("split")
+        w(f"People     grown-ups {pe['adults']}, kids {pe['kids']}, not sure {pe['unknown']} (line at "
+          f"{pe['threshold']}); sizes {pe['size_hist']}" + (f"; groups ~{sp['kid']} / ~{sp['adult']}" if sp else ""))
+        for x in pe.get("lessons") or []:
+            w(f"           taught {x['what']}: ok={x['ok']} size={x.get('size')} -> line {x.get('threshold')}")
+    we = s.get("weather") or {}
+    if we.get("fetched") or we.get("failed"):
+        w(f"Weather    fetched {we['fetched']}x ({we.get('place') or '?'}), failed {we['failed']}x"
+          + (f" - last error: {we['last_error']}" if we.get("last_error") else ""))
     w(f"Detections {s['detections']['records']} logged frames, threshold {s['detections']['threshold']}")
     for name, d in list(s["detections"]["by_class"].items())[:6]:
         w(f"           {name:<10} n={d['n']:<6} used={d['used']:<6} median score {d['score_median']}  "

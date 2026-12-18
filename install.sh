@@ -68,9 +68,10 @@ main() {
   if ! $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -q imx500-all; then
     warn "imx500-all (AI Camera firmware + models) didn't install - use detector = \"motion\" or fix apt."
   fi
-  # GPU (KMS/EGL/GLES) + a font for on-screen messages. Best effort: names vary between releases.
+  # GPU (KMS/EGL/GLES), a font for on-screen messages, Bluetooth (for a mouse). Best effort:
+  # names vary between releases.
   local p
-  for p in libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri libgbm1 fonts-freefont-ttf; do
+  for p in libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri libgbm1 fonts-freefont-ttf bluez; do
     $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends "$p" >/dev/null 2>&1 \
       || warn "optional package $p not available (usually fine)"
   done
@@ -111,6 +112,26 @@ main() {
       $SUDO usermod -aG "$g" "$RUN_USER"
     fi
   done
+  # The service (only) also gets the tty group, to switch the console keyboard off while it runs.
+  getent group tty >/dev/null && groups="$groups tty"
+
+  # ------------------------------------------------------------------ kid-proofing
+  # Little hands mash keys. The pond itself mutes the console keyboard while it runs; these
+  # cover the rest, and the moments the pond isn't running. KOI_KIDPROOF=0 skips them.
+  if [ "${KOI_KIDPROOF:-1}" != 0 ]; then
+    say "Kid-proofing the keyboard (skip with KOI_KIDPROOF=0)"
+    printf '%s\n' "# koi-pond: no magic SysRq combos (Alt+PrintScreen+B reboots instantly)" "kernel.sysrq = 0" \
+      | $SUDO tee /etc/sysctl.d/90-koi-pond.conf >/dev/null
+    $SUDO sysctl -q -p /etc/sysctl.d/90-koi-pond.conf >/dev/null 2>&1 || true
+    $SUDO install -d -m 755 /etc/systemd/system.conf.d /etc/systemd/logind.conf.d
+    printf '%s\n' "# koi-pond: mashing Ctrl+Alt+Del mustn't reboot the Pi" "[Manager]" "CtrlAltDelBurstAction=none" \
+      | $SUDO tee /etc/systemd/system.conf.d/90-koi-pond.conf >/dev/null
+    $SUDO systemctl mask -q ctrl-alt-del.target 2>/dev/null || true
+    printf '%s\n' "# koi-pond: a keyboard's power/sleep keys mustn't turn the Pi off" "[Login]" \
+      "HandlePowerKey=ignore" "HandlePowerKeyLongPress=ignore" "HandleSuspendKey=ignore" \
+      "HandleHibernateKey=ignore" "HandleRebootKey=ignore" \
+      | $SUDO tee /etc/systemd/logind.conf.d/90-koi-pond.conf >/dev/null
+  fi
 
   # ------------------------------------------------------------------ service
   say "Installing systemd service"
@@ -183,15 +204,18 @@ ${B}Koi Pond is installed.${N}
   2. With the projector on and the floor clear, line up camera + projector:
         koi-pond calibrate      (it also rates how bright the room is for your floor)
      Check focus and brightness on your floor:   koi-pond scene test
-  3. Pick a scene (koi, bubbles, race, trains, bowling):
+  3. Optional: a Bluetooth mouse:  koi-pond pair-mouse
+     Teach it kids vs grown-ups:  koi-pond teach adult   then   koi-pond teach kid
+     Weather badge location:      koi-pond weather   (set weather.place in koi-pond config)
+  4. Pick a scene (koi, bubbles, race, trains, bowling):
         koi-pond scene bubbles      koi-pond scene next
-  4. Watch the logs / tweak settings:
+  5. Watch the logs / tweak settings:
         koi-pond logs        koi-pond config        koi-pond doctor
 
   How it's doing (logs are kept in /var/lib/koi-pond/logs):
         koi-pond stats       koi-pond report      koi-pond snapshot
 
-  Other commands: koi-pond preview | demo | test-camera | update | uninstall
+  Other commands: koi-pond mode | preview | demo | test-camera | update | uninstall
 
 EOF
 }

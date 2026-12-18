@@ -9,6 +9,7 @@ detector = "motion" : plain frame differencing on the CPU. Works from straight a
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from collections import deque
@@ -136,8 +137,9 @@ def class_ids(intrinsics, names):
 
 
 def ai_points(rig, md, threshold):
-    """All detections scoring >= threshold, any class, as (cx, cy, radius, class, score) in
-    camera pixels. None if this frame has no new inference result."""
+    """All detections scoring >= threshold, any class, as (cx, cy, radius, class, score, size)
+    in camera pixels (size = sqrt(box area): how big they look from the ceiling). None if this
+    frame has no new inference result."""
     outs = rig.imx500.get_outputs(md, add_batch=True)
     if outs is None:
         return None
@@ -163,7 +165,7 @@ def ai_points(rig, md, threshold):
         x, y, w, h = rig.imx500.convert_inference_coords(box, md, rig.picam2)
         if w <= 0 or h <= 0:
             continue
-        pts.append((x + w / 2.0, y + h / 2.0, (w + h) / 4.0, int(cls), float(score)))
+        pts.append((x + w / 2.0, y + h / 2.0, (w + h) / 4.0, int(cls), float(score), math.sqrt(w * h)))
     return pts
 
 
@@ -211,7 +213,7 @@ class MotionDetector:
             cy = float((ys * wts).sum() / wts.sum() + 0.5) * 32  # 8 cells * 4 px
             cx = float((xs * wts).sum() / wts.sum() + 0.5) * 32
             r = float(np.sqrt(len(cs))) * 16
-            out.append((cx, cy, r, -1, 1.0))
+            out.append((cx, cy, r, -1, 1.0, 2.0 * r))
         return out
 
 
@@ -312,14 +314,16 @@ class CameraWorker(threading.Thread):
             counters["inferences"] += 1
 
             pts, logged = [], []
-            for cx, cy, r, cls, score in raw:
+            for cx, cy, r, cls, score, size in raw:
                 x, y = self.mapper.to_pond(cx, cy)
                 use = usable(cls, score, thr, wanted) and -0.15 * pw < x < 1.15 * pw and -0.15 * ph < y < 1.15 * ph
+                k = self.mapper.scale_at(cx, cy)
+                sz = round(size * k / ph, 4)  # apparent size as a fraction of the picture height
                 if use:
-                    rr = min(160.0, max(25.0, r * self.mapper.scale_at(cx, cy) * 0.6))
-                    pts.append((x, y, rr, cls))
+                    rr = min(160.0, max(25.0, r * k * 0.6))
+                    pts.append((x, y, rr, cls, sz))
                 logged.append({"c": cls, "s": round(score, 3), "cam": [round(cx), round(cy)], "r": round(r),
-                               "pond": [round(x), round(y)], "use": bool(use)})
+                               "sz": sz, "pond": [round(x), round(y)], "use": bool(use)})
             counters["points"] += len(pts)
             self.shared.publish(pts, kind)
 

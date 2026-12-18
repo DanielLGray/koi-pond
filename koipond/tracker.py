@@ -33,11 +33,15 @@ class SharedDetections:
             return self._points, self._stamp, self._status, self.kind
 
 
+SIZE_SAMPLES = 45  # ~3 s of camera frames: enough to average out a bend or a wave
+
+
 class Person:
     __slots__ = ("pid", "x", "y", "r", "vx", "vy", "seen", "still_since", "travel", "is_new",
-                 "born", "start", "distance", "calm_time", "max_speed", "max_feeding", "cls")
+                 "born", "start", "distance", "calm_time", "max_speed", "max_feeding", "cls",
+                 "sizes", "kind", "kinds_seen")
 
-    def __init__(self, pid, x, y, r, now, cls=0):
+    def __init__(self, pid, x, y, r, now, cls=0, size=0.0):
         self.pid = pid
         self.cls = cls  # detection class: 0 person, 16 cat, 17 dog, 36 sports ball, -1 motion blob
         self.x, self.y, self.r = x, y, r
@@ -53,8 +57,19 @@ class Person:
         self.calm_time = 0.0
         self.max_speed = 0.0
         self.max_feeding = 0
+        # How big they look from the ceiling (fraction of the picture height): kids vs grown-ups
+        self.sizes = [size] if size else []
+        self.kind = None
+        self.kinds_seen = set()
+
+    def add_size(self, size):
+        if size:
+            self.sizes.append(size)
+            if len(self.sizes) > SIZE_SAMPLES:
+                del self.sizes[0]
 
     def summary(self):
+        s = sorted(self.sizes)
         return {
             "pid": self.pid,
             "dwell_s": round(self.seen - self.born, 2),
@@ -66,6 +81,12 @@ class Person:
             "end": [round(self.x), round(self.y)],
             "r": round(self.r),
             "cls": self.cls,
+            "kind": self.kind,
+            "kinds_seen": sorted(self.kinds_seen),
+            "size_med": round(s[len(s) // 2], 4) if s else None,
+            "size_lo": round(s[len(s) // 10], 4) if s else None,
+            "size_hi": round(s[(len(s) * 9) // 10], 4) if s else None,
+            "size_n": len(s),
         }
 
 
@@ -80,10 +101,11 @@ class PeopleTracker:
         self._next = 1
 
     def update(self, points, now):
-        """points: iterable of (x, y, radius[, class]) in canvas coordinates."""
-        points = [(p[0], p[1], p[2], p[3] if len(p) > 3 else 0) for p in points]
+        """points: iterable of (x, y, radius[, class[, size]]) in canvas coordinates. size is how
+        big the detection looked, as a fraction of the picture height (0 = unknown)."""
+        points = [(p[0], p[1], p[2], p[3] if len(p) > 3 else 0, p[4] if len(p) > 4 else 0.0) for p in points]
         pairs = []
-        for i, (x, y, _, _) in enumerate(points):
+        for i, (x, y, _, _, _) in enumerate(points):
             for p in self.people:
                 d = math.hypot(p.x - x, p.y - y)
                 if d < self.match_dist + p.r:
@@ -95,8 +117,9 @@ class PeopleTracker:
                 continue
             used_pts.add(i)
             used_people.add(p.pid)
-            x, y, r, cls = points[i]
+            x, y, r, cls, size = points[i]
             p.cls = cls
+            p.add_size(size)
             dt = max(1e-3, now - p.seen)
             nx = p.x + (x - p.x) * self.alpha
             ny = p.y + (y - p.y) * self.alpha
@@ -113,9 +136,9 @@ class PeopleTracker:
             p.x, p.y = nx, ny
             p.r = p.r * 0.8 + r * 0.2
             p.seen = now
-        for i, (x, y, r, cls) in enumerate(points):
+        for i, (x, y, r, cls, size) in enumerate(points):
             if i not in used_pts:
-                self.people.append(Person(self._next, x, y, r, now, cls))
+                self.people.append(Person(self._next, x, y, r, now, cls, size))
                 self._next += 1
         return self.expire(now)
 

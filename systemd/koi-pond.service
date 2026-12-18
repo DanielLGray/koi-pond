@@ -15,6 +15,10 @@ Environment=PYTHONUNBUFFERED=1
 Environment=KOI_CONFIG=/etc/koi-pond/config.toml
 StateDirectory=koi-pond
 ExecStart=/usr/bin/python3 -m koipond run
+# Kid-proof keyboard: the pond switches the text console's keyboard off while it runs (so mashed
+# keys can't reach the login prompt, Ctrl+Alt+Del or Alt+F-keys), and this puts it back.
+AmbientCapabilities=CAP_SYS_TTY_CONFIG
+ExecStopPost=/usr/bin/python3 -m koipond console-restore
 Restart=always
 RestartSec=5
 # The app and its camera process both get SIGTERM; give them time to close the camera

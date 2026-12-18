@@ -82,7 +82,7 @@ def test_test_pattern_follows_people():
     sc = make_scene("test", SIZE, config.load("/nonexistent"))
     tr = PeopleTracker()
     sc.update(0.1, tr.update([(640, 360, 50)], 0.1), 0.1)
-    assert sc.state()["people"] == [[640, 360]]
+    assert sc.state()["people"] == [[640, 360, ""]]
 
 
 class FloorRig:

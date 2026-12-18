@@ -1,5 +1,39 @@
 # Changelog
 
+## 2.2.0: mouse, kid-proof keyboard, kids and grown-ups
+
+* **Mouse.** The pointer joins in like a person on the floor, and its buttons and wheel do
+  something in every scene:
+  * koi: food, a splash, whirlpools
+  * bubbles: pop, blow a growing bubble, gusts
+  * race: turbo, traffic cones, speed
+  * trains: horn, call a train, speed
+  * bowling: pick up, drag and bowl, steer, re-rack
+  Hold the wheel down for the next scene. `koi-pond pair-mouse` pairs a Bluetooth mouse, and
+  `input.mouse_rotate` / `mouse_speed` set how it moves.
+* **Kid-proof keyboard.** Every key is a toy that splashes where it sits on the keyboard. Mashing
+  sets off rain, fountains, turbo for everyone or horns. Effects are rate-limited, and no key can
+  switch scenes or quit. Grown-ups hold Esc alone for 3 s for a menu, and mashing closes it.
+* **Kid-proof Pi.** The pond mutes the text console's keyboard while it runs: no typing into the
+  login prompt, no Ctrl+Alt+Del, no Alt+F-key console switches. The installer also turns off
+  SysRq, the Ctrl+Alt+Del burst reboot and the keyboard power/sleep keys. `KOI_KIDPROOF=0` skips it,
+  and uninstall reverts it.
+* **Kids and grown-ups.** Each person is classed from how big they look to the ceiling camera,
+  with hysteresis. `koi-pond teach adult|kid` measures your room, and `koi-pond mode
+  auto|kid|adult` overrides it.
+  * Grown-ups get bigger koi (1.5×, per fish, smoothly) and a floating **weather badge**: a circle
+    with the temperature in the middle, turned to face them, and the forecast going round the rim.
+    The weather comes from Open-Meteo with the location from your IP or a place name, is cached, and
+    falls back to a clock offline. `koi-pond weather` checks it.
+  * Kids get koi that come after 1.2 s instead of 2.5 s, and rainbow footprints.
+* `koi-pond scene test` labels each person KID/ADULT with their size, and marks every click, key
+  and wheel turn.
+* **Data:**
+  * detections log `sz`, and visitors log `kind` and size percentiles
+  * new events: `mouse`, `mash`, `mode`, `teach`, `weather`, `admin_menu`
+  * metrics include input counts, adults/kids and the mode
+  * `koi-pond stats` finds the kid and grown-up size groups and suggests a better split
+
 ## 2.1.0: wood floors
 
 * **`floor.surface`**: `hardwood` (the new default), `dark`, `light` or `white`. It's a preset for

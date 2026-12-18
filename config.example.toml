@@ -81,6 +81,38 @@ mode = "game"           # "game" = virtual pins + scoring; "spots" = lane + numb
 # lane = "lines"        # "lines" = just the markings; "wood" = a projected wooden lane (floor default)
 attract = true          # roll a demo ball now and then when nobody is playing
 
+[input]
+# Keyboard: every key is a toy. Keys splash where they sit on the keyboard (Q top left, space bar
+# along the bottom); mashing lots at once sets off something bigger. Nothing a child can press
+# switches scenes or quits. Grown-ups: hold Esc ON ITS OWN for 3 seconds for the menu.
+kid_proof = true
+# Mouse: the pointer joins in like a person on the floor. Left/right click and the wheel do
+# something in each scene; hold the wheel down for a second for the next scene.
+mouse = true
+mouse_rotate = 0          # 0, 90, 180 or 270 if moving the mouse "up" goes the wrong way on the floor
+mouse_speed = 1.0         # 0.5 = slower pointer
+cursor = true             # draw a ring where the mouse points
+idle_seconds = 20.0       # the mouse stops counting as a visitor after this long untouched
+effects_per_second = 10.0 # most splashes per second, however fast the keys are mashed
+mute_console = true       # keep mashed keys away from the text console (Ctrl+Alt+Del, Alt+F1...)
+
+[people]
+# Kids and grown-ups: from the ceiling, a grown-up looks about twice as big. Grown-ups get bigger
+# koi and the weather badge; for kids the koi come quicker and footsteps leave rainbow ripples.
+mode = "auto"             # "auto", or always "kid" / "adult"   (koi-pond mode kid|adult|auto)
+adult_size = 0.30         # a guess: koi-pond teach adult / teach kid measures your room instead
+adult_fish_size = 1.5     # how much bigger the koi near a grown-up grow
+kid_calm_seconds = 1.2    # koi come to a kid standing still this long
+kid_flock_seconds = 3.0
+
+[weather]
+enabled = true            # the grown-ups' weather badge (needs internet; uses open-meteo.com)
+show = "adults"           # "adults" = floats beside grown-ups; "always" = always on the floor
+place = "auto"            # "auto" (from your internet address), "Portland, Oregon", or "45.52, -122.68"
+units = "auto"            # "auto" (F and mph in the US), "imperial" or "metric"
+refresh_minutes = 15
+size = 1.0
+
 [debug]
 overlay = false         # draw detection circles + fps on the floor
 log_detections = false  # print detections to the log (koi-pond logs)

@@ -4,13 +4,17 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 import random
 import signal
 import time
 
 from . import config as config_mod
 from . import hardware
+from . import people as people_mod
 from .geometry import Mapper
+from .inputs import Interaction
+from .people import POINTER, Kinds, Lesson
 from .scenes import EXTRA, SCENES, make_scene
 from .tracker import PeopleTracker, SharedDetections
 from .ui import text
@@ -63,7 +67,9 @@ def _overlay(surf, people, status, fps, calibrated, scene, now):
     for p in people:
         calm = now - p.still_since >= scene.calm_seconds
         pygame.draw.circle(surf, (90, 255, 140) if calm else (255, 200, 60), (p.x, p.y), p.r, 2)
-        text(surf, f"#{p.pid}" + (f" c{p.cls}" if p.cls else ""), (p.x, p.y - p.r - 10), 20)
+        size = f" {people_mod.median(p.sizes):.2f}" if p.sizes else ""
+        text(surf, f"#{p.pid}" + (f" c{p.cls}" if p.cls else "") + (f" {p.kind}" if p.kind else "") + size,
+             (p.x, p.y - p.r - 10), 20)
     text(surf, f"{scene.name} | {fps:4.1f} fps | camera: {status} | "
                f"{'calibrated' if calibrated else 'NOT calibrated'}", (scene.w // 2, 16), 22)
 
@@ -198,6 +204,8 @@ class _Window:
         self.frames = 0
         self.people_sum = 0
         self.people_max = 0
+        self.adults_max = 0
+        self.kids_max = 0
         self.motion_rejected = 0
         self.g_sum = {}
         self.g_max = {}
@@ -206,6 +214,8 @@ class _Window:
         self.frames += 1
         self.people_sum += len(people)
         self.people_max = max(self.people_max, len(people))
+        self.adults_max = max(self.adults_max, sum(1 for p in people if p.kind == "adult" and p.cls != POINTER))
+        self.kids_max = max(self.kids_max, sum(1 for p in people if p.kind == "kid" and p.cls != POINTER))
         for k, v in scene.gauges().items():
             self.g_sum[k] = self.g_sum.get(k, 0) + v
             self.g_max[k] = max(self.g_max.get(k, v), v)
@@ -213,6 +223,7 @@ class _Window:
     def summary(self):
         n = max(1, self.frames)
         return {"people_avg": round(self.people_sum / n, 2), "people_max": self.people_max,
+                "adults_max": self.adults_max, "kids_max": self.kids_max,
                 "motion_rejected": self.motion_rejected,
                 "gauges": {k: {"avg": round(self.g_sum[k] / n, 3), "max": self.g_max[k]} for k in self.g_sum}}
 
@@ -228,9 +239,6 @@ class _Collect(logging.Handler):
         self.records.append(record)
 
 
-SCENE_KEYS = "12345"
-
-
 def run(args):
     early = _Collect()
     logging.getLogger().addHandler(early)
@@ -238,12 +246,14 @@ def run(args):
         cfg = config_mod.load(args.config)
     finally:
         logging.getLogger().removeHandler(early)
-    dc, cc, lc = cfg["display"], cfg["camera"], cfg["datalog"]
+    dc, cc, lc, ic, wc = cfg["display"], cfg["camera"], cfg["datalog"], cfg["input"], cfg["weather"]
     if args.fps:
         dc["fps"] = args.fps
     size = (int(dc["width"]), int(dc["height"]))
     headless = bool(args.frames)
     state = config_mod.state_dir()
+    if float(ic["mouse_speed"]) != 1.0:  # SDL scales the pointer's movement (must be set before SDL starts)
+        os.environ.setdefault("SDL_MOUSE_NORMAL_SPEED_SCALE", str(float(ic["mouse_speed"])))
 
     from . import datalog
     from .camera import CAM_SIZE
@@ -267,6 +277,8 @@ def run(args):
 
     worker = None
     display = None
+    console = None
+    weather = None
     started = False
     reason = "error"
     frame = 0
@@ -290,6 +302,30 @@ def run(args):
             worker.start()
         demo = DemoVisitors(size[0], size[1], random.Random(seed)) if args.demo else None
         debug = bool(cfg["debug"]["overlay"] or args.debug)
+
+        # Keyboard, mouse, kids and grown-ups, the weather badge
+        unit = min(size) / 540.0
+        inter = Interaction(size, cfg, random.Random(seed), unit)
+        if not args.windowed:
+            pygame.mouse.set_visible(False)   # we draw our own pointer
+        if ic["mute_console"] and ic["kid_proof"] and not args.windowed and not headless \
+                and pygame.display.get_driver() == "kmsdrm":
+            from .console import ConsoleKeyboard
+
+            console = ConsoleKeyboard(state)
+            if not console.mute():
+                console = None
+        kinds = Kinds(cfg["people"], state, cc["detector"] if worker else "none")
+        lesson = None
+        badge = None
+        if wc["enabled"]:
+            from .badge import WeatherBadge
+            from .weather import WeatherService
+
+            badge = WeatherBadge(size, wc, unit)
+            weather = WeatherService(wc, state, dlog)
+            if not headless:
+                weather.start()
         dlog.event("session_start", **datalog.session_info(cfg, {
             "display": {"driver": pygame.display.get_driver(), "output": list(display.screen.get_size()),
                         "canvas": list(size), "mode": display.mode},
@@ -298,6 +334,8 @@ def run(args):
             "scene": scenes.scene.name, "demo": bool(demo), "headless": headless,
             "profile": dc["profile"], "ram_mb": hardware.ram_mb(),
             "camera_mode": None if worker is None else ("process" if cc["process"] else "thread"),
+            "people_mode": kinds.mode, "adult_threshold": round(kinds.threshold, 4),
+            "console_muted": console is not None, "weather": bool(weather),
         }))
         started = True
 
@@ -324,7 +362,6 @@ def run(args):
         governor = FpsGovernor(int(dc["fps"]), bool(dc["adaptive_fps"]) and not headless)
         fps = governor.fps
         last_stamp = 0.0
-        mouse_down = False
         frames = datalog.FrameStats()
         health = datalog.Health()
         window = _Window()
@@ -334,6 +371,47 @@ def run(args):
         prev_counters = dict(scenes.scene.counters)
         log.info("Running: scene=%s, camera=%s, session %s", scenes.scene.name,
                  "off" if worker is None else cc["detector"], dlog.sid)
+        def set_mode(mode, why):
+            if kinds.set_mode(mode):
+                people_mod.write_mode(state, mode)
+                inter.toast.show(people_mod.TITLES[mode], 3.0)
+                dlog.event("mode", mode=mode, reason=why)
+                log.info("Mode: %s (%s)", mode, why)
+
+        def act(a):
+            """Carry out one action from the keyboard, the mouse or the grown-up menu."""
+            nonlocal running, reason, debug
+            kind_ = a[0]
+            sc = scenes.scene
+            if kind_ == "splash":
+                sc.splash(a[1], a[2], a[3])
+            elif kind_ == "mash":
+                sc.mash()
+            elif kind_ == "press":
+                sc.press(a[1], a[2], a[3])
+            elif kind_ == "release":
+                sc.release(*a[1:])
+            elif kind_ == "scroll":
+                sc.scroll(a[1], a[2], a[3])
+            elif kind_ in ("next", "scene", "scene_index"):
+                if kind_ == "next":
+                    scenes.next("input")
+                else:
+                    scenes.switch(a[1] if kind_ == "scene" else SCENES[a[1]], "input")
+                write_scene_file(state, scenes.scene.name)
+                inter.toast.show(scenes.scene.title, 2.0)
+            elif kind_ == "debug":
+                debug = not debug
+            elif kind_ == "snapshot":
+                flags["snapshot"] = True
+            elif kind_ == "quit":
+                running, reason = False, "quit"
+            elif kind_ == "cycle_mode":
+                modes = people_mod.MODES
+                set_mode(modes[(modes.index(kinds.mode) + 1) % len(modes)], "menu")
+            elif kind_ == "admin_open":
+                dlog.event("admin_menu")
+
         while running:
             frame_ms = (1000.0 / fps) if headless else float(clock.tick(fps))
             dt = min(frame_ms / 1000.0, 0.1)
@@ -342,64 +420,94 @@ def run(args):
             for ev in pygame.event.get():
                 if ev.type == pygame.QUIT:
                     running, reason = False, "quit"
-                elif ev.type == pygame.KEYDOWN:
-                    key = ev.unicode.lower() if ev.unicode else ""
-                    if ev.key in (pygame.K_ESCAPE, pygame.K_q):
-                        running, reason = False, "quit"
-                    elif ev.key == pygame.K_d:
-                        debug = not debug
-                    elif ev.key == pygame.K_s:
-                        flags["snapshot"] = True
-                    elif ev.key in (pygame.K_n, pygame.K_TAB):
-                        scenes.next("key")
-                        write_scene_file(state, scenes.scene.name)
-                    elif key and key in SCENE_KEYS:
-                        scenes.switch(SCENES[SCENE_KEYS.index(key)], "key")
-                        write_scene_file(state, scenes.scene.name)
-                    elif ev.key == pygame.K_SPACE:
-                        scene.poke(random.uniform(0, size[0]), random.uniform(0, size[1]))
-                elif ev.type == pygame.MOUSEBUTTONDOWN:
-                    mouse_down = True
-                    scene.poke(*ev.pos)
-                elif ev.type == pygame.MOUSEBUTTONUP:
-                    mouse_down = False
-            if flags["scene_file"]:
+                else:
+                    for a in inter.handle(ev, now):
+                        act(a)
+            for a in inter.tick(dt, now):
+                act(a)
+            if flags["scene_file"]:     # koi-pond scene / mode / teach
                 flags["scene_file"] = False
                 wanted = read_scene_file(state)
                 if wanted:
                     scenes.switch(wanted, "request")
+                mode = people_mod.read_mode(state)
+                if mode:
+                    set_mode(mode, "request")
+                kinds.reload()   # `koi-pond teach reset` may have cleared what was learned
+                what = people_mod.take_teach_request(state)
+                if what and worker is None:
+                    inter.toast.show("Teaching kids and grown-ups needs the camera", 4.0)
+                    dlog.event("teach", what=what, ok=False, error="camera off")
+                elif what:
+                    lesson = Lesson(what, kinds.detector)
+                    log.info("Learning how big a %s looks", what)
             if scenes.scene is not scene:  # switched: start the new scene's counters from zero
                 scene = scenes.scene
                 prev_counters = {}
 
             # Who's on the floor this frame?
             if demo or (args.windowed and worker is None):
-                pts = demo.points(now, dt) if demo else []
-                if mouse_down:
-                    mx, my = pygame.mouse.get_pos()
-                    pts.append((mx, my, 40.0))
-                people = tracker.update(pts, now)
+                people = tracker.update(demo.points(now, dt) if demo else [], now)
             else:
                 pts, stamp, status, kind = shared.snapshot()
                 if stamp > last_stamp:
                     last_stamp = stamp
+                    kinds.set_detector(kind)
                     if kind == "motion":
                         n0 = len(pts)
-                        pts = [p for p in pts if not scene.self_motion_near(p[0], p[1])]
+                        pts = [p for p in pts if not scene.self_motion_near(p[0], p[1])
+                               and not (badge and badge.covers(p[0], p[1]))]
                         window.motion_rejected += n0 - len(pts)
+                    if lesson:
+                        lesson.feed(pts)
                     people = tracker.update(pts, now)
                 else:
                     people = tracker.expire(now)
+            kinds.classify(people)
             for p in tracker.departed:
                 visitors += 1
                 dlog.event("visitor", scene=scene.name, **p.summary())
             tracker.departed.clear()
+            pv = inter.pointer.visitor()   # the mouse joins in like a person on the floor
+            if pv is not None:
+                pv.kind = kinds.audience()
+                people = people + [pv]
+            ms = inter.pointer.take_session()
+            if ms:
+                dlog.event("mouse", scene=scene.name, **ms)
+            for m in inter.keys.events:
+                dlog.event("mash", scene=scene.name, **m)
+            inter.keys.events.clear()
+            if lesson:
+                if lesson.tick(dt):
+                    res = lesson.finish(state)
+                    dlog.event("teach", **res)
+                    kinds.reload()
+                    who = "grown-up" if res["what"] == "adult" else "kid"
+                    inter.toast.show(f"Learned: a {who} looks {res['size']:.2f} tall" if res.get("ok")
+                                     else f"Couldn't learn: {res.get('error')}", 6.0)
+                    log.info("Lesson: %s", res)
+                    lesson = None
+                else:
+                    who = "GROWN-UP" if lesson.what == "adult" else "KID"
+                    inter.toast.show(f"Learning: {who} - walk around under the camera  {int(lesson.left) + 1}s", 1.0)
+            scene.audience = kinds.audience()
+            scene.pointer = (pv.x, pv.y) if pv is not None else None
 
             t0 = time.perf_counter()
             scenes.tick(dt)
             scene.update(dt, people, now)
+            if scene.toast:
+                inter.toast.show(*scene.toast)
+                scene.toast = None
+            if badge:
+                anchors = [p for p in people if p.kind == "adult" and p.cls != POINTER]
+                badge.update(dt, anchors, wc["show"] == "always" or kinds.mode == "adult")
             t1 = time.perf_counter()
             scene.draw(display.canvas)
+            if badge:
+                badge.draw(display.canvas, weather.current(), time.time())
+            inter.draw(display.canvas, now, kinds.mode)
             scenes.draw_fade(display.canvas)
             status = shared.snapshot()[2] if worker else ("demo" if demo else "off")
             if debug:
@@ -436,6 +544,8 @@ def run(args):
                     window_s=round(span, 1), target_fps=fps, scene=scene.name,
                     **frames.summary(span), **window.summary(), visitors_total=visitors,
                     counters={k: v - prev_counters.get(k, 0) for k, v in scene.counters.items()},
+                    input=inter.take_stats(), mode=kinds.mode,
+                    weather=None if weather is None else bool(weather.current()),
                     camera={"status": status, "fps": round(d_cam["frames"] / span, 1),
                             "inference_hz": round(d_cam["inferences"] / span, 1),
                             "points": d_cam["points"], "errors": d_cam["errors"]},
@@ -476,6 +586,10 @@ def run(args):
         log.exception("Crashed")
         raise
     finally:
+        if console:
+            console.restore()
+        if weather:
+            weather.stop()
         if worker:
             worker.stop()
             worker.join(timeout=3)
@@ -524,6 +638,27 @@ def calibrate(args):
     return 0
 
 
+def weather_check(args):
+    """`koi-pond weather`: fetch once and print what the badge would show."""
+    cfg = config_mod.load(args.config)
+    wc = dict(cfg["weather"])
+    if args.place:
+        wc["place"] = args.place
+    from .weather import WeatherService, ring_items
+
+    svc = WeatherService(wc, config_mod.state_dir())
+    try:
+        rep, ms = svc.fetch_once()
+    except Exception as e:  # noqa: BLE001
+        print(f"Couldn't get the weather for {wc['place']!r}: {e}")
+        print("Check the internet connection, or set weather.place in the config (koi-pond config).")
+        return 1
+    unit = "F" if rep["units"] == "imperial" else "C"
+    print(f"{rep['place'] or wc['place']}: {rep['temp']}°{unit}, {rep['words']} ({ms} ms)")
+    print("Badge:  " + "  •  ".join(ring_items(rep)))
+    return 0
+
+
 def test_camera(args):
     """Print what the camera detects, without touching the display."""
     cfg = config_mod.load(args.config)
@@ -549,11 +684,13 @@ def test_camera(args):
             last = time.monotonic()
             if not raw:
                 print("  (nothing)")
-            for cx, cy, r, cls, score in raw:
+            ph = float(cfg["display"]["height"])
+            for cx, cy, r, cls, score, size in raw:
                 px, py = mapper.to_pond(cx, cy)
                 flag = "USED" if usable(cls, score, thr, wanted) else "    "
+                sz = size * mapper.scale_at(cx, cy) / ph
                 print(f"  {flag} class={cls:>3} score={score:.2f} camera=({cx:4.0f},{cy:4.0f}) "
-                      f"pond=({px:4.0f},{py:4.0f})")
+                      f"pond=({px:4.0f},{py:4.0f}) size={sz:.3f}")
     except KeyboardInterrupt:
         pass
     finally:

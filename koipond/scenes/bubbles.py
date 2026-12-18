@@ -83,6 +83,7 @@ class Bubbles(Scene):
         self.drops = Particles()
         self.popped = 0
         self.stream = None
+        self.blowing = None   # [bubble, seconds held] while the right button is down
         self.next_stream = self.rng.uniform(6, 14)
         self.counters = {"popped": 0, "expired": 0, "spawned": 0, "streams": 0, "splits": 0}
         for _ in range(self.target):
@@ -167,6 +168,60 @@ class Bubbles(Scene):
                 return
         self._spawn(x, y, size=self.rng.randrange(2, 5))
 
+    # Mouse and keyboard
+    def press(self, x, y, button):
+        if button == 3:     # hold the right button to blow a bubble that grows until you let go
+            if self.blowing is None:
+                b = self._spawn(x, y, size=0, vx=0.0, vy=0.0)
+                b.age = -5.0
+                self.blowing = [b, 0.0]
+        else:
+            self.poke(x, y)
+
+    def release(self, x, y, button, vx, vy):
+        if button == 3 and self.blowing:
+            b = self.blowing[0]
+            cap = 160 * self.unit
+            b.vx, b.vy = max(-cap, min(cap, vx * 0.35)), max(-cap, min(cap, vy * 0.35))
+            b.age = -0.6
+            b.life = max(b.life, 40.0)
+            self.blowing = None
+            self.count("blown")
+
+    def scroll(self, x, y, dy):
+        """A gust: wheel away blows the bubbles away from the pointer, toward you pulls them in."""
+        u = self.unit
+        reach = 330 * u
+        for b in self.bubbles:
+            ox, oy = b.x - x, b.y - y
+            d = math.hypot(ox, oy) or 1.0
+            if d < reach and (self.blowing is None or b is not self.blowing[0]):
+                push = dy * 70 * u * (1.0 - d / reach)
+                b.vx += ox / d * push
+                b.vy += oy / d * push
+        self.count("gusts")
+
+    def splash(self, x, y, strength=0.6):
+        for b in self.bubbles:
+            if b.age > 0 and math.hypot(b.x - x, b.y - y) < b.r + 50 * self.unit:
+                self.pop(b)
+                return
+        if len(self.bubbles) < self.target * 2.5:
+            self._spawn(x, y, size=self.rng.randrange(1, 3))
+
+    def mash(self):
+        """A bubble fountain."""
+        rng = self.rng
+        x, y = rng.uniform(0.3, 0.7) * self.w, rng.uniform(0.3, 0.7) * self.h
+        for k in range(10):
+            if len(self.bubbles) >= self.target * 2.5:
+                break
+            a = k * math.tau / 10 + rng.uniform(-0.2, 0.2)
+            sp = rng.uniform(80, 140) * self.unit
+            nb = self._spawn(x, y, size=rng.randrange(0, 4), vx=math.cos(a) * sp, vy=math.sin(a) * sp)
+            nb.age = -0.5
+        self.count("fountains")
+
     def _bg_at(self, x, y):
         c = self.bg.get_at((int(min(self.w - 1, max(0, x))), int(min(self.h - 1, max(0, y)))))
         return (c[0], c[1], c[2])
@@ -177,6 +232,21 @@ class Bubbles(Scene):
         rng = self.rng
         t = now
         W, H, u = self.w, self.h, self.unit
+        if self.blowing:
+            b, held = self.blowing
+            if b not in self.bubbles:
+                self.blowing = None
+            elif self.pointer is None:      # the mouse went to sleep: let it go
+                self.release(b.x, b.y, 3, 0.0, 0.0)
+            else:
+                held += dt
+                self.blowing[1] = held
+                b.x, b.y = self.pointer
+                b.vx = b.vy = 0.0
+                b.age = -5.0
+                size = min(len(self.radii) - 1, int(held / 0.45))
+                if size != b.size:
+                    b.size, b.r = size, self.radii[size]
 
         # Gentle swirling air. It's the curl of a stream function, so it has no sinks for
         # bubbles to pile up in.

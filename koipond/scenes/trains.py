@@ -78,6 +78,7 @@ class Trains(Scene):
         self.trains = []
         self.smoke = Particles()
         self.next_train = [2.0, 9.0]
+        self.rush = 1.0               # the mouse wheel speeds every train up or down
         self.horns = []               # (x, y, angle, age)
         self.counters = {"trains": 0, "horns": 0, "signal_waits": 0, "crossing_closures": 0}
 
@@ -189,11 +190,51 @@ class Trains(Scene):
         for t in self.trains:
             t.horn = max(t.horn, 1.5)
 
+    def _nearest_line(self, x, y):
+        return min((0, 1), key=lambda i: self.lines[i].nearest(x, y)[2])
+
+    def _call(self, line):
+        """Send a train down this line soon (if it's free)."""
+        if not any(t.line == line for t in self.trains):
+            self.next_train[line] = min(self.next_train[line], 0.3)
+            self.count("called")
+
+    def _honk(self, x, y):
+        near = [t for t in self.trains if t.cars]
+        if not near:
+            self._call(self._nearest_line(x, y))
+            return
+        best = min(near, key=lambda t: math.hypot(*(a - b for a, b in zip(self.lines[t.line].at(t.s)[:2], (x, y)))))
+        if best.horn <= 0:
+            self.count("horns")
+        best.horn = max(best.horn, 1.2)
+
+    def press(self, x, y, button):
+        if button == 1:     # the nearest train sounds its horn (or one is called if the lines are empty)
+            self._honk(x, y)
+        elif button == 3:   # call a train down the nearest line
+            self._call(self._nearest_line(x, y))
+        else:
+            self.poke(x, y)
+
+    def scroll(self, x, y, dy):
+        self.rush = max(0.4, min(2.5, self.rush * (1.12 ** dy)))
+        self.say(f"Train speed x{self.rush:.1f}")
+
+    def splash(self, x, y, strength=0.6):
+        self._honk(x, y)
+
+    def mash(self):
+        self.poke(0, 0)
+        self._call(0)
+        self._call(1)
+        self.count("mashes")
+
     # ------------------------------------------------------------------ simulation
     def update(self, dt, people, now):
         self.now = now
         u = self.unit
-        acc, brake = 30 * u * self.speed, 90 * u * self.speed
+        acc, brake = 30 * u * self.speed * max(1.0, self.rush), 90 * u * self.speed
 
         for line in (0, 1):
             self.next_train[line] -= dt
@@ -219,7 +260,7 @@ class Trains(Scene):
             elif self.owner is t and not wants:
                 self.owner = None
         for t in self.trains:
-            target = t.vmax
+            target = t.vmax * self.rush
             sd = self.diamond[t.line]
             entry = sd - t.dir * self.block
             to_entry = (entry - t.s) * t.dir

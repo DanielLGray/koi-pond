@@ -85,6 +85,32 @@ DEFAULTS = {
         "lane": "wood",        # "wood" = projected wooden lane; "lines" = just the markings (your floor is the lane)
         "attract": True,       # roll a demo ball now and then when nobody is playing
     },
+    "input": {
+        "kid_proof": True,     # every key is a toy; grown-ups hold Esc for 3 s for the menu
+        "mouse": True,         # the mouse takes part (buttons and wheel do something in each scene)
+        "mouse_rotate": 0,     # 0 | 90 | 180 | 270: turn the mouse's directions to match the floor
+        "mouse_speed": 1.0,    # pointer speed (SDL's mouse speed scale)
+        "cursor": True,        # draw a ring where the mouse is
+        "idle_seconds": 20.0,  # the mouse stops counting as a visitor after this long untouched
+        "effects_per_second": 10.0,  # most key/click effects per second (mashing can't flood it)
+        "mute_console": True,  # stop keys reaching the text console behind the pond (Ctrl+Alt+Del etc.)
+    },
+    "people": {
+        "mode": "auto",        # auto (camera tells kids from grown-ups) | kid | adult   (koi-pond mode ...)
+        "adult_size": 0.30,    # how big a grown-up looks from the ceiling (fraction of picture height);
+                               # `koi-pond teach adult` / `teach kid` measure your room instead
+        "adult_fish_size": 1.5,      # koi near a grown-up grow to this size
+        "kid_calm_seconds": 1.2,     # koi come to kids after this long still (grown-ups: behaviour.calm_seconds)
+        "kid_flock_seconds": 3.0,    # ...and they've all come after this (grown-ups: behaviour.flock_seconds)
+    },
+    "weather": {
+        "enabled": True,       # the grown-ups' weather badge
+        "show": "adults",      # "adults" = floats beside grown-ups; "always" = always on the floor
+        "place": "auto",       # "auto" (from your internet address), "Portland, Oregon", or "45.52, -122.68"
+        "units": "auto",       # auto (US: F + mph) | imperial | metric
+        "refresh_minutes": 15,
+        "size": 1.0,
+    },
     "debug": {
         "overlay": False,      # draw detections + fps on the projection
         "log_detections": False,
@@ -108,7 +134,9 @@ CHOICES = {("pond", "style"): ("water", "dark"), ("camera", "detector"): ("ai", 
            ("scene", "name"): ("koi", "bubbles", "race", "trains", "bowling"),
            ("bowling", "mode"): ("game", "spots"), ("bowling", "lane"): ("wood", "lines"),
            ("floor", "surface"): ("hardwood", "dark", "light", "white"),
-           ("display", "backdrop"): ("full", "minimal")}
+           ("display", "backdrop"): ("full", "minimal"), ("input", "mouse_rotate"): (0, 90, 180, 270),
+           ("people", "mode"): ("auto", "kid", "adult"), ("weather", "show"): ("adults", "always"),
+           ("weather", "units"): ("auto", "imperial", "metric")}
 RANGES = {
     ("display", "width"): (160, 3840), ("display", "height"): (90, 2160), ("display", "fps"): (5, 60),
     ("pond", "fish"): (0, 40), ("pond", "fish_size"): (0.3, 3.0), ("pond", "lily_pads"): (0, 20),
@@ -124,6 +152,11 @@ RANGES = {
     ("bubbles", "count"): (0, 80), ("bubbles", "size"): (0.3, 3.0),
     ("race", "cars"): (0, 12), ("race", "speed"): (0.2, 3.0),
     ("trains", "frequency"): (0.1, 10.0), ("trains", "max_cars"): (1, 12), ("trains", "speed"): (0.2, 3.0),
+    ("input", "mouse_speed"): (0.1, 5.0), ("input", "idle_seconds"): (1.0, 600.0),
+    ("input", "effects_per_second"): (1.0, 60.0), ("people", "adult_size"): (0.02, 3.0),
+    ("people", "adult_fish_size"): (1.0, 3.0), ("people", "kid_calm_seconds"): (0.0, 60.0),
+    ("people", "kid_flock_seconds"): (0.0, 120.0), ("weather", "refresh_minutes"): (5, 1440),
+    ("weather", "size"): (0.4, 3.0),
 }
 
 

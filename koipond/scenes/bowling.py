@@ -286,6 +286,44 @@ class Bowling(Scene):
             self._new_ball(self.xf - 20, y if abs(y - self.yc) < self.half else self.yc)
             self._roll(520 * self.unit, self.rng.uniform(-20, 20) * self.unit)
 
+    # Mouse: press to pick up the ball, drag toward the pins and let go to bowl
+    def press(self, x, y, button):
+        if self.mode != "game":
+            return
+        if button == 1 and self.phase == "ready" and self.ball is None:
+            if self.demo:
+                self.game = Game()
+                self.demo = False
+            by = max(self.yc - self.half * 0.8, min(self.yc + self.half * 0.8, y))
+            self._new_ball(min(x, self.xf - 10 * self.unit), by)
+            self.ball.holder = "pointer"
+            self.ball.hold_t = 0.0
+            self.count("grabs")
+        elif button == 3 and self.phase == "ready" and self.ball is None:   # a fresh rack of pins
+            for i, p in enumerate(self.pins):
+                p.reset()
+                p.drop = 0.2 + i * 0.03
+            self.count("racks")
+        elif button == 1:
+            self.poke(x, y)
+
+    def release(self, x, y, button, vx, vy):
+        b = self.ball
+        held_by_mouse = b is not None and b.state == "held" and (
+            b.holder == "pointer" or getattr(b.holder, "cls", None) == -2)
+        if button != 1 or not held_by_mouse:
+            return
+        u = self.unit
+        speed = max(360 * u, min(760 * u, vx * 1.1)) if vx > 60 * u else 460 * u
+        self._roll(speed, max(-110 * u, min(110 * u, vy * 0.4)))
+
+    def scroll(self, x, y, dy):
+        """Steer a rolling ball (a little - it's a heavy ball)."""
+        b = self.ball
+        if b is not None and b.state == "rolling":
+            b.vy = max(-160 * self.unit, min(160 * self.unit, b.vy - dy * 22 * self.unit))
+            self.count("steers")
+
     def _knock(self, pin, nx, ny, speed):
         a = math.atan2(ny, nx) + self.rng.uniform(-0.35, 0.35)
         pin.up = False
@@ -303,6 +341,10 @@ class Bowling(Scene):
         if self.mode == "spots":
             return
         u = self.unit
+        if self.ball and self.ball.holder == "pointer":   # the mouse picked it up: it follows the pointer
+            self.ball.holder = next((p for p in people if p.cls == -2), None)
+            if self.ball.holder is None:
+                self.ball = None
         bodies = []    # kinematic: (x, y, vx, vy, r)
         self.real_balls = []
         for p in people:

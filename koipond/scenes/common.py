@@ -57,6 +57,9 @@ class Scene:
         self.minimal = dc.get("backdrop", "full") == "minimal"  # black surround, lit functional bands
         self.counters = {}
         self.now = 0.0
+        self.audience = None   # "adult" / "kid" when the mode is forced (set by the app each frame)
+        self.pointer = None    # (x, y) of the mouse while it's in use, else None
+        self.toast = None      # (message, seconds) for the app to show, e.g. "Speed x1.3"
 
     def count(self, key, n=1):
         self.counters[key] = self.counters.get(key, 0) + n
@@ -68,7 +71,32 @@ class Scene:
         raise NotImplementedError
 
     def poke(self, x, y):
-        """Mouse click / space bar: do something fun at (x, y)."""
+        """Do something fun at (x, y)."""
+
+    # Mouse and keyboard. The defaults make every scene do *something*; scenes override them.
+    def press(self, x, y, button):
+        """Mouse button down: 1 left, 2 middle (a short click), 3 right."""
+        self.poke(x, y)
+        self.count("clicks")
+
+    def release(self, x, y, button, vx, vy):
+        """Mouse button up, with how fast the mouse was moving (px/s)."""
+
+    def scroll(self, x, y, dy):
+        """Mouse wheel: dy > 0 is away from you."""
+
+    def splash(self, x, y, strength=0.6):
+        """A key press: the keyboard is mapped onto the floor, so this lands where the key sits."""
+        self.poke(x, y)
+
+    def mash(self):
+        """Lots of keys at once (at most every few seconds): something bigger."""
+        for _ in range(3):
+            self.poke(self.rng.uniform(0.15, 0.85) * self.w, self.rng.uniform(0.15, 0.85) * self.h)
+        self.count("mashes")
+
+    def say(self, msg, seconds=1.5):
+        self.toast = (msg, seconds)
 
     def self_motion_near(self, x, y):
         """True where the scene's own animation would look like motion to the camera."""

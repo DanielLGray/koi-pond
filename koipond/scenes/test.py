@@ -7,7 +7,10 @@ For setting up the projector on your actual floor. What to look at:
   * the line widths: the thinnest one you can see from standing height
   * the checkerboards: adjust the projector's focus until the finest one is crisp
   * the corner brackets: they should sit inside the area the camera can see
-  * stand on the floor: a ring follows each person the camera tracks (checks calibration)
+  * stand on the floor: a ring follows each person the camera tracks (checks calibration),
+    labelled KID or ADULT with the size the camera sees (for `koi-pond teach`)
+  * click, scroll and type: each mouse button and key shows where it lands (checks
+    input.mouse_rotate)
 """
 from __future__ import annotations
 
@@ -31,6 +34,7 @@ class TestPattern(Scene):
         super().__init__(size, cfg, seed)
         self.surface = cfg["floor"]["surface"]
         self.people = []
+        self.marks = []    # [x, y, label, age]: recent clicks and key presses
         self.bg = self._static()
 
     def _static(self):
@@ -88,16 +92,56 @@ class TestPattern(Scene):
         pygame.draw.line(s, (255, 220, 60), (W / 2, H - 50 * u - L / 2), (W / 2, H - 50 * u + L / 2), t)
         return s
 
+    def _mark(self, x, y, label):
+        self.marks.append([x, y, label, 0.0])
+        self.marks = self.marks[-12:]
+
+    def press(self, x, y, button):
+        self._mark(x, y, {1: "LEFT", 2: "MIDDLE", 3: "RIGHT"}.get(button, f"BUTTON {button}"))
+
+    def scroll(self, x, y, dy):
+        self._mark(x, y, f"WHEEL {'+' if dy > 0 else ''}{dy}")
+
+    def splash(self, x, y, strength=0.6):
+        self._mark(x, y, "KEY")
+
+    def mash(self):
+        self._mark(self.w / 2, self.h / 2, "MASH!")
+
     def update(self, dt, people, now):
+        from ..people import median
+
         self.now = now
-        self.people = [(p.x, p.y, p.r) for p in people]
+        self.people = []
+        for p in people:
+            label = ""
+            if p.cls == -2:
+                label = "MOUSE"
+            elif p.kind:
+                label = ("ADULT" if p.kind == "adult" else "KID") + (f" {median(p.sizes):.2f}" if p.sizes else "")
+            elif p.sizes:
+                label = f"size {median(p.sizes):.2f}"
+            self.people.append((p.x, p.y, p.r, label))
+        for m in self.marks:
+            m[3] += dt
+        self.marks = [m for m in self.marks if m[3] < 2.0]
 
     def draw(self, surf):
+        from ..ui import text
+
         surf.blit(self.bg, (0, 0))
-        for x, y, r in self.people:  # where the camera thinks each person is
+        u = self.unit
+        for x, y, r, label in self.people:  # where the camera thinks each person is
             pulse = 1.0 + 0.08 * math.sin(self.now * 6)
             pygame.draw.circle(surf, (255, 220, 60), (x, y), r * pulse, lw(self, 2))
-            pygame.draw.circle(surf, (255, 220, 60), (x, y), 4 * self.unit)
+            pygame.draw.circle(surf, (255, 220, 60), (x, y), 4 * u)
+            if label:
+                text(surf, label, (x, y - r - 16 * u), int(24 * u), (255, 220, 60))
+        for x, y, label, age in self.marks:
+            k = 1.0 - age / 2.0
+            col = (int(120 * k + 40), int(230 * k + 20), int(255 * k))
+            pygame.draw.circle(surf, col, (x, y), (10 + 30 * age) * u, lw(self, 2))
+            text(surf, label, (x, y + 26 * u), int(22 * u), col)
 
     def state(self):
-        return {"people": [[round(x), round(y)] for x, y, _ in self.people]}
+        return {"people": [[round(x), round(y), label] for x, y, _, label in self.people]}

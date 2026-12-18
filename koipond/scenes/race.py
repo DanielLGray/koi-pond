@@ -12,7 +12,7 @@ import math
 import numpy as np
 import pygame
 
-from .common import Path, Scene, edge_fade, local, lw, mix, noise, to_surface
+from .common import Particles, Path, Scene, edge_fade, local, lw, mix, noise, to_surface
 
 # Control points as fractions of the canvas (a flowing circuit with a hairpin and an S-bend)
 CIRCUIT = [(0.10, 0.50), (0.13, 0.24), (0.28, 0.13), (0.47, 0.18), (0.58, 0.36), (0.69, 0.21),
@@ -66,6 +66,7 @@ class Car:
         self.spin_angle = 0.0
         self.blocked = False
         self.halted = False         # stopped for a person (counted once)
+        self.boost = 0.0            # seconds of turbo left (a click or a key)
         self.cache = {}
         self.x = self.y = self.a = 0.0
 
@@ -104,6 +105,8 @@ class Race(Scene):
                                  car_sprite(self.car_l, self.car_w, col, True, rim)))
         self.lights = 0.0                     # start-light sequence clock
         self.started = False
+        self.cones = []                       # [x, y, s, lat] traffic cones from right clicks
+        self.sparks = Particles()
         self.counters = {"laps": 0, "overtakes": 0, "spins": 0, "dodges": 0, "stops_for_people": 0}
 
     # ------------------------------------------------------------------ track
@@ -191,7 +194,7 @@ class Race(Scene):
     # ------------------------------------------------------------------ interaction
     def _obstacles(self, people):
         """People on the track as (s, lateral, radius), plus spin-outs for stomped cars."""
-        obs = []
+        obs = [(c[2], c[3], 12 * self.unit) for c in self.cones]
         for p in people:
             s, lat, dist = self.path.nearest(p.x, p.y)
             if dist < self.hw + p.r * 0.6:
@@ -210,6 +213,45 @@ class Race(Scene):
         if best and best.spin <= 0:
             best.spin = 1.1
             self.count("spins")
+
+    def _boost(self, car):
+        if car.spin <= 0:
+            car.boost = 1.8
+            self.count("boosts")
+
+    def press(self, x, y, button):
+        if button == 1:     # turbo for the car nearest the pointer
+            best = min(self.cars, key=lambda c: math.hypot(c.x - x, c.y - y), default=None)
+            if best:
+                self._boost(best)
+        elif button == 3:   # put down (or pick up) a traffic cone
+            for c in self.cones:
+                if math.hypot(c[0] - x, c[1] - y) < 30 * self.unit:
+                    self.cones.remove(c)
+                    return
+            s, lat, dist = self.path.nearest(x, y)
+            if dist < self.hw * 1.3:
+                lat = max(-self.hw * 0.8, min(self.hw * 0.8, lat))
+                cx, cy, _ = self.path.offset(s, lat)
+                self.cones.append([cx, cy, s, lat])
+                self.cones = self.cones[-6:]
+                self.count("cones")
+        else:
+            self.poke(x, y)
+
+    def scroll(self, x, y, dy):
+        self.speed = max(0.4, min(2.5, self.speed * (1.12 ** dy)))
+        self.say(f"Speed x{self.speed:.1f}")
+
+    def splash(self, x, y, strength=0.6):
+        best = min(self.cars, key=lambda c: math.hypot(c.x - x, c.y - y), default=None)
+        if best:
+            self._boost(best)
+
+    def mash(self):
+        for car in self.cars:
+            self._boost(car)
+        self.count("mashes")
 
     # ------------------------------------------------------------------ simulation
     def update(self, dt, people, now):
@@ -230,6 +272,15 @@ class Race(Scene):
                 break
             car.blocked = False
             target = min(car.vmax, float(self.vlim[p.index(car.s)]) * car.skill) * self.speed
+            if car.boost > 0:
+                car.boost -= dt
+                target *= 1.4
+                if self.rng.random() < dt * 30:
+                    bx, by = local(car.x, car.y, car.a, -self.car_l * 0.55, self.rng.uniform(-0.3, 0.3) * self.car_w)
+                    a = car.a + math.pi + self.rng.uniform(-0.5, 0.5)
+                    sp = self.rng.uniform(60, 140) * u
+                    self.sparks.add(bx, by, math.cos(a) * sp, math.sin(a) * sp, 0.35, 3.2 * u, 0.5 * u,
+                                    (255, 210, 90), (0, 0, 0), drag=2.0)
             # Follow the car ahead in this lane, or overtake if the other lane is clear
             other = self.lanes[1] if car.target_lane == self.lanes[0] else self.lanes[0]
             for o in order:
@@ -283,6 +334,7 @@ class Race(Scene):
 
         for car in self.cars:
             car.x, car.y, car.a = p.offset(car.s, car.lane)
+        self.sparks.update(dt)
 
         # Fade old skid marks a little every few seconds
         self.fade_marks += dt
@@ -330,6 +382,13 @@ class Race(Scene):
 
         surf.blit(self.marks, (0, 0))
         u = self.unit
+        for cx, cy, _, _ in self.cones:   # orange cones with a white band
+            r = 10 * u
+            pygame.draw.circle(surf, (255, 255, 255), (cx, cy), r + lw(self, 1.2))
+            pygame.draw.circle(surf, (255, 120, 20), (cx, cy), r)
+            pygame.draw.circle(surf, (255, 255, 255), (cx, cy), r * 0.55)
+            pygame.draw.circle(surf, (255, 120, 20), (cx, cy), r * 0.32)
+        self.sparks.draw(surf)
         for car in self.cars:
             spr, sh = self._rotated(car, car.a + car.spin_angle)
             if not self.minimal:
@@ -366,7 +425,7 @@ class Race(Scene):
 
     def gauges(self):
         return {"cars_moving": sum(1 for c in self.cars if c.v > 20 * self.unit),
-                "cars_blocked": sum(1 for c in self.cars if c.blocked)}
+                "cars_blocked": sum(1 for c in self.cars if c.blocked), "cones": len(self.cones)}
 
     def state(self):
         return {"started": self.started,
