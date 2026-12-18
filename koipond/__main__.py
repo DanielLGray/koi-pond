@@ -1,4 +1,4 @@
-"""python3 -m koipond {run,calibrate,test-camera,stats,report}"""
+"""python3 -m koipond {run,calibrate,test-camera,stats,report,weather,console-restore}"""
 from __future__ import annotations
 
 import argparse
@@ -34,6 +34,10 @@ def main(argv=None):
     t = sub.add_parser("test-camera", help="print detections in the terminal")
     t.add_argument("--seconds", type=int, default=30)
 
+    sub.add_parser("console-restore", help="give the keyboard back to the text console (service stop)")
+    w = sub.add_parser("weather", help="fetch the weather once and print what the badge would say")
+    w.add_argument("--place", help="override weather.place")
+
     s = sub.add_parser("stats", help="summarise the data logs")
     s.add_argument("--days", type=int, default=7)
     s.add_argument("--json", action="store_true", help="machine-readable output")
@@ -48,7 +52,10 @@ def main(argv=None):
     if args.cmd is None:
         args = ap.parse_args(list(argv if argv is not None else sys.argv[1:]) + ["run"])
     _setup_logging(args.verbose)
-    faulthandler.enable()  # C-level crashes (SDL, drivers) still leave a Python stack in the journal
+    try:
+        faulthandler.enable()  # C-level crashes (SDL, drivers) still leave a Python stack in the journal
+    except (OSError, ValueError, AttributeError):  # stderr isn't a real file (e.g. under a test runner)
+        pass
 
     from . import app
     from .display import DisplayError

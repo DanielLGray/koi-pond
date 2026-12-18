@@ -533,6 +533,20 @@ def test_mode_and_teach_requests_via_signal(tmp_path, monkeypatch):
     assert not (tmp_path / people.TEACH_FILE).exists()
 
 
+def test_cli_has_the_new_commands(tmp_path, monkeypatch, capsys):
+    from koipond import __main__ as cli
+
+    monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
+    assert cli.main(["console-restore"]) == 0      # nothing saved: a no-op
+
+    def offline(url, params, timeout=10):
+        raise OSError("no network here")
+    monkeypatch.setattr(weather, "_get", offline)
+    monkeypatch.setattr(weather.WeatherService.__init__, "__defaults__", (None, offline))
+    assert cli.main(["weather", "--place", "Portland, Oregon"]) == 1
+    assert "Couldn't get the weather for 'Portland, Oregon'" in capsys.readouterr().out
+
+
 def test_console_guard_is_harmless_without_a_console(tmp_path):
     from koipond import console
 
