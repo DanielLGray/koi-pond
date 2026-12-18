@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import time
 
 import numpy as np
@@ -34,7 +35,42 @@ def find_homography(src, dst):
     _, _, vt = np.linalg.svd(np.asarray(rows))
     Hn = vt[-1].reshape(3, 3)
     H = np.linalg.inv(Td) @ Hn @ Ts
+    if not np.all(np.isfinite(H)) or abs(H[2, 2]) < 1e-12:
+        raise ValueError("the points don't pin down a mapping (are they all in a line?)")
     return H / H[2, 2]
+
+
+def homography_problem(H, cam_size, pond_size, strict=True):
+    """None if H is a believable camera -> floor mapping, else what's wrong with it.
+
+    A camera looking down at a flat floor sees it as a convex four-sided shape: the camera's
+    corners must land in a convex quadrilateral of sensible size, with no "horizon" inside the
+    picture. A few dots in a line can fit any old mapping exactly, so the fit error alone can't
+    tell. strict=False (loading a saved one) only rejects what can't work at all, so an unusual
+    mount that calibrated fine before isn't thrown away."""
+    H = np.asarray(H, dtype=np.float64)
+    if H.shape != (3, 3) or not np.all(np.isfinite(H)):
+        return "not a valid mapping"
+    cw, ch = cam_size
+    corners = [(0, 0), (cw, 0), (cw, ch), (0, ch)]
+    if not strict:
+        q = [apply(H, x, y) for x, y in corners]
+        area = 0.5 * abs(sum(q[i][0] * q[(i + 1) % 4][1] - q[(i + 1) % 4][0] * q[i][1] for i in range(4)))
+        return None if all(map(np.isfinite, np.ravel(q))) and area > 1.0 else "the mapping squashes everything flat"
+    if any(H[2, 0] * x + H[2, 1] * y + H[2, 2] <= 0 for x, y in corners):
+        return "the camera's view folds over (the floor's horizon is inside the picture)"
+    q = [apply(H, x, y) for x, y in corners]
+    cross = []
+    for i in range(4):
+        (ax, ay), (bx, by), (cx, cy) = q[i], q[(i + 1) % 4], q[(i + 2) % 4]
+        cross.append((bx - ax) * (cy - by) - (by - ay) * (cx - bx))
+    if not (all(c > 0 for c in cross) or all(c < 0 for c in cross)):
+        return "the camera's view comes out twisted, not a four-sided shape"
+    area = 0.5 * abs(sum(q[i][0] * q[(i + 1) % 4][1] - q[(i + 1) % 4][0] * q[i][1] for i in range(4)))
+    pa = float(pond_size[0] * pond_size[1])
+    if not 0.02 * pa < area < 60 * pa:
+        return f"the camera's view comes out {area / pa:.2g}x the size of the picture"
+    return None
 
 
 def apply(H, x, y):
@@ -80,13 +116,20 @@ class Mapper:
         except (OSError, ValueError) as e:
             log.error("Could not read calibration %s: %s", path, e)
             return cls(cam_size, pond_size)
-        H = np.asarray(data["homography"], dtype=np.float64)
-        # Rescale if the camera or canvas size changed since calibration.
-        ccw, cch = data.get("camera_size", cam_size)
-        pcw, pch = data.get("pond_size", pond_size)
-        S_cam = np.diag([ccw / cam_size[0], cch / cam_size[1], 1.0])
-        S_pond = np.diag([pond_size[0] / pcw, pond_size[1] / pch, 1.0])
-        H = S_pond @ H @ S_cam
+        try:
+            H = np.asarray(data["homography"], dtype=np.float64)
+            # Rescale if the camera or canvas size changed since calibration.
+            ccw, cch = data.get("camera_size", cam_size)
+            pcw, pch = data.get("pond_size", pond_size)
+            S_cam = np.diag([ccw / cam_size[0], cch / cam_size[1], 1.0])
+            S_pond = np.diag([pond_size[0] / pcw, pond_size[1] / pch, 1.0])
+            H = S_pond @ H @ S_cam
+            why = homography_problem(H, cam_size, pond_size, strict=False)
+            if why:
+                raise ValueError(why)
+        except (KeyError, TypeError, ValueError, ZeroDivisionError, AttributeError) as e:
+            log.error("Calibration %s is damaged (%s) - run 'koi-pond calibrate'. Using a rough guess.", path, e)
+            return cls(cam_size, pond_size)
         log.info("Loaded calibration from %s (rms error %.1f px)", path, data.get("rms_error_px", -1))
         return cls(cam_size, pond_size, H)
 
@@ -99,5 +142,9 @@ class Mapper:
             "homography": self.H,
         }
         data.update(extra or {})
-        with open(path, "w") as f:
+        tmp = f"{path}.tmp"
+        with open(tmp, "w") as f:     # write-then-rename: a power cut can't leave half a file
             json.dump(data, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)

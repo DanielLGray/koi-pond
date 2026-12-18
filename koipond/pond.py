@@ -258,9 +258,10 @@ class Pond(Scene):
                                               float(pc["background_brightness"]))
         self.shadows = self.style != "dark"
         self.margin = 0.08 * min(self.w, self.h)
-        self.scare_radius = float(bc["scare_radius"])
+        # Distances in the config are for a 960x540 picture: scale them to this one
+        self.scare_radius = float(bc["scare_radius"]) * self.unit
         self.calm_seconds = float(bc["calm_seconds"])
-        self.footstep = float(bc["footstep_spacing"])
+        self.footstep = float(bc["footstep_spacing"]) * self.unit
         self.curiosity = float(bc["curiosity"])
         self.flock_seconds = float(bc["flock_seconds"])
         self.attract_range = 1.5 * max(self.w, self.h)  # koi come from anywhere in the pond
@@ -418,11 +419,11 @@ class Pond(Scene):
                 # Bold koi come at calm_seconds; by calm_seconds + flock_seconds every koi has come
                 still = now - p.still_since - calm_s
                 level = self.curiosity + (1.0 - self.curiosity) * min(1.0, still / max(0.1, flock_s))
-                calm.append((p.x, p.y, p.r + 45, level, p.kind))
+                calm.append((p.x, p.y, p.r + 45 * u, level, p.kind))
                 calm_people.append(p)
-                threats.append((p.x, p.y, p.r + 20, 0.6))  # don't swim into feet
+                threats.append((p.x, p.y, p.r + 20 * u, 0.6))  # don't swim into feet
             else:
-                s = min(1.0, 0.3 + speed / 240.0)
+                s = min(1.0, 0.3 + speed / (240.0 * u))
                 threats.append((p.x, p.y, p.r + self.scare_radius * (0.5 + 0.6 * s), s))
             if p.travel >= self.footstep:
                 p.travel = 0.0
@@ -480,7 +481,7 @@ class Pond(Scene):
         # Visitor stats: time spent still, and how many koi came to them
         for p in calm_people:
             p.calm_time += dt
-            ring = (p.r + 45) * 1.7
+            ring = (p.r + 45 * u) * 1.7
             n = sum(1 for f in self.fish if f.feeding and (f.x - p.x) ** 2 + (f.y - p.y) ** 2 < ring * ring)
             if n > p.max_feeding:
                 p.max_feeding = n

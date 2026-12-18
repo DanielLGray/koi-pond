@@ -51,7 +51,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
     if args.cmd is None:
         args = ap.parse_args(list(argv if argv is not None else sys.argv[1:]) + ["run"])
-    _setup_logging(args.verbose)
+    _setup_logging(args.verbose, quiet=args.cmd in ("weather", "stats", "report", "console-restore"))
     try:
         faulthandler.enable()  # C-level crashes (SDL, drivers) still leave a Python stack in the journal
     except (OSError, ValueError, AttributeError):  # stderr isn't a real file (e.g. under a test runner)

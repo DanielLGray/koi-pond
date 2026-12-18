@@ -1,5 +1,40 @@
 # Changelog
 
+## 2.2.2: more bug fixes
+
+Found with new methods: bowling scores checked against a reference scorer over 20,000 random
+games (all correct), the config loader and `stats` fed thousands of damaged or wrong-typed
+inputs, every scene run at the edges of every setting and size, the whole app started with
+random extreme settings plus signals and input, and the shell commands run against fake system
+tools.
+
+* **`koi-pond scene` / `mode` / `teach` / `snapshot` right after a (re)start could kill the pond.**
+  Those send SIGUSR1/2, which terminate a program by default, and the handlers were only set up
+  after the slow start-up (camera, scene, fonts). They're now set up first. A stop request during
+  start-up now ends the run cleanly.
+* **Motion detection lost people who stood still**, so with `detector = "motion"` the koi never
+  came. A motion-detected person who stops away from the edges is now kept until they move again
+  (up to `camera.motion_hold_seconds`, 20 s).
+* **The Pi 4's 1280x720 picture made people 25% "smaller" to the pond.** The tracker's matching and
+  stillness, the scare radius, footstep spacing and koi rings were in raw pixels tuned at 960x540.
+  The same physical sway counted as more movement, so it was harder to be "still" and call the
+  koi. They now scale with the picture, like everything else.
+* **Calibration could save a broken mapping**, replacing a good one. A few dots in a line fit any
+  mapping exactly, so the error looked fine. New calibrations are now checked (convex, no horizon
+  in view, sensible size) and the old one is kept if the check fails. Damaged or nonsensical
+  calibration files fall back to the rough guess instead of crashing. The file is written
+  atomically.
+* **Config:** `inf`/`nan` (valid TOML) crashed the pond at start-up, and are now rejected per
+  setting. `datalog.snapshot_minutes` below 1 became 0.
+* **`koi-pond stats`** crashed on a damaged `.gz` (power cut during the nightly compress) or one
+  odd record. Records are now checked field by field, and broken files are skipped.
+* Race: a very small picture crashed the track drawing.
+* A stale `koi-pond teach` request (from before a restart) no longer starts a lesson later out of
+  the blue.
+* Weather: a place given as "latitude, longitude" in the US now gets °F/mph with `units = "auto"`,
+  and swapped or out-of-range coordinates get a clear message.
+* `koi-pond weather` / `stats` / `report` no longer print INFO log lines over their answer.
+
 ## 2.2.1: bug fixes
 
 Found by long soak runs (16,000-frame runs per scene with random mouse, mashing, kids and grown-ups),

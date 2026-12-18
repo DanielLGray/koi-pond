@@ -272,8 +272,8 @@ class Bubbles(Scene):
                 d = math.hypot(dx, dy) or 1.0
                 if d < b.r + p.r * 0.75 and b.age > 0:
                     self.pop(b, p)
-                elif speed > 50 and d < p.r + 140 * u:
-                    push = (1.0 - d / (p.r + 140 * u)) * min(speed, 300) * 1.5 * dt
+                elif speed > 50 * u and d < p.r + 140 * u:
+                    push = (1.0 - d / (p.r + 140 * u)) * min(speed, 300 * u) * 1.5 * dt
                     b.vx += dx / d * push
                     b.vy += dy / d * push
 

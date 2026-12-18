@@ -154,3 +154,23 @@ def test_pond_renders_and_reacts():
             pond.draw(surf)
         assert pond.ripples, "a new person should make a splash"
         assert f.fear > 0.3, "the nearest fish should be scared"
+
+
+def test_tracker_holds_a_motion_detected_person_who_stops():
+    """Motion detection loses someone the moment they stand still - which is how you call the koi."""
+    tr = PeopleTracker(hold_still=20.0, area=(960, 540))
+    t = 0.0
+    for i in range(20):                       # walks in and slows to a stop
+        t += 0.1
+        tr.update([(300 + 60 / (i + 1), 270, 40, -1)], t)
+    for _ in range(100):                      # 10 s with no detections at all
+        t += 0.1
+        people = tr.update([], t)
+    assert len(people) == 1 and t - people[0].still_since > 9
+    tr.update([(320, 270, 40, -1)], t + 0.1)  # sways: seen again, same person
+    assert len(tr.people) == 1 and not tr.departed
+    # AI detections (and anyone near the edge, or moving) expire as before
+    tr2 = PeopleTracker(hold_still=20.0, area=(960, 540))
+    tr2.update([(300, 270, 40, 0)], 0.0)
+    tr2.update([(10, 270, 40, -1)], 0.0)
+    assert tr2.update([], 2.0) == []

@@ -68,7 +68,10 @@ def locate(place, get=_get):
     place = (place or "auto").strip()
     m = re.match(r"^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$", place)
     if m:
-        return {"lat": float(m.group(1)), "lon": float(m.group(2)), "name": "", "country": ""}
+        lat, lon = float(m.group(1)), float(m.group(2))
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            raise RuntimeError(f"{place!r} isn't a latitude, longitude (latitude first, -90..90)")
+        return {"lat": lat, "lon": lon, "name": "", "country": _roughly_us(lat, lon)}
     if place.lower() == "auto":
         d = get(IP_URL, {"fields": "status,message,countryCode,city,lat,lon"})
         if d.get("status") != "success":
@@ -89,6 +92,15 @@ def locate(place, get=_get):
                 break
     return {"lat": best["latitude"], "lon": best["longitude"], "name": best.get("name", parts[0]),
             "country": best.get("country_code", "")}
+
+
+def _roughly_us(lat, lon):
+    """Coordinates give no country, but "auto" units need one: a rough US box (the lower 48,
+    Alaska, Hawaii). Near the borders it can be wrong - set weather.units to be sure."""
+    if 24.4 <= lat <= 49.4 and -125.0 <= lon <= -66.9 or 51 <= lat <= 71.5 and -170 <= lon <= -129.9 \
+            or 18.8 <= lat <= 22.4 and -160.4 <= lon <= -154.7:
+        return "US"
+    return ""
 
 
 def units_for(setting, country):

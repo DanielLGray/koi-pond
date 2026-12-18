@@ -175,7 +175,7 @@ class Race(Scene):
             col = (200, 40, 40) if (i // k) % 2 else (225, 225, 225)
             pygame.draw.polygon(surf, col, [a[:2], b[:2], c2[:2], d[:2]])
         # Dashed centre line
-        dash = int(16 * u / p.step)
+        dash = max(1, int(16 * u / p.step))   # (tiny pictures: at least one sample)
         for i in range(0, p.n - dash, dash * 2):
             pygame.draw.line(surf, (200, 200, 200) if self.minimal else (120, 120, 120),
                              (p.xs[i], p.ys[i]), (p.xs[i + dash], p.ys[i + dash]), lw(self, 1))
@@ -203,7 +203,7 @@ class Race(Scene):
             if dist < self.hw + p.r * 0.6:
                 obs.append((s, lat, p.r * 0.75))
             speed = math.hypot(p.vx, p.vy)
-            if speed > 80:
+            if speed > 80 * self.unit:
                 for car in self.cars:
                     if car.spin <= 0 and math.hypot(car.x - p.x, car.y - p.y) < p.r * 0.7 + self.car_l * 0.35:
                         car.spin = 1.1

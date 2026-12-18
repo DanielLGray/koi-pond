@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import math
 import os
 from pathlib import Path
 
@@ -57,9 +58,10 @@ DEFAULTS = {
         "process": False,      # run the camera in its own process (another CPU core; crash-proof)
         "motion_threshold": 22,
         "motion_min_cells": 2,
+        "motion_hold_seconds": 20.0,  # motion mode: keep someone who stopped moving this long
     },
     "behaviour": {
-        "scare_radius": 190,   # pond pixels
+        "scare_radius": 190,   # pixels on a 960x540 picture (scaled to the real one)
         "calm_seconds": 2.5,   # stand still this long and the boldest koi come to you
         "flock_seconds": 6.0,  # ...and this many seconds later, every koi has come
         "footstep_spacing": 55,
@@ -122,7 +124,7 @@ DEFAULTS = {
         "detections_hz": 2.0,  # raw detections per second to log (0 = off)
         "detection_floor": 0.15,  # also log detections weaker than camera.threshold, for tuning
         "snapshots": False,    # save a camera image now and then (privacy: off by default)
-        "snapshot_minutes": 10,
+        "snapshot_minutes": 10.0,
         "snapshot_keep": 300,
         "keep_days": 30,
         "max_mb": 200,
@@ -142,7 +144,7 @@ RANGES = {
     ("display", "width"): (160, 3840), ("display", "height"): (90, 2160), ("display", "fps"): (5, 60),
     ("pond", "fish"): (0, 40), ("pond", "fish_size"): (0.3, 3.0), ("pond", "lily_pads"): (0, 20),
     ("pond", "background_brightness"): (0.0, 2.0), ("pond", "fish_brightness"): (0.3, 2.0),
-    ("camera", "threshold"): (0.05, 0.99), ("camera", "fps"): (1, 30),
+    ("camera", "threshold"): (0.05, 0.99), ("camera", "motion_hold_seconds"): (0.0, 600.0), ("camera", "fps"): (1, 30),
     ("behaviour", "curiosity"): (0.0, 1.0), ("behaviour", "calm_seconds"): (0.0, 60.0),
     ("behaviour", "flock_seconds"): (0.0, 120.0),
     ("datalog", "metrics_seconds"): (2, 3600), ("datalog", "detections_hz"): (0.0, 30.0),
@@ -168,6 +170,8 @@ def _coerce(default, v):
             return v
     elif isinstance(default, (int, float)):
         if isinstance(v, (int, float)) and not isinstance(v, bool):
+            if isinstance(v, float) and not math.isfinite(v):   # TOML allows inf and nan
+                raise ValueError(f"expected a number, got {v!r}")
             return type(default)(v)
     elif isinstance(default, str):
         if isinstance(v, str):
@@ -206,7 +210,8 @@ def _validate(cfg):
     for (sec, key), (lo, hi) in RANGES.items():
         v = cfg[sec][key]
         if not lo <= v <= hi:
-            fixed = type(v)(min(hi, max(lo, v)))
+            fixed = min(hi, max(lo, v))
+            fixed = type(v)(math.ceil(fixed) if isinstance(v, int) else fixed)
             log.warning("Config %s.%s = %r is outside %s..%s - using %r", sec, key, v, lo, hi, fixed)
             cfg[sec][key] = fixed
 

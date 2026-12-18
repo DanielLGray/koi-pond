@@ -10,7 +10,7 @@ import time
 
 import numpy as np
 
-from .geometry import Mapper, apply, find_homography, reprojection_errors
+from .geometry import Mapper, apply, find_homography, homography_problem, reprojection_errors
 
 log = logging.getLogger("koipond.calibrate")
 
@@ -142,17 +142,32 @@ def run(display, rig, out_path, text=None):
             f"Only saw {len(found)} of 12 dots. Check the camera can see the whole projection, "
             "the lens is focused, and the room isn't too bright.")
 
+    def fail(why):   # keep the old calibration: a wrong one is worse than a rough one
+        show(lambda: say(canvas, "Calibration failed - kept the previous one", (W // 2, H // 2), 34))
+        time.sleep(3)
+        raise CalibrationError(f"Saw {len(found)} dots, but {why}. Check the camera sees the whole "
+                               "projection and nothing moved, then try again.")
+
     cam = np.array([f[0] for f in found])
     pond = np.array([f[1] for f in found])
-    Hm = find_homography(cam, pond)
+    try:
+        Hm = find_homography(cam, pond)
+    except ValueError as e:
+        fail(str(e))
     errs = np.array(reprojection_errors(Hm, cam, pond))
     if len(found) >= 6:
         keep = errs < max(15.0, 3 * float(np.median(errs)))
         if keep.sum() >= 4 and not keep.all():
             log.info("Dropping %d outlier dot(s)", int((~keep).sum()))
             cam, pond = cam[keep], pond[keep]
-            Hm = find_homography(cam, pond)
+            try:
+                Hm = find_homography(cam, pond)
+            except ValueError as e:
+                fail(str(e))
             errs = np.array(reprojection_errors(Hm, cam, pond))
+    why = homography_problem(Hm, rig.size, (W, H))
+    if why:
+        fail(why)
     rms = float(np.sqrt((errs ** 2).mean()))
     mapper = Mapper(rig.size, (W, H), Hm)
     mapper.save(out_path, {"rms_error_px": round(rms, 2), "dots_seen": len(found), "dots": dots,

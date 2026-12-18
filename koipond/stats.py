@@ -8,6 +8,7 @@ from __future__ import annotations
 import gzip
 import json
 import statistics
+import zlib
 import time
 from collections import Counter, defaultdict
 from datetime import date, timedelta
@@ -26,6 +27,44 @@ def class_name(c):
     return COCO_NAMES.get(c, f"class {c}")
 
 
+_NUMBERS = {"ts", "runtime_s", "dwell_s", "calm_s", "max_feeding", "max_speed", "distance_px", "frames", "fps",
+            "target_fps", "window_s", "slow_frames", "seconds", "presses", "size_med", "size_lo", "size_hi",
+            "size_n", "rms_error_px", "dots_seen", "contrast", "adult_threshold", "old", "new", "temp", "ms",
+            "fails", "samples", "size", "threshold", "r", "cls", "code"}
+_TABLES = {"sys", "camera", "frame_ms", "work_ms", "input", "log", "config", "calibration", "gauges", "counters"}
+_TEXT = {"type", "level", "msg", "logger", "scene", "reason", "kind", "mode", "what", "place", "error", "status"}
+
+
+def _num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and abs(v) != float("inf")
+
+
+def clean(r):
+    """Drop fields with the wrong type, so one odd record (an old version, a damaged disk, an edit by
+    hand) can't stop the whole summary. Returns None if it isn't a record at all."""
+    if not isinstance(r, dict) or not isinstance(r.get("type"), str):
+        return None
+    for k in list(r):
+        v = r[k]
+        if (k in _NUMBERS and not _num(v)) or (k in _TABLES and not isinstance(v, dict)) or \
+                (k in _TEXT and not isinstance(v, str)) or (k == "sid" and not isinstance(v, str)):
+            del r[k]
+    for k in ("frame_ms", "work_ms", "log", "input", "sys", "camera", "counters"):
+        if k in r:   # tables of numbers (plus the camera's status words and the under-voltage flag)
+            r[k] = {kk: vv for kk, vv in r[k].items()
+                    if _num(vv) or (kk == "status" and isinstance(vv, str)) or (kk == "undervolt" and isinstance(vv, bool))}
+    if "gauges" in r:
+        r["gauges"] = {kk: vv for kk, vv in r["gauges"].items()
+                       if isinstance(vv, dict) and _num(vv.get("avg")) and _num(vv.get("max"))}
+    if not isinstance(r.get("kinds_seen", []), list):
+        del r["kinds_seen"]
+    if not isinstance(r.get("det", []), list):
+        del r["det"]
+    elif "det" in r:
+        r["det"] = [d for d in r["det"] if isinstance(d, dict)]
+    return r
+
+
 def iter_records(log_dir, days):
     """Yield (stream, record) from the last `days` days of logs, oldest file first."""
     since = (date.today() - timedelta(days=max(1, days) - 1)).isoformat()
@@ -39,11 +78,19 @@ def iter_records(log_dir, days):
             with opener(p, "rt", encoding="utf-8", errors="replace") as f:
                 for line in f:
                     try:
-                        yield stream, json.loads(line)
+                        r = clean(json.loads(line))
                     except ValueError:
-                        bad += 1  # a half-written last line after a power cut
-        except (OSError, EOFError):
+                        r = None  # a half-written last line after a power cut
+                    if r is None:
+                        bad += 1
+                    else:
+                        yield stream, r
+        except (OSError, EOFError, zlib.error):   # a .gz cut short or damaged
             continue
+
+
+def _vals(records, table, key):
+    return [r[table][key] for r in records if _num((r.get(table) or {}).get(key))]
 
 
 def _median(xs):
@@ -118,10 +165,12 @@ def summarise(log_dir, days=7):
         elif stream == "detections":
             det_records += 1
             for d in r.get("det", []):
-                c = det[d.get("c")]
+                cls = d.get("c")
+                c = det[cls if isinstance(cls, (int, str)) and not isinstance(cls, bool) else "?"]
                 c["n"] += 1
                 c["used"] += bool(d.get("use"))
-                c["scores"].append(d.get("s", 0.0))
+                if _num(d.get("s")):
+                    c["scores"].append(d["s"])
 
     out = {"period": {"days": days, "from": _iso(first), "to": _iso(last)}}
 
@@ -139,7 +188,7 @@ def summarise(log_dir, days=7):
     }
 
     # Performance + health
-    fps = [m["fps"] for m in metrics if m.get("frames")]
+    fps = [m["fps"] for m in metrics if m.get("frames") and "fps" in m]
     target = max((m.get("target_fps", 0) for m in metrics), default=0)
     sysm = [m.get("sys", {}) for m in metrics]
     throttled = 0
@@ -152,11 +201,10 @@ def summarise(log_dir, days=7):
         "fps_median": _median(fps),
         "fps_worst_10pct": round(sorted(fps)[len(fps) // 10], 1) if fps else None,
         "below_90pct_of_target_pct": _pct(sum(1 for f in fps if f < 0.9 * target), len(fps)) if target else None,
-        "frame_p95_ms_median": _median([m["frame_ms"]["p95"] for m in metrics if "frame_ms" in m]),
-        "frame_max_ms": max((m["frame_ms"]["max"] for m in metrics if "frame_ms" in m), default=None),
+        "frame_p95_ms_median": _median(_vals(metrics, "frame_ms", "p95")),
+        "frame_max_ms": max(_vals(metrics, "frame_ms", "max"), default=None),
         "slow_frames_pct": _pct(sum(m.get("slow_frames", 0) for m in metrics), frames_total),
-        "work_ms_median": {k: _median([m["work_ms"][k] for m in metrics if "work_ms" in m])
-                           for k in ("update", "draw", "present")},
+        "work_ms_median": {k: _median(_vals(metrics, "work_ms", k)) for k in ("update", "draw", "present")},
         "fps_drops": sum(1 for f in fps_changes if f.get("new", 0) < f.get("old", 0)),
         "fps_drops_by_scene": dict(Counter(f.get("scene") for f in fps_changes if f.get("new", 0) < f.get("old", 0))),
     }
@@ -207,7 +255,9 @@ def summarise(log_dir, days=7):
     }
 
     # Detections
-    thr = float(config.get("camera", {}).get("threshold", 0.4))
+    config = {k: v for k, v in config.items() if isinstance(v, dict)}   # only its tables are used
+    thr = config.get("camera", {}).get("threshold", 0.4)
+    thr = float(thr) if _num(thr) else 0.4
     by_class = {}
     for c, d in sorted(det.items(), key=lambda kv: -kv[1]["n"]):
         sc = sorted(d["scores"])

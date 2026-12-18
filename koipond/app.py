@@ -266,6 +266,30 @@ def run(args):
     size = (int(dc["width"]), int(dc["height"]))
     headless = bool(args.frames)
     state = config_mod.state_dir()
+
+    # Signals first: starting up takes a few seconds on a Pi (camera, scene, fonts), and a
+    # `koi-pond scene ...` (SIGUSR2) or `snapshot` (SIGUSR1) in that window would otherwise
+    # kill the program - their default action is to terminate. A stop request during start-up
+    # is remembered, and the main loop then never starts.
+    running = True
+    reason = "error"
+    flags = {"snapshot": False, "scene_file": False}
+
+    def stop(*_):
+        nonlocal running, reason
+        running = False
+        reason = "signal"
+
+    def flag(name):
+        def handler_(*_):
+            flags[name] = True
+        return handler_
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    if hasattr(signal, "SIGUSR1"):
+        signal.signal(signal.SIGUSR1, flag("snapshot"))     # koi-pond snapshot
+        signal.signal(signal.SIGUSR2, flag("scene_file"))   # koi-pond scene / mode / teach
     if float(ic["mouse_speed"]) != 1.0:  # SDL scales the pointer's movement (must be set before SDL starts)
         os.environ.setdefault("SDL_MOUSE_NORMAL_SPEED_SCALE", str(float(ic["mouse_speed"])))
 
@@ -284,6 +308,8 @@ def run(args):
         log.warning("The previous session (%s) didn't shut down cleanly (power cut, crash or kill?)", unclean)
         dlog.event("previous_session_unclean", previous_sid=unclean)
 
+    if people_mod.take_teach_request(state):   # left over from before a restart: it's stale
+        log.info("Ignored an old 'koi-pond teach' request")
     first = getattr(args, "scene", None) or read_scene_file(state) or cfg["scene"]["name"]
     if first not in SCENES + EXTRA:
         log.warning("Unknown scene %r - showing the koi pond", first)
@@ -294,7 +320,6 @@ def run(args):
     console = None
     weather = None
     started = False
-    reason = "error"
     frame = 0
     visitors = 0
     now = 0.0  # the scenes' own clock (sum of frame steps): consistent in live, demo and test runs
@@ -303,7 +328,9 @@ def run(args):
                           headless=headless)
         seed = cfg["pond"]["seed"] or None
         scenes = SceneManager(size, cfg, seed, dlog, first)
-        tracker = PeopleTracker()
+        unit = min(size) / 540.0      # the tuning below was done on a 960x540 picture
+        tracker = PeopleTracker(match_dist=170.0 * unit, still_speed=40.0 * unit,
+                                hold_still=float(cc["motion_hold_seconds"]), area=size)
         shared = SharedDetections()
         cal_path = state / CALIBRATION_FILE
         mapper = Mapper.load(cal_path, CAM_SIZE, size)
@@ -318,7 +345,6 @@ def run(args):
         debug = bool(cfg["debug"]["overlay"] or args.debug)
 
         # Keyboard, mouse, kids and grown-ups, the weather badge
-        unit = min(size) / 540.0
         inter = Interaction(size, cfg, random.Random(seed), unit, display.to_canvas)
         if not args.windowed:
             pygame.mouse.set_visible(False)   # we draw our own pointer
@@ -351,25 +377,6 @@ def run(args):
             "console_muted": console is not None, "weather": bool(weather),
         }))
         started = True
-
-        running = True
-        flags = {"snapshot": False, "scene_file": False}
-
-        def stop(*_):
-            nonlocal running, reason
-            running = False
-            reason = "signal"
-
-        def flag(name):
-            def handler_(*_):
-                flags[name] = True
-            return handler_
-
-        signal.signal(signal.SIGTERM, stop)
-        signal.signal(signal.SIGINT, stop)
-        if hasattr(signal, "SIGUSR1"):
-            signal.signal(signal.SIGUSR1, flag("snapshot"))     # koi-pond snapshot
-            signal.signal(signal.SIGUSR2, flag("scene_file"))   # koi-pond scene <name>
 
         clock = pygame.time.Clock()
         governor = FpsGovernor(int(dc["fps"]), bool(dc["adaptive_fps"]) and not headless)

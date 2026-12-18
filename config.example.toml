@@ -53,12 +53,13 @@ threshold = 0.40     # lower = more sensitive (0.25 helps for top-down views), h
 # process = true     # camera in its own process (profile default: on for a Pi 4)
 motion_threshold = 22   # motion mode: brightness change that counts as movement
 motion_min_cells = 2    # motion mode: ignore blobs smaller than this (1 cell ~ 1/300 of the view)
+motion_hold_seconds = 20.0  # motion mode: someone who stops moving stays "there" this long (so koi come)
 
 [behaviour]
-scare_radius = 190      # how far (pond pixels) a moving person scares the koi
+scare_radius = 190      # how far a moving person scares the koi (pixels on a 960x540 picture; scaled to yours)
 calm_seconds = 2.5      # stand still this long and the boldest koi come and circle you
 flock_seconds = 6.0     # ...and this many seconds later, every koi in the pond has joined them
-footstep_spacing = 55   # a ripple every N pixels walked
+footstep_spacing = 55   # a ripple every N pixels walked (on a 960x540 picture; scaled to yours)
 curiosity = 0.5         # share of koi that come straight away (the rest join over flock_seconds)
 
 [bubbles]
@@ -126,7 +127,7 @@ metrics_seconds = 15    # how often to log fps, frame timing, temperature, throt
 detections_hz = 2.0     # raw camera detections logged per second (0 = off)
 detection_floor = 0.15  # also log detections weaker than camera.threshold (shows if the threshold is too high)
 snapshots = false       # save a camera image every snapshot_minutes while someone's there (privacy: off)
-snapshot_minutes = 10
+snapshot_minutes = 10.0
 snapshot_keep = 300     # keep at most this many images
 keep_days = 30          # delete logs older than this
 max_mb = 200            # and keep the whole log folder under this size

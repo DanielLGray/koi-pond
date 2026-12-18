@@ -250,6 +250,8 @@ These are the ones you're most likely to change:
   it's less confident. Try `0.25`–`0.3` if people aren't picked up.
 * `camera.detector = "motion"` is the fallback: CPU motion detection, which works from any angle. The
   pond ignores motion where it is drawing fish or ripples, so it doesn't chase its own projection.
+  Motion detection can't see someone who stops moving. It assumes they're still there (for up
+  to `camera.motion_hold_seconds`, 20 s) until it sees them move again, so the koi still come.
 * `camera.classes`: the scenes react to people, cats, dogs and balls by default.
 * Koi flocking:
   * `behaviour.calm_seconds` (2.5): how long you stand still before the boldest koi come.

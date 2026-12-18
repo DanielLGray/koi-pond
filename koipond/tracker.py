@@ -91,8 +91,18 @@ class Person:
 
 
 class PeopleTracker:
-    def __init__(self, keep=0.8, match_dist=170.0, still_speed=40.0, smoothing=0.45):
+    """Joins each frame's detections into people with an id, a velocity and a "still since".
+
+    hold_still: motion detection only sees what moves, so someone who stops walking vanishes
+    from it within a second - yet standing still is how you call the koi. A motion-detected
+    person who disappears while (nearly) still, away from the edges, is kept for up to this
+    many seconds, until they move again (and are seen) or the time runs out. Someone leaving
+    has to walk out, and is seen doing it."""
+
+    def __init__(self, keep=0.8, match_dist=170.0, still_speed=40.0, smoothing=0.45, hold_still=0.0, area=None):
         self.keep = keep
+        self.hold_still = float(hold_still)
+        self.area = area
         self.match_dist = match_dist
         self.still_speed = still_speed
         self.alpha = smoothing
@@ -103,7 +113,8 @@ class PeopleTracker:
     def update(self, points, now):
         """points: iterable of (x, y, radius[, class[, size]]) in canvas coordinates. size is how
         big the detection looked, as a fraction of the picture height (0 = unknown)."""
-        points = [(p[0], p[1], p[2], p[3] if len(p) > 3 else 0, p[4] if len(p) > 4 else 0.0) for p in points]
+        points = [(p[0], p[1], p[2], p[3] if len(p) > 3 else 0, p[4] if len(p) > 4 else 0.0) for p in points
+                  if math.isfinite(p[0]) and math.isfinite(p[1]) and math.isfinite(p[2])]   # a bad mapping
         pairs = []
         for i, (x, y, _, _, _) in enumerate(points):
             for p in self.people:
@@ -142,9 +153,19 @@ class PeopleTracker:
                 self._next += 1
         return self.expire(now)
 
+    def _held(self, p):
+        if not self.hold_still or p.cls != -1 or math.hypot(p.vx, p.vy) > self.still_speed:
+            return False
+        if self.area:
+            w, h = self.area
+            m = 0.08 * min(w, h)
+            return m < p.x < w - m and m < p.y < h - m
+        return True
+
     def expire(self, now):
         keep = []
         for p in self.people:
-            (keep if now - p.seen <= self.keep else self.departed).append(p)
+            limit = self.hold_still if self._held(p) else self.keep
+            (keep if now - p.seen <= limit else self.departed).append(p)
         self.people = keep
         return keep

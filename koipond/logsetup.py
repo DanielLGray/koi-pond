@@ -15,8 +15,9 @@ class _JournalPrefix(logging.Filter):
         return True
 
 
-def setup(verbose=False):
-    level = logging.DEBUG if verbose else logging.INFO
+def setup(verbose=False, quiet=False):
+    """quiet: one-off commands that print their own answer (weather, stats...) only show problems."""
+    level = logging.DEBUG if verbose else logging.WARNING if quiet else logging.INFO
     if os.environ.get("JOURNAL_STREAM"):  # running under systemd
         h = logging.StreamHandler(sys.stdout)
         h.addFilter(_JournalPrefix())

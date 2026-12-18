@@ -726,3 +726,45 @@ def test_mouse_follows_a_flipped_or_cpu_scaled_picture():
 def test_no_clock_until_the_pi_knows_the_time():
     items = weather.ring_items(None, 1797600000, clock_ok=False)
     assert items == ["NO WEATHER YET"] and weather.clock_text(None, 0, clock_ok=False) == "--:--"
+
+
+def test_signals_during_start_up_dont_kill_it(tmp_path, monkeypatch):
+    """`koi-pond scene x` right after a (slow) start must not kill the pond, and a stop request
+    during start-up must still end it cleanly."""
+    monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
+    from koipond import scenes as scenes_mod
+
+    real = scenes_mod.make_scene
+
+    def slow_build(name, *a, **kw):
+        os.kill(os.getpid(), signal.SIGUSR2)   # arrives while the first scene is being built
+        os.kill(os.getpid(), signal.SIGUSR1)
+        return real(name, *a, **kw)
+    monkeypatch.setattr(app, "make_scene", slow_build)
+    assert app.run(run_args(frames=30)) == 0
+    ev = events(tmp_path)
+    assert ev[-1]["type"] == "session_end" and ev[-1]["reason"] == "frames"
+
+    def stop_build(name, *a, **kw):
+        os.kill(os.getpid(), signal.SIGTERM)
+        return real(name, *a, **kw)
+    monkeypatch.setattr(app, "make_scene", stop_build)
+    app.run(run_args(frames=3000))
+    ev = events(tmp_path)
+    assert ev[-1]["type"] == "session_end" and ev[-1]["reason"] == "signal" and ev[-1]["frames"] == 0
+
+
+def test_a_stale_teach_request_is_dropped_at_start(tmp_path, monkeypatch):
+    monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
+    (tmp_path / people.TEACH_FILE).write_text("adult")
+    assert app.run(run_args(frames=5)) == 0
+    assert not (tmp_path / people.TEACH_FILE).exists()
+
+
+def test_coordinates_pick_sensible_units():
+    g = fake_get([])
+    assert weather.locate("45.52, -122.68", g)["country"] == "US"        # Portland, Oregon
+    assert weather.locate("61.2, -149.9", g)["country"] == "US"          # Anchorage
+    assert weather.locate("51.5, -0.12", g)["country"] == ""             # London
+    with pytest.raises(RuntimeError):
+        weather.locate("-122.68, 45.52", g)                              # the wrong way round
