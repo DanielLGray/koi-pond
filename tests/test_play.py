@@ -565,3 +565,164 @@ def test_stats_split_kids_from_grown_ups():
     sp = stats.split_sizes(sizes)
     assert sp["separated"] and sp["kids_n"] == 20 and 0.2 < sp["threshold"] < 0.38
     assert stats.split_sizes([0.3] * 5) is None
+
+
+# ---------------------------------------------------------------------------- v2.2.1 fixes
+def test_lost_key_ups_dont_wedge_the_keyboard():
+    kb = Keyboard(SIZE, cfg()["input"], new_stats(), random.Random(1))
+    for sc in (4, 5, 6, 7, 8, 9):          # six key-downs whose key-ups never arrive
+        kb.handle(key(sc), 0.0)
+    assert len(kb.down) == 6
+    kb.tick(DT, 9.0)
+    assert not kb.down                       # forgotten after Keyboard.STUCK seconds
+    acts = kb.handle(key(4), 9.5)            # the same key works again, and it's not "mashing"
+    assert acts and acts[0][0] == "splash"
+    # a lost Esc key-up doesn't keep the grown-up menu armed for ever
+    kb2 = Keyboard(SIZE, cfg()["input"], new_stats(), random.Random(1))
+    kb2.handle(key(ESC, k=pygame.K_ESCAPE), 0.0)
+    opened = []
+    t = 0.0
+    for _ in range(int(30 / DT)):
+        t += DT
+        opened += kb2.tick(DT, t)
+    assert opened.count(("admin_open",)) <= 1
+
+
+def test_a_mouse_that_drops_out_mid_click_lets_go():
+    p = Pointer(SIZE, cfg()["input"], 1.0, new_stats())
+    p.handle(mouse(pygame.MOUSEMOTION, pos=(200, 200), rel=(1, 1), buttons=(0, 0, 0)), 0.0)
+    assert p.handle(mouse(pygame.MOUSEBUTTONDOWN, pos=(200, 200), button=3), 0.1)
+    out = []
+    t = 0.1
+    for _ in range(int(25 / DT)):            # no button-up, no events at all
+        t += DT
+        out += p.tick(DT, t)
+    rel = [a for a in out if a[0] == "release"]
+    assert len(rel) == 1 and rel[0][3] == 3 and abs(rel[0][1] - 200) < 1e-6
+    assert not p.buttons
+    for _ in range(int(25 / DT)):
+        t += DT
+        p.tick(DT, t)
+    assert p.visitor() is None and p.alpha < 0.05
+
+
+def test_wheel_hold_next_scene_has_a_cooldown_and_can_be_off():
+    def holds(ic, n):
+        p = Pointer(SIZE, ic, 1.0, new_stats())
+        out, t = [], 0.0
+        for _ in range(n):                   # hold the wheel 1.5 s, let go, repeat
+            p.handle(mouse(pygame.MOUSEBUTTONDOWN, pos=(9, 9), button=2), t)
+            for _ in range(45):
+                t += DT
+                out += p.tick(DT, t)
+            p.handle(mouse(pygame.MOUSEBUTTONUP, pos=(9, 9), button=2), t)
+            t += 0.2
+        return out.count(("next",))
+    assert holds(cfg()["input"], 3) == 1     # three holds inside 5 s: one switch
+    assert holds(cfg(input__mouse_next_scene=False)["input"], 3) == 0
+
+
+def test_motion_filter_ignores_our_own_overlays():
+    from koipond.inputs import Interaction
+
+    inter = Interaction((1280, 720), cfg(), random.Random(1), 720 / 540)
+    surf = pygame.Surface((1280, 720))
+    inter.pointer.handle(mouse(pygame.MOUSEMOTION, pos=(300, 300), rel=(1, 1), buttons=(0, 0, 0)), 0.0)
+    for i in range(30):
+        inter.tick(DT, i * DT)
+    inter.toast.show("Speed x1.3", 2.0)
+    inter.draw(surf, 1.0, "auto")
+    assert inter.covers(310, 300) and not inter.covers(900, 200)
+    assert inter.covers(640, 680)            # the message along the bottom
+    inter.keys.admin.open = True
+    inter.draw(surf, 1.0, "auto")
+    assert inter.covers(640, 360)
+
+
+def test_metrics_dont_count_the_mouse_as_a_visitor():
+    w = app._Window()
+    sc = make_scene("test", SIZE, cfg(), seed=1)
+    ptr = Person(0, 1, 1, 30, 0.0, POINTER)
+    ptr.kind = "adult"
+    w.add([ptr, person(0.5)], sc)
+    s = w.summary()
+    assert s["people_max"] == 1 and s["adults_max"] == 0
+
+
+def test_demo_visitors_take_turns_as_kids_and_grown_ups():
+    d = app.DemoVisitors(1280, 720, random.Random(3))
+    sizes = []
+    t = 0.0
+    while t < 120:
+        t += DT
+        for pt in d.points(t, DT):
+            sizes.append(round(pt[4], 2))
+    assert any(s > 0.3 for s in sizes) and any(s < 0.3 for s in sizes)
+
+
+def test_lesson_saves_under_the_detector_in_use(tmp_path):
+    les = Lesson("adult", "ai")
+    les.feed([(1, 1, 30, -1, 0.5)] * 30)
+    res = les.finish(tmp_path, "motion")     # the camera fell back to motion detection meanwhile
+    assert res["ok"] and "motion" in people.load_learned(tmp_path)
+
+
+def test_weather_errors_are_readable():
+    def bad(url, params, timeout=10):
+        return {"error": True, "reason": "Latitude must be in range of -90 to 90°."}
+    with pytest.raises(RuntimeError, match="Latitude must be"):
+        weather.forecast({"lat": 99, "lon": 0}, "metric", bad)
+
+
+def test_forgotten_cones_are_picked_up():
+    sc = make_scene("race", SIZE, cfg(), seed=1)
+    x, y, _ = sc.path.offset(100, 0)
+    sc.press(x, y, 3)
+    assert sc.cones
+    run_scene(sc, sc.CONE_SECONDS + 2, lambda tr, now: [])
+    assert not sc.cones
+
+
+def test_bowling_right_click_starts_a_new_game_not_a_17_pin_frame():
+    sc = make_scene("bowling", SIZE, cfg(), seed=2)
+    sc.demo = False
+    sc.game.add(7)                            # first ball of frame 1: 7 down
+    sc.phase, sc.ball = "ready", None
+    sc.press(500, 300, 3)
+    assert sc.game.frames[0] == [] and sc.game.frame == 0 and sc.standing_before == 10
+
+
+def test_clicking_all_afternoon_cant_fill_the_floor_with_bubbles():
+    sc = make_scene("bubbles", SIZE, cfg(), seed=1)
+    for i in range(2000):
+        sc.press(5 + (i * 37) % 950, 5 + (i * 53) % 530, 1)
+    assert len(sc.bubbles) <= sc.target * 2.5 + 3   # (a burst can add up to 3 just under the cap)
+
+
+def test_console_is_muted_on_the_real_kms_driver_name():
+    ic = cfg()["input"]
+    assert app.should_mute_console(ic, False, False, "KMSDRM")      # what SDL actually reports
+    assert app.should_mute_console(ic, False, False, "kmsdrm")
+    assert not app.should_mute_console(ic, True, False, "KMSDRM")   # a desktop window
+    assert not app.should_mute_console(ic, False, False, "x11")
+    assert not app.should_mute_console(cfg(input__kid_proof=False)["input"], False, False, "KMSDRM")
+
+
+def test_mouse_follows_a_flipped_or_cpu_scaled_picture():
+    from koipond.display import Display
+
+    d = Display.__new__(Display)                     # no real screen needed for the maths
+    d.size, d.flip = (1280, 720), (True, False)
+    d.screen = pygame.Surface((1920, 1080))          # CPU-scaled: the screen is bigger than the canvas
+    assert d.to_canvas((1920, 0)) == (0.0, 0.0)      # mirrored back, and scaled down
+    assert d.to_canvas((960, 540)) == (640.0, 360.0)
+    p = Pointer((1280, 720), cfg()["input"], 1.0, new_stats(), d.to_canvas)
+    p.handle(mouse(pygame.MOUSEMOTION, pos=(1440, 540), rel=(1, 0), buttons=(0, 0, 0)), 0.0)
+    a = p.x
+    p.handle(mouse(pygame.MOUSEMOTION, pos=(1500, 540), rel=(1, 0), buttons=(0, 0, 0)), 0.1)
+    assert p.x < a                                   # the screen moved right = the canvas moved left
+
+
+def test_no_clock_until_the_pi_knows_the_time():
+    items = weather.ring_items(None, 1797600000, clock_ok=False)
+    assert items == ["NO WEATHER YET"] and weather.clock_text(None, 0, clock_ok=False) == "--:--"

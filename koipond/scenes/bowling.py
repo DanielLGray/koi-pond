@@ -299,10 +299,16 @@ class Bowling(Scene):
             self.ball.holder = "pointer"
             self.ball.hold_t = 0.0
             self.count("grabs")
-        elif button == 3 and self.phase == "ready" and self.ball is None:   # a fresh rack of pins
+        elif button == 3 and self.phase == "ready" and self.ball is None:   # start a new game
+            # (Not just new pins mid-frame: the second ball could then knock down 10 more and the
+            # frame would score 17.)
+            self.game = Game()
+            self.demo = False
+            self.standing_before = 10
             for i, p in enumerate(self.pins):
                 p.reset()
                 p.drop = 0.2 + i * 0.03
+            self.say("New game")
             self.count("racks")
         elif button == 1:
             self.poke(x, y)

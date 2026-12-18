@@ -91,6 +91,7 @@ DEFAULTS = {
         "mouse_rotate": 0,     # 0 | 90 | 180 | 270: turn the mouse's directions to match the floor
         "mouse_speed": 1.0,    # pointer speed (SDL's mouse speed scale)
         "cursor": True,        # draw a ring where the mouse is
+        "mouse_next_scene": True,  # hold the wheel button down for the next scene
         "idle_seconds": 20.0,  # the mouse stops counting as a visitor after this long untouched
         "effects_per_second": 10.0,  # most key/click effects per second (mashing can't flood it)
         "mute_console": True,  # stop keys reaching the text console behind the pond (Ctrl+Alt+Del etc.)

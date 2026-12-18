@@ -1,5 +1,41 @@
 # Changelog
 
+## 2.2.1: bug fixes
+
+Found by long soak runs (16,000-frame runs per scene with random mouse, mashing, kids and grown-ups),
+a run on Python 3.11 with pygame 2.1 (the Pi's versions), and a code review.
+
+* **Console keyboard was never muted on the Pi.** SDL reports its driver as `KMSDRM` (upper case),
+  and the check compared it to `kmsdrm`, so mashed keys still reached the login prompt. Fixed and
+  tested.
+* **Mouse moved the wrong way with `display.flip_x`/`flip_y`**, which no `mouse_rotate` could fix.
+  In CPU-scaled mode it also couldn't reach the whole floor. The pointer is now mapped back
+  through the scaling and flips.
+* **Lost key-ups wedged the keyboard.** A Bluetooth keyboard that drops its link mid-mash left keys
+  "held" for ever: they stopped working, every press counted as mashing, and a stuck Esc could open
+  the grown-up menu by itself. Held keys are now forgotten after 8 s.
+* **Lost mouse button-ups.** If the mouse slept mid-click, the pointer never went idle and a
+  right-click bubble stayed stuck to it. Buttons are let go after `idle_seconds` without events.
+* Holding the wheel to change scene has a 5 s cooldown, and `input.mouse_next_scene = false` turns
+  it off.
+* Bowling: right-click started a fresh rack mid-frame, so a frame could score 17. It now starts a new game.
+* Traffic cones are picked up again after 90 s, so a forgotten roadblock can't stop the race for good.
+* Bubbles: clicking for a long time (and bursting big bubbles) could fill the floor with hundreds
+  of bubbles. They're now capped like the other ways of making bubbles.
+* The camera's motion detector now ignores our own pointer, messages and menu (they're projected
+  movement, not people).
+* The mouse no longer counts as a person in the `people_avg/max` metrics. A per-mouse list that
+  was never emptied is gone.
+* `koi-pond teach` saves under the detector actually in use: the camera can fall back from AI to
+  motion detection during a lesson.
+* The weather badge hides the clock until the Pi has set its time from the internet (it has no
+  clock battery). Weather errors now say what Open-Meteo answered.
+* `koi-pond stats` no longer gives kid/grown-up tips when the mode is forced to kid or adult.
+* `--demo` visitors take turns being a kid and a grown-up, so the demo shows big koi and the badge.
+* `koi-pond update` re-runs the installer from the new code. Service-file changes (like 2.2.0's) and
+  kid-proofing now apply, and the installer skips apt when nothing is missing. `KOI_KIDPROOF=0` is
+  remembered. `pair-mouse` and `doctor` use bluetoothctl options that also work on older BlueZ.
+
 ## 2.2.0: mouse, kid-proof keyboard, kids and grown-ups
 
 * **Mouse.** The pointer joins in like a person on the floor, and its buttons and wheel do

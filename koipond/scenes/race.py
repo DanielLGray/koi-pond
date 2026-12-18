@@ -74,6 +74,7 @@ class Car:
 class Race(Scene):
     name = "race"
     title = "Race track"
+    CONE_SECONDS = 90.0
 
     def __init__(self, size, cfg, seed=None):
         super().__init__(size, cfg, seed)
@@ -194,6 +195,8 @@ class Race(Scene):
     # ------------------------------------------------------------------ interaction
     def _obstacles(self, people):
         """People on the track as (s, lateral, radius), plus spin-outs for stomped cars."""
+        # Cones are picked up again after a while, so a forgotten roadblock can't stop the race for good
+        self.cones = [c for c in self.cones if self.now - c[4] < self.CONE_SECONDS]
         obs = [(c[2], c[3], 12 * self.unit) for c in self.cones]
         for p in people:
             s, lat, dist = self.path.nearest(p.x, p.y)
@@ -233,7 +236,7 @@ class Race(Scene):
             if dist < self.hw * 1.3:
                 lat = max(-self.hw * 0.8, min(self.hw * 0.8, lat))
                 cx, cy, _ = self.path.offset(s, lat)
-                self.cones.append([cx, cy, s, lat])
+                self.cones.append([cx, cy, s, lat, self.now])
                 self.cones = self.cones[-6:]
                 self.count("cones")
         else:
@@ -382,7 +385,7 @@ class Race(Scene):
 
         surf.blit(self.marks, (0, 0))
         u = self.unit
-        for cx, cy, _, _ in self.cones:   # orange cones with a white band
+        for cx, cy, *_ in self.cones:   # orange cones with a white band
             r = 10 * u
             pygame.draw.circle(surf, (255, 255, 255), (cx, cy), r + lw(self, 1.2))
             pygame.draw.circle(surf, (255, 120, 20), (cx, cy), r)

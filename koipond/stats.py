@@ -236,6 +236,7 @@ def summarise(log_dir, days=7):
         "unknown": sum(1 for v in humans if not v.get("kind")),
         "both_kinds": sum(1 for v in humans if len(v.get("kinds_seen") or []) > 1),
         "sizes": len(sized), "size_hist": _size_hist(sized), "threshold": thr_now,
+        "mode": next((st.get("people_mode") for st in reversed(starts) if st.get("people_mode")), "auto"),
         "split": split_sizes(sized), "mode_changes": [m.get("mode") for m in modes][-5:],
         "lessons": [{k: x.get(k) for k in ("what", "ok", "size", "threshold", "samples", "error")} for x in lessons[-4:]],
     }
@@ -331,6 +332,9 @@ def suggestions(s, config):
     pe = s.get("people") or {}
     sp = pe.get("split")
     thr_now = pe.get("threshold")
+    if pe.get("mode", "auto") != "auto":   # kid/adult forced: the camera's split isn't used
+        sp = None
+        pe = {}
     if sp and sp["separated"] and thr_now and sp["kids_n"] >= 5 and sp["adults_n"] >= 5 \
             and abs(sp["threshold"] - thr_now) / thr_now > 0.2:
         tips.append(f"People looked like two groups, ~{sp['kid']} (kids?) and ~{sp['adult']} (grown-ups?), but the "

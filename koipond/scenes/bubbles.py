@@ -152,7 +152,7 @@ class Bubbles(Scene):
             self.drops.add(b.x + math.cos(a) * b.r, b.y + math.sin(a) * b.r, math.cos(a) * sp, math.sin(a) * sp,
                            rng.uniform(0.25, 0.45), rng.uniform(1.5, 2.8) * self.unit, 0.4,
                            (220, 235, 255), bg, drag=3.0)
-        if b.size >= 4 and not natural:  # big bubbles burst into smaller ones
+        if b.size >= 4 and not natural and len(self.bubbles) < self.target * 2.5:  # big ones burst into small
             self.count("splits")
             for k in range(3):
                 a = rng.uniform(0, TAU) if by is None else math.atan2(b.y - by.y, b.x - by.x) + (k - 1) * 0.9
@@ -163,10 +163,11 @@ class Bubbles(Scene):
 
     def poke(self, x, y):
         for b in list(self.bubbles):
-            if math.hypot(b.x - x, b.y - y) < b.r + 10:
+            if math.hypot(b.x - x, b.y - y) < b.r + 10 * self.unit:
                 self.pop(b)
                 return
-        self._spawn(x, y, size=self.rng.randrange(2, 5))
+        if len(self.bubbles) < self.target * 2.5:   # clicking all afternoon can't fill the floor
+            self._spawn(x, y, size=self.rng.randrange(2, 5))
 
     # Mouse and keyboard
     def press(self, x, y, button):

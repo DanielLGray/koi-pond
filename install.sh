@@ -10,6 +10,8 @@
 #   KOI_HDMI=1920x1080@60    force this HDMI mode at boot (for projectors that are off when the Pi boots)
 #   KOI_HDMI_PORT=HDMI-A-2   which port KOI_HDMI applies to (Pi 4: HDMI-A-1 = the micro-HDMI next to USB-C)
 #   KOI_NO_START=1           install but don't start the service
+#   KOI_KIDPROOF=0           leave the keyboard's reboot/power combinations alone (remembered)
+#   KOI_APT=1                run apt even if the packages are already installed
 #
 # Everything is wrapped in main() so a half-downloaded script never runs.
 
@@ -57,6 +59,16 @@ main() {
   say "The pond will run as user '$RUN_USER'."
 
   # ------------------------------------------------------------------ packages
+  # Re-runs (and `koi-pond update`) skip apt when everything is already there: it's slow.
+  local missing="" p st
+  for p in git ca-certificates python3 python3-numpy python3-pygame python3-picamera2 imx500-all bluez; do
+    # shellcheck disable=SC2016  # ${Status} is dpkg-query's field, not a shell variable
+    st=$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null || true)
+    [ "$st" = "install ok installed" ] || missing="$missing $p"
+  done
+  if [ -z "$missing" ] && [ "${KOI_APT:-}" != 1 ]; then
+    say "Packages already installed (KOI_APT=1 to run apt anyway)"
+  else
   say "Installing packages (a few minutes)..."
   $SUDO apt-get update -q
   $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
@@ -75,6 +87,7 @@ main() {
     $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends "$p" >/dev/null 2>&1 \
       || warn "optional package $p not available (usually fine)"
   done
+  fi
 
   # ------------------------------------------------------------------ code
   if [ -d "$PREFIX/.git" ]; then
@@ -118,7 +131,20 @@ main() {
   # ------------------------------------------------------------------ kid-proofing
   # Little hands mash keys. The pond itself mutes the console keyboard while it runs; these
   # cover the rest, and the moments the pond isn't running. KOI_KIDPROOF=0 skips them.
-  if [ "${KOI_KIDPROOF:-1}" != 0 ]; then
+  # The choice is remembered, so a later `koi-pond update` doesn't undo KOI_KIDPROOF=0.
+  local KIDPROOF="${KOI_KIDPROOF:-}"
+  if [ -z "$KIDPROOF" ]; then
+    if [ -f "$CONF_DIR/no-kidproof" ]; then KIDPROOF=0; else KIDPROOF=1; fi
+  fi
+  if [ "$KIDPROOF" = 0 ]; then
+    say "Leaving the keyboard's reboot/power combinations alone (KOI_KIDPROOF=0)"
+    $SUDO touch "$CONF_DIR/no-kidproof"
+    $SUDO rm -f /etc/sysctl.d/90-koi-pond.conf /etc/systemd/system.conf.d/90-koi-pond.conf \
+      /etc/systemd/logind.conf.d/90-koi-pond.conf
+    $SUDO systemctl unmask -q ctrl-alt-del.target 2>/dev/null || true
+    $SUDO sysctl -q --system >/dev/null 2>&1 || true
+  else
+    $SUDO rm -f "$CONF_DIR/no-kidproof"
     say "Kid-proofing the keyboard (skip with KOI_KIDPROOF=0)"
     printf '%s\n' "# koi-pond: no magic SysRq combos (Alt+PrintScreen+B reboots instantly)" "kernel.sysrq = 0" \
       | $SUDO tee /etc/sysctl.d/90-koi-pond.conf >/dev/null
@@ -194,6 +220,10 @@ main() {
 
   if [ -z "${KOI_NO_START:-}" ]; then
     $SUDO systemctl restart koi-pond.service || warn "Service didn't start - run 'koi-pond logs'"
+  fi
+  if [ -n "${KOI_UPDATE:-}" ]; then
+    say "Updated: $($SUDO git -C "$PREFIX" log -1 --format='%h %s')"
+    return 0
   fi
 
   cat <<EOF

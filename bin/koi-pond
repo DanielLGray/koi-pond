@@ -6,7 +6,6 @@ APP=/opt/koi-pond
 SERVICE=koi-pond
 CONFIG=/etc/koi-pond/config.toml
 STATE=/var/lib/koi-pond
-REPO_RAW="https://raw.githubusercontent.com/DanielLGray/koi-pond/main/install.sh"
 
 usage() {
   cat <<EOF
@@ -31,7 +30,7 @@ Usage: koi-pond <command>
   snapshot      save what the projector and camera see right now (to $STATE/logs/snapshots)
   config        edit $CONFIG, then restart
   doctor        check camera, display, packages and permissions
-  update        pull the latest code and restart
+  update        pull the latest code, re-apply the setup, restart
   uninstall     remove the service and code (--purge also removes config + calibration)
 EOF
 }
@@ -146,7 +145,7 @@ pair_mouse() {
   echo "Put the mouse in pairing mode now (usually: hold its pair/connect button until the light blinks)."
   echo "If it was paired with a phone or laptop, switch Bluetooth off there first."
   echo "Looking for up to 30 seconds..."
-  bluetoothctl --timeout 90 scan on >/dev/null 2>&1 &
+  bluetoothctl --timeout=90 scan on >/dev/null 2>&1 &
   local scan=$! found="" mac name n i
   for i in $(seq 1 30); do
     sleep 1
@@ -175,9 +174,9 @@ pair_mouse() {
   name=$(bluetoothctl info "$found" 2>/dev/null | sed -n 's/^[[:space:]]*Name: //p')
   echo "Pairing with ${name:-$found} ($found)..."
   local ok=1
-  bluetoothctl --agent NoInputNoOutput --timeout 30 pair "$found" || ok=0
+  bluetoothctl --agent=NoInputNoOutput --timeout=30 pair "$found" || ok=0
   bluetoothctl trust "$found" >/dev/null || ok=0
-  bluetoothctl --timeout 15 connect "$found" || true
+  bluetoothctl --timeout=15 connect "$found" || true
   kill "$scan" 2>/dev/null || true
   bluetoothctl scan off >/dev/null 2>&1 || true
   if [ "$ok" = 1 ] && bluetoothctl info "$found" 2>/dev/null | grep -q "Paired: yes"; then
@@ -241,11 +240,14 @@ doctor() {
   echo "  input devices:"
   sed -n 's/^N: Name="\(.*\)"/    \1/p' /proc/bus/input/devices 2>/dev/null | sort -u | head -12 || true
   if command -v bluetoothctl >/dev/null; then
-    local mac
+    local mac info
+    # (plain `devices`: the "Paired" filter is newer than some BlueZ versions)
     while read -r _ mac _; do
-      printf '    bluetooth %s: %s\n' "$(bluetoothctl info "$mac" 2>/dev/null | sed -n 's/^[[:space:]]*Name: //p')" \
-        "$(bluetoothctl info "$mac" 2>/dev/null | grep -q 'Connected: yes' && echo connected || echo 'not connected')"
-    done < <(bluetoothctl devices Paired 2>/dev/null || true)
+      info=$(bluetoothctl info "$mac" 2>/dev/null || true)
+      grep -q 'Paired: yes' <<<"$info" || continue
+      printf '    bluetooth %s: %s\n' "$(sed -n 's/^[[:space:]]*Name: //p' <<<"$info")" \
+        "$(grep -q 'Connected: yes' <<<"$info" && echo connected || echo 'not connected - click it to wake it')"
+    done < <(bluetoothctl devices 2>/dev/null || true)
   fi
   python3 - "$STATE/weather.json" <<'PY' || true
 import json, sys, time
@@ -338,12 +340,13 @@ case "$cmd" in
   config) sudo "${EDITOR:-nano}" "$CONFIG" && sudo systemctl restart "$SERVICE" && echo "Restarted with the new config." ;;
   doctor) doctor ;;
   update)
+    # Re-run the (new) installer from the checkout: it refreshes the service file, permissions and
+    # kid-proofing too, and only runs apt if a package is missing.
     branch=$(sudo git -C "$APP" rev-parse --abbrev-ref HEAD)
+    origin=$(sudo git -C "$APP" remote get-url origin)
     sudo git -C "$APP" fetch -q --depth 1 origin "$branch"
     sudo git -C "$APP" reset -q --hard FETCH_HEAD
-    sudo systemctl restart "$SERVICE"
-    echo "Updated to $(sudo git -C "$APP" log -1 --format='%h %s') and restarted."
-    echo "(For package or service changes, re-run the installer: curl -fsSL $REPO_RAW | bash)"
+    sudo env KOI_REPO="$origin" KOI_BRANCH="$branch" KOI_USER="$(svc_user)" KOI_UPDATE=1 bash "$APP/install.sh"
     ;;
   uninstall)
     read -r -p "Remove Koi Pond from this Pi? [y/N] " ans </dev/tty

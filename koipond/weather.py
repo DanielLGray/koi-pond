@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -50,8 +52,15 @@ def _get(url, params, timeout=10):
 
     req = urllib.request.Request(url + "?" + urllib.parse.urlencode(params),
                                  headers={"User-Agent": f"koi-pond/{__version__} (Raspberry Pi)"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:   # Open-Meteo explains a 400 in the body: pass that on
+        try:
+            reason = json.loads(e.read().decode("utf-8")).get("reason")
+        except (ValueError, OSError, AttributeError):
+            reason = None
+        raise RuntimeError(f"{urllib.parse.urlsplit(url).hostname} said {e.code}: {reason or e.reason}") from None
 
 
 def locate(place, get=_get):
@@ -98,6 +107,8 @@ def forecast(loc, units, get=_get):
     if units == "imperial":
         params.update(temperature_unit="fahrenheit", wind_speed_unit="mph")
     d = get(FORECAST_URL, params)
+    if d.get("error") or not isinstance(d.get("current"), dict):
+        raise RuntimeError(f"no forecast: {d.get('reason') or 'unexpected answer from open-meteo.com'}")
     cur, day = d["current"], d.get("daily") or {}
 
     def first(key):
@@ -118,7 +129,13 @@ def forecast(loc, units, get=_get):
     }
 
 
-def ring_items(report, now=None):
+def clock_trusted():
+    """The Pi has no battery clock: until it has set the time from the internet it starts from
+    whenever it was last shut down. systemd-timesyncd marks the moment it syncs."""
+    return os.path.exists("/run/systemd/timesync/synchronized") or not os.path.isdir("/run/systemd/timesync")
+
+
+def ring_items(report, now=None, clock_ok=True):
     """The words that go round the badge, most important first."""
     now = time.time() if now is None else now
     items = []
@@ -137,7 +154,8 @@ def ring_items(report, now=None):
     else:
         t = time.localtime(now)
     clock = time.strftime("%I:%M %p", t).lstrip("0") if imperial else time.strftime("%H:%M", t)
-    items.append(f"{time.strftime('%a %d %b', t).upper()}  {clock}")
+    if clock_ok:   # a wrong time is worse than none
+        items.append(f"{time.strftime('%a %d %b', t).upper()}  {clock}")
     if report and report.get("place"):
         items.append(report["place"].upper())
     if not report:
@@ -145,7 +163,9 @@ def ring_items(report, now=None):
     return items
 
 
-def clock_text(report, now=None):
+def clock_text(report, now=None, clock_ok=True):
+    if not clock_ok:
+        return "--:--"
     now = time.time() if now is None else now
     if report:
         t = time.gmtime(now + report.get("utc_offset", 0))

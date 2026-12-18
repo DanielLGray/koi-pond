@@ -91,6 +91,20 @@ class Display:
         log.info("Display: driver=%s out=%s canvas=%s mode=%s",
                  pygame.display.get_driver(), self.screen.get_size(), self.size, self.mode)
 
+    def to_canvas(self, pos):
+        """A mouse position (screen pixels) -> canvas pixels. In CPU-scaled mode the screen is
+        bigger than the canvas, and with flip_x/flip_y the picture is mirrored on its way out: the
+        pointer has to be mirrored back, or the mouse moves the wrong way (and no rotation fixes
+        a mirror)."""
+        sw, sh = self.screen.get_size()
+        x = pos[0] * self.size[0] / max(1, sw)
+        y = pos[1] * self.size[1] / max(1, sh)
+        if self.flip[0]:
+            x = self.size[0] - x
+        if self.flip[1]:
+            y = self.size[1] - y
+        return x, y
+
     def present(self):
         pg = self.pg
         if self.canvas is not self.screen:

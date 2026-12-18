@@ -39,7 +39,8 @@ and the koi come to it, cars steer round it, it pops bubbles, and it can pick up
 | `trains` | the nearest train sounds its horn | call a train down the nearest line | train speed |
 | `bowling` | pick up the ball; drag toward the pins and let go to bowl | a fresh rack of pins | steer a rolling ball |
 
-Hold the **wheel button** for a second to move to the next scene. Pair a Bluetooth mouse with
+Hold the **wheel button** for a second to move to the next scene (at most every 5 seconds; set
+`input.mouse_next_scene = false` if small hands keep finding it). Pair a Bluetooth mouse with
 `koi-pond pair-mouse` (put it in pairing mode first). If moving the mouse "up" goes the wrong way on
 the floor, set `input.mouse_rotate` to 90, 180 or 270. Check it with `koi-pond scene test`, where each
 click shows where it lands.
@@ -53,7 +54,8 @@ switch scenes, quit, or open anything.
 The Pi itself is kid-proofed too. With a keyboard on the console, key combinations can reboot it
 (Ctrl+Alt+Del, Alt+SysRq) or switch the screen to a text console (Alt+F1…F12). The pond switches the
 console's keyboard off while it runs, and the installer turns off the reboot combinations and the
-keyboard's power and sleep keys. Install with `KOI_KIDPROOF=0` to skip that.
+keyboard's power and sleep keys. Install with `KOI_KIDPROOF=0` to skip that; the choice is remembered
+when you update.
 
 **Grown-ups:** hold **Esc on its own for 3 seconds** for a menu:
 
@@ -199,7 +201,8 @@ itself lights them, so a dim room is fine, but a pitch-black one isn't.
    The projector shows 12 white dots one at a time, and the camera finds each one. At the end, a cyan
    outline shows the area the camera can see. Run it again whenever you move the camera or projector.
 
-To update, run the same `curl` line again or `koi-pond update`.
+To update, run the same `curl` line again or `koi-pond update`. Either one refreshes the service and
+settings too, and only runs apt if a package is missing.
 
 ## Commands
 

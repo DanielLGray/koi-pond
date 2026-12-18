@@ -76,6 +76,7 @@ class Toast:
         self.msg = ""
         self.left = 0.0
         self.total = 1.0
+        self.box = None     # where it was last drawn (so the motion detector can ignore it)
 
     def show(self, msg, seconds=3.0):
         self.msg, self.left, self.total = msg, seconds, seconds
@@ -85,6 +86,7 @@ class Toast:
 
     def draw(self, surf, unit):
         if self.left <= 0 or not self.msg:
+            self.box = None
             return
         import pygame
 
@@ -93,6 +95,7 @@ class Toast:
         img = render(self.msg, size, (255, 244, 214))
         w, h = surf.get_size()
         box = img.get_rect(center=(w // 2, int(h - 46 * unit))).inflate(int(28 * unit), int(14 * unit))
+        self.box = box
         panel = pygame.Surface(box.size, pygame.SRCALPHA)
         panel.fill((0, 0, 0, int(200 * a)))
         pygame.draw.rect(panel, (255, 244, 214, int(255 * a)), panel.get_rect(), max(1, int(2 * unit)),
@@ -112,6 +115,7 @@ class AdminMenu:
     def __init__(self):
         self.open = False
         self.since = 0.0
+        self.box = None
 
     def draw(self, surf, unit, mode):
         import pygame
@@ -125,6 +129,7 @@ class AdminMenu:
         bh = sum(i.get_height() + int(8 * unit) for i in imgs) + int(30 * unit)
         box = pygame.Rect(0, 0, bw, bh)
         box.center = (w // 2, h // 2)
+        self.box = box
         panel = pygame.Surface(box.size, pygame.SRCALPHA)
         panel.fill((0, 0, 0, 225))
         pygame.draw.rect(panel, (255, 236, 170), panel.get_rect(), max(2, int(3 * unit)), border_radius=int(12 * unit))
@@ -145,6 +150,7 @@ class Keyboard:
     MASH_COOLDOWN = 3.0
     MASH_END = 2.5       # a mash "session" ends after this long without a key
     ESC_HOLD = 3.0
+    STUCK = 8.0          # a key "held" longer than this is assumed released (lost key-up)
 
     def __init__(self, size, ic, stats, rng):
         self.w, self.h = size
@@ -152,7 +158,7 @@ class Keyboard:
         self.bucket = RateLimit(float(ic["effects_per_second"]))
         self.stats = stats
         self.rng = rng
-        self.down = set()
+        self.down = {}          # scancode -> when it went down
         self.recent = deque()
         self.last_mash = -1e9
         self.session = None     # [start, presses] while someone is mashing
@@ -196,11 +202,11 @@ class Keyboard:
         out = []
         sc = getattr(ev, "scancode", 0) or 0
         if ev.type == pygame.KEYUP:
-            self.down.discard(sc)
+            self.down.pop(sc, None)
             return out
-        if sc in self.down:     # auto-repeat of a held key: not a new press
+        if sc in self.down and now - self.down[sc] < self.STUCK:   # auto-repeat of a held key
             return out
-        self.down.add(sc)
+        self.down[sc] = now
         self.stats["keys"] += 1
         self.last_key = now
         self.recent.append(now)
@@ -245,6 +251,10 @@ class Keyboard:
 
     def tick(self, dt, now):
         out = []
+        # Bluetooth keyboards drop key-ups when they sleep or lose the link mid-mash. A key that
+        # never comes back up would count as "held" for ever: forget it after a while.
+        for sc in [s for s, t in self.down.items() if now - t > self.STUCK]:
+            del self.down[sc]
         if self.session and now - self.last_key > self.MASH_END:
             start, n = self.session
             self.events.append({"seconds": round(self.last_key - start, 1), "presses": n})
@@ -268,14 +278,18 @@ class Pointer:
     """The mouse as a visitor on the floor, with buttons and a wheel."""
 
     MIDDLE_HOLD = 1.2   # hold the wheel this long for the next scene
+    NEXT_COOLDOWN = 5.0  # ...and not again for this long (a small hand clamped on the wheel)
 
-    def __init__(self, size, ic, unit, stats):
+    def __init__(self, size, ic, unit, stats, to_canvas=None):
         self.w, self.h = size
         self.unit = unit
+        self.to_canvas = to_canvas or (lambda pos: pos)   # screen -> canvas (scaling, flips)
         self.enabled = bool(ic["mouse"])
         self.rot = int(ic["mouse_rotate"])
         self.idle = float(ic["idle_seconds"])
         self.show_cursor = bool(ic["cursor"])
+        self.next_scene = bool(ic["mouse_next_scene"])
+        self.last_next = -1e9
         self.stats = stats
         self.r = 34 * unit
         self.x, self.y = self.w / 2, self.h / 2
@@ -289,7 +303,6 @@ class Pointer:
         self.wheel = RateLimit(25, 30)
         self.trail = deque(maxlen=10)
         self.alpha = 0.0
-        self.departed = []
         self.session = None
         self.departed_session = None
         self._sprite = None
@@ -316,7 +329,7 @@ class Pointer:
         if not self.enabled:
             return []
         if ev.type == pygame.MOUSEMOTION:
-            x, y = self.map(ev.pos)
+            x, y = self.map(self.to_canvas(ev.pos))
             d = math.hypot(x - self.x, y - self.y)
             if d > 0.5:
                 self.x, self.y = x, y
@@ -371,7 +384,15 @@ class Pointer:
         out = []
         if 2 in self.buttons and not self.mid_fired and now - self.buttons[2] >= self.MIDDLE_HOLD:
             self.mid_fired = True
-            out.append(("next",))
+            if self.next_scene and now - self.last_next >= self.NEXT_COOLDOWN:
+                self.last_next = now
+                out.append(("next",))
+        if self.buttons and now - self.last_move > self.idle:
+            # No mouse event for a long time with a button "down": the mouse slept or dropped its
+            # link before the button-up arrived. Let go, so nothing stays stuck to the pointer.
+            for b in list(self.buttons):
+                if self.buttons.pop(b) is not None and b in (1, 3):
+                    out.append(("release", self.x, self.y, b, 0.0, 0.0))
         k = min(1.0, dt * 12)
         self.vx += ((self.x - self.px) / max(dt, 1e-3) - self.vx) * k
         self.vy += ((self.y - self.py) / max(dt, 1e-3) - self.vy) * k
@@ -392,7 +413,6 @@ class Pointer:
             p.x, p.y, p.vx, p.vy, p.seen = self.x, self.y, self.vx, self.vy, now
             p.max_speed = max(p.max_speed, speed)
         elif p is not None:
-            self.departed.append(p)
             self.person = None
         if not active and self.session:
             s = self.session
@@ -435,7 +455,7 @@ class Pointer:
                 surf.blit(self._dot, self._dot.get_rect(center=(x, y)))
         self._sprite.set_alpha(int(255 * self.alpha))
         surf.blit(self._sprite, self._sprite.get_rect(center=(self.x, self.y)))
-        if 2 in self.buttons and not self.mid_fired:
+        if 2 in self.buttons and not self.mid_fired and self.next_scene and now - self.last_next >= self.NEXT_COOLDOWN:
             f = min(1.0, (now - self.buttons[2]) / self.MIDDLE_HOLD)
             if f > 0.15:
                 rr = 26 * u
@@ -449,11 +469,11 @@ class Pointer:
 class Interaction:
     """Owns the keyboard, the mouse and the floor messages for the main loop."""
 
-    def __init__(self, size, cfg, rng, unit):
+    def __init__(self, size, cfg, rng, unit, to_canvas=None):
         ic = cfg["input"]
         self.stats = new_stats()
         self.keys = Keyboard(size, ic, self.stats, rng)
-        self.pointer = Pointer(size, ic, unit, self.stats)
+        self.pointer = Pointer(size, ic, unit, self.stats, to_canvas)
         self.toast = Toast()
         self.unit = unit
 
@@ -474,6 +494,18 @@ class Interaction:
         s, self.stats = self.stats, new_stats()
         self.keys.stats = self.pointer.stats = self.stats
         return s
+
+    def covers(self, x, y):
+        """Is (x, y) on something we drew ourselves (pointer, message, menu)? Movement there is
+        the projection changing, not a person: the camera's motion detector should ignore it."""
+        p = self.pointer
+        if p.alpha > 0.05 and p.show_cursor and math.hypot(x - p.x, y - p.y) < 60 * self.unit:
+            return True
+        margin = 40 * self.unit
+        for box in (self.toast.box, self.keys.admin.box if self.keys.admin.open else None):
+            if box is not None and box.inflate(margin, margin).collidepoint(x, y):
+                return True
+        return False
 
     def draw(self, surf, now, mode):
         self.pointer.draw(surf, now)

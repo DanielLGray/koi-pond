@@ -92,6 +92,7 @@ mouse = true
 mouse_rotate = 0          # 0, 90, 180 or 270 if moving the mouse "up" goes the wrong way on the floor
 mouse_speed = 1.0         # 0.5 = slower pointer
 cursor = true             # draw a ring where the mouse points
+mouse_next_scene = true   # holding the wheel button down for a second goes to the next scene
 idle_seconds = 20.0       # the mouse stops counting as a visitor after this long untouched
 effects_per_second = 10.0 # most splashes per second, however fast the keys are mashed
 mute_console = true       # keep mashed keys away from the text console (Ctrl+Alt+Del, Alt+F1...)

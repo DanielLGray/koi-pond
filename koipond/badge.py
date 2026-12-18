@@ -13,7 +13,7 @@ import math
 import pygame
 
 from .ui import font as font_of
-from .weather import clock_text, ring_items
+from .weather import clock_text, clock_trusted, ring_items
 
 ACCENT = {"sun": (255, 214, 110), "partly": (255, 214, 110), "moon": (210, 220, 255),
           "partly_night": (210, 220, 255), "cloud": (225, 232, 240), "fog": (225, 232, 240),
@@ -111,6 +111,7 @@ class WeatherBadge:
         self._ring_rot = (None, None)
         self._center_rot = (None, None)
         self._center_at = -1.0   # when the middle was last turned (it's re-rotated at most ~8x a second)
+        self._clock_ok = (None, -1e9)   # (trusted?, when checked)
 
     # ------------------------------------------------------------------ motion
     def _target(self, ax, ay, ar):
@@ -236,14 +237,17 @@ class WeatherBadge:
         if self.alpha < 0.02:
             return
         icon = report.get("icon") if report else None
-        items = tuple(ring_items(report, wall))
+        if self.t - self._clock_ok[1] > 30:
+            self._clock_ok = (clock_trusted(), self.t)
+        ok = self._clock_ok[0]
+        items = tuple(ring_items(report, wall, ok))
         if self._ring_key != (icon, items):
             # The disc is round, so it turns with the text: one image, one rotation, one blit
             ring = self._make_disc(icon)
             ring.blit(self._make_ring(list(items)), (0, 0))
             self._ring, self._ring_key = ring, (icon, items)
             self._ring_rot = (None, None)
-        clock = clock_text(report, wall)
+        clock = clock_text(report, wall, ok)
         ckey = (icon, report.get("temp") if report else None, None if report else clock)
         if self._center_key != ckey:
             self._center, self._center_key = self._make_center(report, clock), ckey

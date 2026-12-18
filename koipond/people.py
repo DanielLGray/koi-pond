@@ -163,8 +163,11 @@ class Lesson:
         self.left -= dt
         return self.left <= 0
 
-    def finish(self, state):
-        """Save what we learned. Returns a result dict for the log and the screen."""
+    def finish(self, state, detector=None):
+        """Save what we learned. Returns a result dict for the log and the screen. detector: the
+        one in use at the end (the camera may have fallen back from AI to motion meanwhile)."""
+        if detector and detector != "none":
+            self.detector = detector
         res = {"what": self.what, "detector": self.detector, "samples": len(self.samples)}
         if len(self.samples) < self.MIN_SAMPLES:
             res.update(ok=False, error="hardly saw anyone - stand under the camera and walk around")

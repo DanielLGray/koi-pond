@@ -24,13 +24,24 @@ CALIBRATION_FILE = "calibration.json"
 SCENE_FILE = "scene"  # in the state folder; written by `koi-pond scene <name>`
 
 
+def should_mute_console(ic, windowed, headless, driver):
+    """Only when drawing straight to the screen (KMS/DRM) from the service. SDL calls that driver
+    "KMSDRM" (upper case), though SDL_VIDEODRIVER=kmsdrm selects it."""
+    return bool(ic["mute_console"] and ic["kid_proof"] and not windowed and not headless
+                and (driver or "").lower() == "kmsdrm")
+
+
 class DemoVisitors:
-    """Fake people for testing without a camera (--demo). Uses the scene's own clock."""
+    """Fake people for testing without a camera (--demo). Uses the scene's own clock.
+    They take turns being a grown-up and a kid (by how big they look to the camera)."""
 
     def __init__(self, w, h, rng):
         self.w, self.h, self.rng = w, h, rng
+        self.unit = min(w, h) / 540.0
         self.v = None
         self.next_at = 3.0
+        self.threshold = 0.30   # the app sets this to the kid/grown-up line in use
+        self.adult = False
 
     def points(self, now, dt):
         rng = self.rng
@@ -40,13 +51,15 @@ class DemoVisitors:
                 x = {"l": -40, "r": self.w + 40}.get(side, rng.uniform(0.2, 0.8) * self.w)
                 y = {"t": -40, "b": self.h + 40}.get(side, rng.uniform(0.2, 0.8) * self.h)
                 tx, ty = rng.uniform(0.3, 0.7) * self.w, rng.uniform(0.3, 0.7) * self.h
-                self.v = {"x": x, "y": y, "tx": tx, "ty": ty, "stay": rng.uniform(4, 9), "leaving": False}
+                self.adult = not self.adult
+                self.v = {"x": x, "y": y, "tx": tx, "ty": ty, "stay": rng.uniform(4, 9), "leaving": False,
+                          "size": self.threshold * (rng.uniform(1.3, 1.6) if self.adult else rng.uniform(0.45, 0.7))}
             return []
         v = self.v
         dx, dy = v["tx"] - v["x"], v["ty"] - v["y"]
         d = math.hypot(dx, dy)
         if d > 4:
-            step = min(d, 120 * dt)
+            step = min(d, 120 * self.unit * dt)
             v["x"] += dx / d * step
             v["y"] += dy / d * step
         elif not v["leaving"]:
@@ -58,7 +71,7 @@ class DemoVisitors:
             self.v = None
             self.next_at = now + rng.uniform(3, 8)
             return []
-        return [(v["x"], v["y"], 40.0)]
+        return [(v["x"], v["y"], 40.0 * self.unit, 0, v["size"])]
 
 
 def _overlay(surf, people, status, fps, calibrated, scene, now):
@@ -212,10 +225,11 @@ class _Window:
 
     def add(self, people, scene):
         self.frames += 1
+        people = [p for p in people if p.cls != POINTER]   # the mouse isn't a visitor
         self.people_sum += len(people)
         self.people_max = max(self.people_max, len(people))
-        self.adults_max = max(self.adults_max, sum(1 for p in people if p.kind == "adult" and p.cls != POINTER))
-        self.kids_max = max(self.kids_max, sum(1 for p in people if p.kind == "kid" and p.cls != POINTER))
+        self.adults_max = max(self.adults_max, sum(1 for p in people if p.kind == "adult"))
+        self.kids_max = max(self.kids_max, sum(1 for p in people if p.kind == "kid"))
         for k, v in scene.gauges().items():
             self.g_sum[k] = self.g_sum.get(k, 0) + v
             self.g_max[k] = max(self.g_max.get(k, v), v)
@@ -305,11 +319,10 @@ def run(args):
 
         # Keyboard, mouse, kids and grown-ups, the weather badge
         unit = min(size) / 540.0
-        inter = Interaction(size, cfg, random.Random(seed), unit)
+        inter = Interaction(size, cfg, random.Random(seed), unit, display.to_canvas)
         if not args.windowed:
             pygame.mouse.set_visible(False)   # we draw our own pointer
-        if ic["mute_console"] and ic["kid_proof"] and not args.windowed and not headless \
-                and pygame.display.get_driver() == "kmsdrm":
+        if should_mute_console(ic, args.windowed, headless, pygame.display.get_driver()):
             from .console import ConsoleKeyboard
 
             console = ConsoleKeyboard(state)
@@ -447,6 +460,8 @@ def run(args):
 
             # Who's on the floor this frame?
             if demo or (args.windowed and worker is None):
+                if demo:
+                    demo.threshold = kinds.threshold
                 people = tracker.update(demo.points(now, dt) if demo else [], now)
             else:
                 pts, stamp, status, kind = shared.snapshot()
@@ -456,7 +471,7 @@ def run(args):
                     if kind == "motion":
                         n0 = len(pts)
                         pts = [p for p in pts if not scene.self_motion_near(p[0], p[1])
-                               and not (badge and badge.covers(p[0], p[1]))]
+                               and not (badge and badge.covers(p[0], p[1])) and not inter.covers(p[0], p[1])]
                         window.motion_rejected += n0 - len(pts)
                     if lesson:
                         lesson.feed(pts)
@@ -480,7 +495,7 @@ def run(args):
             inter.keys.events.clear()
             if lesson:
                 if lesson.tick(dt):
-                    res = lesson.finish(state)
+                    res = lesson.finish(state, kinds.detector)  # the detector actually in use now
                     dlog.event("teach", **res)
                     kinds.reload()
                     who = "grown-up" if res["what"] == "adult" else "kid"
