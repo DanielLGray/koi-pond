@@ -193,3 +193,116 @@ def test_report_bundle(tmp_path, monkeypatch):
     names = tarfile.open(out).getnames()
     for want in ("stats.txt", "stats.json", "system.txt", "journal.txt", "calibration.json", "logs/events-"):
         assert any(want in n for n in names), want
+
+
+# ---------------------------------------------------------------------------- v2.2.3: failures
+def _lines(path):
+    return [json.loads(x) for x in open(path)] if path.exists() else []
+
+
+def test_writer_survives_anything_and_keeps_logging(tmp_path, monkeypatch):
+    """If the writer thread died, logging would silently stop for good."""
+    d = datalog.DataLog(CFG, tmp_path)
+    calls = {"n": 0}
+    real = d._prune_snapshots
+
+    def boom():
+        calls["n"] += 1
+        raise RuntimeError("unexpected")
+    monkeypatch.setattr(d, "_prune_snapshots", boom)
+    d._job("__prune_snapshots__")
+    assert wait_for(lambda: calls["n"] == 1)
+    monkeypatch.setattr(d, "_prune_snapshots", real)
+    loop = {}
+    loop["self"] = loop
+    d.event("odd", data=loop)            # a circular record can't be written: skip just it
+    d.event("after", n=1)
+    d.close()
+    assert calls["n"] == 1 and d._thread is None
+    ev = _lines(tmp_path / f"events-{datalog.today()}.jsonl")
+    assert [e["type"] for e in ev] == ["after"]
+
+
+def test_logging_comes_back_after_the_folder_is_cleared(tmp_path):
+    import shutil
+
+    d = datalog.DataLog(CFG, tmp_path / "logs")
+    d.event("one")
+    d._flush({"events": [{"type": "warm"}]})
+    shutil.rmtree(tmp_path / "logs")         # `sudo rm -rf .../logs` while it runs
+    d._flush({"events": [{"type": "lost?"}]})
+    d._flush({"events": [{"type": "two"}]})
+    d.close()
+    ev = _lines(tmp_path / "logs" / f"events-{datalog.today()}.jsonl")
+    assert "two" in [e["type"] for e in ev]
+
+
+def test_disk_full_is_survived(tmp_path, monkeypatch):
+    import builtins
+    import errno
+
+    d = datalog.DataLog(CFG, tmp_path)
+    real_open = builtins.open
+    full = {"on": True}
+
+    def fake_open(path, mode="r", *a, **kw):
+        if full["on"] and str(path).startswith(str(tmp_path)) and "a" in mode:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_open(path, mode, *a, **kw)
+    monkeypatch.setattr(builtins, "open", fake_open)
+    d._flush({"events": [{"type": "while-full"}]})
+    assert d.write_errors == 1
+    full["on"] = False
+    d._flush({"events": [{"type": "space-again"}]})
+    d.close()
+    assert [e["type"] for e in _lines(tmp_path / f"events-{datalog.today()}.jsonl")] == ["space-again"]
+
+
+def test_a_stuck_writer_never_blocks_the_pond(tmp_path):
+    d = datalog.DataLog(CFG, tmp_path)
+    d.enabled = True
+    d._q = __import__("queue").Queue(maxsize=3)      # pretend the SD card hung and the queue filled
+    for _ in range(5):
+        d.event("x")
+    t = time.monotonic()
+    d._job("__prune_snapshots__")
+    d.begin_session()
+    assert time.monotonic() - t < 0.5 and d.dropped >= 2
+
+
+def test_pruning_copes_with_files_vanishing(tmp_path, monkeypatch):
+    d = datalog.DataLog(CFG, tmp_path)
+    (tmp_path / "snapshots" / "a.jpg").write_bytes(b"x")
+    real_stat = type(tmp_path).stat
+
+    def flaky(self, *a, **kw):
+        if self.name == "a.jpg":
+            raise FileNotFoundError(self)
+        return real_stat(self, *a, **kw)
+    monkeypatch.setattr(type(tmp_path), "stat", flaky)
+    d._prune()
+    d._prune_snapshots()
+    d.close()
+
+
+def test_stats_on_a_month_of_metrics_fits_a_pi_3(tmp_path):
+    """It used to keep every record: a month of metrics took over a gigabyte."""
+    import resource
+
+    d = tmp_path / "logs"
+    d.mkdir()
+    rec = {"v": 1, "ts": 1.8e9, "sid": "s", "type": "metrics", "frames": 900, "fps": 59.5, "target_fps": 60,
+           "window_s": 15, "scene": "koi", "frame_ms": {"p50": 16.6, "p95": 18, "p99": 25, "max": 40},
+           "work_ms": {"update": 2, "draw": 3, "present": 4}, "sys": {"temp_c": 55, "mem_avail_mb": 2000,
+           "rss_mb": 150, "cpu_pct": 60, "throttled": 0}, "camera": {"fps": 15, "inference_hz": 15, "errors": 0},
+           "gauges": {"feeding": {"avg": 1, "max": 3}}, "counters": {"ripples": 10}, "input": {"keys": 2}}
+    line = json.dumps(rec) + "\n"
+    import datetime as dt
+    for k in range(10):
+        day = (dt.date.today() - dt.timedelta(days=k)).isoformat()
+        (d / f"metrics-{day}.jsonl").write_text(line * 5760)
+    before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    s = stats.summarise(d, 10)
+    grew_mb = (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before) / 1024
+    assert s["performance"]["windows"] == 57600 and s["play"]["keys"] == 115200
+    assert grew_mb < 60, grew_mb

@@ -140,3 +140,27 @@ def test_camera_process_is_restarted_after_a_crash(fake_picamera2, tmp_path, mon
     events = [json.loads(line) for line in open(next(tmp_path.glob("events-*.jsonl")))]
     assert any(e["type"] == "camera_process_exit" and e["code"] == 9 for e in events)
     assert cammod  # imported for clarity
+
+
+def test_a_hung_camera_process_is_restarted(fake_picamera2, tmp_path, monkeypatch):
+    """libcamera can hang rather than crash: the process is alive but silent."""
+    from koipond.camera import CameraProcess
+
+    monkeypatch.setenv("FAKE_CAMERA_HANG_AFTER", "30")   # freezes after ~0.3 s of frames
+    monkeypatch.setattr(CameraProcess, "STALL", 1.5)
+    cfg = config.load("/nonexistent")
+    cfg["camera"]["detector"] = "motion"
+    dlog = datalog.DataLog(cfg["datalog"], tmp_path)
+    shared = SharedDetections()
+    cam = CameraProcess(cfg["camera"], Mapper((640, 480), (960, 540)), shared, dlog=dlog, dcfg=cfg["datalog"])
+    cam.start()
+    try:
+        first = cam.proc.pid
+        assert wait_until(lambda: cam.restarts >= 1 and cam.is_alive(), timeout=30), "not restarted"
+        assert cam.proc.pid != first
+    finally:
+        cam.stop()
+        cam.join(5)
+        dlog.close()
+    events = [json.loads(line) for line in open(next(tmp_path.glob("events-*.jsonl")))]
+    assert any(e["type"] == "camera_stall" and e["had_frames"] for e in events)

@@ -236,11 +236,12 @@ def load(path=None):
             log.warning("Python has no tomllib; ignoring %s and using defaults", p)
         else:
             try:
-                with open(p, "rb") as f:
-                    raw = tomllib.load(f)
+                data = p.read_bytes()
+                raw = tomllib.loads(data.decode("utf-8"))
                 log.info("Config: %s", p)
-            except (OSError, tomllib.TOMLDecodeError) as e:
-                log.error("Could not read %s (%s); using defaults", p, e)
+                _remember_good(p, data)
+            except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
+                raw = _last_good(p, e)
     cfg = copy.deepcopy(DEFAULTS)
     wanted = (raw.get("display") or {}).get("profile", "auto") if isinstance(raw.get("display"), dict) else "auto"
     profile = wanted if wanted in hardware.PROFILES else hardware.detect()
@@ -252,6 +253,72 @@ def load(path=None):
     _validate(cfg)
     cfg["display"]["profile"] = profile  # record what was actually used
     return cfg
+
+
+GOOD = "last-good-config.toml"   # in the state folder
+
+
+def _remember_good(p, data):
+    """Keep a copy of the last config that worked: one typo shouldn't undo every setting (a ceiling
+    projector's flip_x, say, would turn the picture upside down)."""
+    if p.resolve() != Path(DEFAULT_PATH).resolve():
+        return   # only the real config (not tests, not --config experiments)
+    try:
+        sd = state_dir()
+        if hasattr(os, "geteuid") and os.geteuid() != sd.stat().st_uid:
+            return   # e.g. run by hand as root: leave the copy to the service's own user
+        good = sd / GOOD
+        if not good.exists() or good.read_bytes() != data:
+            tmp = good.with_suffix(".tmp")
+            tmp.write_bytes(data)
+            tmp.replace(good)
+    except OSError:
+        pass
+
+
+def _last_good(p, err):
+    try:
+        good = state_dir() / GOOD
+        if p.resolve() == Path(DEFAULT_PATH).resolve() and good.is_file():
+            raw = tomllib.loads(good.read_text("utf-8"))
+            log.error("%s has a mistake (%s): using the last settings that worked. Fix it with "
+                      "'koi-pond config'.", p, err)
+            return raw
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        pass
+    log.error("Could not read %s (%s); using defaults. Fix it with 'koi-pond config'.", p, err)
+    return {}
+
+
+def check(path=None):
+    """`python3 -m koipond check-config`: 0 = fine, 1 = some settings ignored, 2 = can't be read."""
+    path = Path(path or os.environ.get("KOI_CONFIG") or DEFAULT_PATH)
+    if tomllib is None:
+        return 0
+    try:
+        tomllib.loads(path.read_bytes().decode("utf-8"))
+    except OSError as e:
+        print(f"Can't open {path}: {e.strerror}")
+        return 2
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
+        print(f"{path} has a mistake: {e}")
+        return 2
+    problems = []
+
+    class _Catch(logging.Handler):
+        def emit(self, record):
+            if record.levelno >= logging.WARNING:
+                problems.append(record.getMessage())
+    h = _Catch()
+    log.addHandler(h)
+    try:
+        load(path)
+    finally:
+        log.removeHandler(h)
+    for msg in problems:
+        print("  - " + msg)
+    print("Config OK." if not problems else f"{len(problems)} setting(s) ignored (using their defaults); the rest is fine.")
+    return 1 if problems else 0
 
 
 def state_dir():

@@ -19,6 +19,8 @@ ExecStart=/usr/bin/python3 -m koipond run
 # keys can't reach the login prompt, Ctrl+Alt+Del or Alt+F-keys), and this puts it back.
 AmbientCapabilities=CAP_SYS_TTY_CONFIG
 ExecStopPost=/usr/bin/python3 -m koipond console-restore
+# If the main loop freezes, systemd kills and restarts it (the pond pings every few seconds)
+WatchdogSec=120
 Restart=always
 RestartSec=5
 # The app and its camera process both get SIGTERM; give them time to close the camera

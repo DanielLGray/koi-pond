@@ -1,5 +1,46 @@
 # Changelog
 
+## 2.2.3: long-running reliability
+
+The focus this time was what goes wrong after days on its own. I simulated:
+* a full, read-only or cleared SD card
+* a camera that hangs instead of crashing
+* clocks that jump
+* two hours of every scene with visitors standing on tracks and lanes
+* the preview/calibrate/uninstall commands and the installer run repeatedly against fake system tools
+
+* **Logging could stop for good.** One unexpected error (a file vanishing during clean-up, an odd
+  record) killed the log writer thread, and from then on every record was quietly dropped. The
+  writer now survives anything, skips just the bad record, and reopens its files if the logs
+  folder is cleared while it runs. Before, writes went into deleted files.
+* **A stuck SD card could freeze the pond.** Snapshots and housekeeping put work on the writer's
+  queue with a blocking call. They now never wait, and shutdown no longer hangs on a stuck writer.
+* **A hung camera stayed hung for ever.** libcamera can hang rather than crash: the process stays
+  alive but sends nothing, so the people-tracking silently stopped.
+  * Pi 4/5: the camera process is now restarted after 30 s of silence (3 minutes before the
+    first result, for the AI Camera's first firmware upload).
+  * Pi 3 (camera thread): the pond restarts itself after 90 s.
+  * Both are logged as `camera_stall` and reported by `koi-pond stats`.
+* **A frozen picture stayed frozen.** The service now has a systemd watchdog: the main loop
+  checks in every 5 s, and if it ever freezes (a stuck display driver, say), systemd restarts it.
+  The stack trace of where it was stuck goes into the journal. `systemctl status koi-pond` now
+  shows the scene, frame rate and mode.
+* **One typo in the config reset every setting**, including a ceiling projector's flips (so the
+  picture would come out upside down). The pond now keeps the last settings that worked and
+  logs the mistake. `koi-pond config` checks the file after you save. On a mistake it offers to edit again and doesn't restart.
+  It also lists settings that were ignored. The new `python3 -m koipond check-config` is also in
+  `koi-pond doctor`.
+* **`koi-pond stats` needed about 340 MB for a week of logs and 1.4 GB for a month**, more than a
+  Pi 3 has. It now uses 22 MB and 40 MB.
+* **Installer:** `KOI_HDMI` is checked before anything is changed (a typo used to go straight into
+  cmdline.txt, which the Pi needs to boot), and `KOI_HDMI=auto` removes a forced mode. `koi-pond
+  uninstall` now also removes it and restores the SysRq setting right away.
+* Weather: a report fetched while the clock was wrong no longer counts as fresh for ever, and the
+  hourly error message isn't silenced by a clock jump.
+* Checked and fine: bowling, race and trains never got stuck in 2+ simulated hours. They only
+  pause while someone stands on the track or among the pins, as intended. `preview`, `demo`
+  and `calibrate` restart the service even when they fail or the SSH session drops.
+
 ## 2.2.2: more bug fixes
 
 Found with new methods: bowling scores checked against a reference scorer over 20,000 random

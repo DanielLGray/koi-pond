@@ -35,6 +35,7 @@ def main(argv=None):
     t.add_argument("--seconds", type=int, default=30)
 
     sub.add_parser("console-restore", help="give the keyboard back to the text console (service stop)")
+    sub.add_parser("check-config", help="check the config file for mistakes")
     w = sub.add_parser("weather", help="fetch the weather once and print what the badge would say")
     w.add_argument("--place", help="override weather.place")
 
@@ -51,7 +52,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
     if args.cmd is None:
         args = ap.parse_args(list(argv if argv is not None else sys.argv[1:]) + ["run"])
-    _setup_logging(args.verbose, quiet=args.cmd in ("weather", "stats", "report", "console-restore"))
+    _setup_logging(args.verbose, quiet=args.cmd in ("weather", "stats", "report", "console-restore", "check-config"))
     try:
         faulthandler.enable()  # C-level crashes (SDL, drivers) still leave a Python stack in the journal
     except (OSError, ValueError, AttributeError):  # stderr isn't a real file (e.g. under a test runner)
@@ -71,6 +72,9 @@ def main(argv=None):
         if args.cmd == "report":
             from . import report
             return report.main(args)
+        if args.cmd == "check-config":
+            from . import config
+            return config.check(args.config)
         if args.cmd == "console-restore":
             from . import config, console
             return console.restore_saved(config.state_dir())

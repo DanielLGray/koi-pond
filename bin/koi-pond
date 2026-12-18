@@ -232,6 +232,7 @@ doctor() {
     [ -r "$s" ] && printf '         %s: %s\n' "$(basename "$(dirname "$s")")" "$(cat "$s")"
   done
   check "calibration saved" test -f "$STATE/calibration.json"
+  check "config has no mistakes" as_pond_user check-config
   printf '  mode: %s\n' "$(cat "$STATE/mode" 2>/dev/null || echo "auto (default)")"
   show_learned | sed 's/^  /    /'
   check "kid-proof: SysRq combos off" grep -qx 0 /proc/sys/kernel/sysrq
@@ -337,7 +338,20 @@ case "$cmd" in
     echo "Saved. Latest snapshots:"
     find "$STATE/logs/snapshots" -type f -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -2 | cut -d' ' -f2-
     ;;
-  config) sudo "${EDITOR:-nano}" "$CONFIG" && sudo systemctl restart "$SERVICE" && echo "Restarted with the new config." ;;
+  config)
+    while true; do
+      sudo "${EDITOR:-nano}" "$CONFIG"
+      rc=0
+      as_pond_user check-config || rc=$?
+      [ "$rc" -lt 2 ] && break
+      read -r -p "Edit it again to fix that? [Y/n] " ans </dev/tty || ans=n
+      if [[ "$ans" =~ ^[Nn] ]]; then
+        echo "Not restarting: the pond keeps the settings it has now (or the last ones that worked)."
+        exit 1
+      fi
+    done
+    sudo systemctl restart "$SERVICE" && echo "Restarted with the new config."
+    ;;
   doctor) doctor ;;
   update)
     # Re-run the (new) installer from the checkout: it refreshes the service file, permissions and
@@ -357,7 +371,15 @@ case "$cmd" in
     sudo rm -f /etc/sysctl.d/90-koi-pond.conf /etc/systemd/system.conf.d/90-koi-pond.conf \
       /etc/systemd/logind.conf.d/90-koi-pond.conf
     sudo systemctl unmask -q ctrl-alt-del.target 2>/dev/null || true
+    sudo sysctl -q --system >/dev/null 2>&1 || true
     sudo systemctl daemon-reload
+    # a forced HDMI mode (KOI_HDMI) added by the installer
+    for f in /boot/firmware/cmdline.txt /boot/cmdline.txt; do
+      if [ -f "$f.koi-backup" ] && [ -f "$f" ]; then
+        sudo sed -i -E 's/ ?video=HDMI-A-[0-9]:[0-9]+x[0-9]+(@[0-9]+)?D//g' "$f"
+        echo "Removed the forced HDMI mode from $f (the original is in $f.koi-backup)."
+      fi
+    done
     sudo rm -rf "$APP"
     if [ "${1:-}" = "--purge" ]; then sudo rm -rf /etc/koi-pond "$STATE"; fi
     echo "Removed. (apt packages were left installed.)"

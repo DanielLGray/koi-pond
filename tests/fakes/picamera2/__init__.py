@@ -1,6 +1,7 @@
 """A stand-in for picamera2, for tests on machines without a camera.
 
-FAKE_CAMERA_CRASH_AFTER=N makes the process die hard after N frames (like a libcamera crash)."""
+FAKE_CAMERA_CRASH_AFTER=N makes the process die hard after N frames (like a libcamera crash).
+FAKE_CAMERA_HANG_AFTER=N makes the next capture block for ever after N frames (a libcamera hang)."""
 import os
 import time
 
@@ -15,6 +16,10 @@ def _tick():
     limit = int(os.environ.get("FAKE_CAMERA_CRASH_AFTER", "0") or 0)
     if limit and _frames >= limit:
         os._exit(9)
+    hang = int(os.environ.get("FAKE_CAMERA_HANG_AFTER", "0") or 0)
+    if hang and _frames >= hang:
+        while True:
+            time.sleep(3600)
     time.sleep(0.01)
 
 

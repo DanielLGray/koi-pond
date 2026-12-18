@@ -768,3 +768,34 @@ def test_coordinates_pick_sensible_units():
     assert weather.locate("51.5, -0.12", g)["country"] == ""             # London
     with pytest.raises(RuntimeError):
         weather.locate("-122.68, 45.52", g)                              # the wrong way round
+
+
+def test_a_hung_camera_thread_restarts_the_pond():
+    cc = {"process": False}
+    w = object()
+    assert app.camera_stalled(w, cc, 100.0, "ai", now=100.0 + app.CAMERA_STALL + 1)
+    assert not app.camera_stalled(w, cc, 100.0, "ai", now=150.0)                    # just quiet
+    assert not app.camera_stalled(w, cc, 0.0, "ai", now=1000.0)                     # never started
+    assert not app.camera_stalled(w, cc, 100.0, "camera error: x", now=1000.0)     # retrying anyway
+    assert not app.camera_stalled(w, {"process": True}, 100.0, "ai", now=1000.0)   # restarts itself
+    assert not app.camera_stalled(None, cc, 100.0, "ai", now=1000.0)
+
+
+def test_tells_systemd_it_is_alive(tmp_path, monkeypatch):
+    import socket as so
+
+    monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
+    path = str(tmp_path / "notify.sock")
+    srv = so.socket(so.AF_UNIX, so.SOCK_DGRAM)
+    srv.bind(path)
+    srv.settimeout(2)
+    monkeypatch.setenv("NOTIFY_SOCKET", path)
+    assert app.run(run_args(frames=20)) == 0
+    got = []
+    try:
+        while True:
+            got.append(srv.recv(4096).decode())
+    except so.timeout:
+        pass
+    srv.close()
+    assert "READY=1" in got[0] and any("WATCHDOG=1" in g and "STATUS=koi" in g for g in got)

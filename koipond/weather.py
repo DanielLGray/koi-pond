@@ -201,20 +201,20 @@ class WeatherService(threading.Thread):
         self._halt = threading.Event()
         self._report = self._load_cache()
         self.fails = 0
-        self.last_error_logged = 0.0
+        self.last_error_logged = -1e9
 
     def _load_cache(self):
         try:
             with open(self.state / CACHE) as f:
                 r = json.load(f)
-            return r if time.time() - r.get("fetched", 0) < MAX_AGE else None
+            return r if 0 <= time.time() - r.get("fetched", 0) < MAX_AGE else None
         except (OSError, ValueError):
             return None
 
     def current(self):
         r = self._report
-        if r and time.time() - r.get("fetched", 0) > MAX_AGE:
-            return None
+        if r and not 0 <= time.time() - r.get("fetched", 0) <= MAX_AGE:   # (or from "the future": the
+            return None                                                       # clock was wrong then)
         return r
 
     def _location(self):
@@ -258,8 +258,8 @@ class WeatherService(threading.Thread):
             except Exception as e:  # noqa: BLE001 - no internet is normal; keep trying
                 self.fails += 1
                 wait = self.RETRY[min(self.fails - 1, len(self.RETRY) - 1)]
-                if time.time() - self.last_error_logged > 3600:
-                    self.last_error_logged = time.time()
+                if time.monotonic() - self.last_error_logged > 3600:
+                    self.last_error_logged = time.monotonic()
                     log.warning("Weather: %s (will keep trying)", e)
                     if self.dlog:
                         self.dlog.event("weather", ok=False, error=str(e)[:200], fails=self.fails)

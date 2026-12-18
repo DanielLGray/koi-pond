@@ -221,12 +221,12 @@ settings too, and only runs apt if a package is missing.
 | `koi-pond stats` | Summary of the data logs (frame rate, temperature, visitors, detections), with tuning suggestions. |
 | `koi-pond snapshot` | Save what the projector shows and what the camera sees, right now. |
 | `koi-pond report` | Bundle logs and system info into one file to share when asking for help. |
-| `koi-pond config` | Edit settings, then restart. |
+| `koi-pond config` | Edit settings, then restart. A mistake in the file is shown straight away; the pond keeps the last settings that worked until it's fixed. |
 | `koi-pond doctor` | Check the camera, display, packages and permissions. |
 | `koi-pond update` / `uninstall` | |
 
 Installer options are environment variables: `KOI_USER`, `KOI_REPO`, `KOI_BRANCH`, `KOI_NO_START=1`,
-`KOI_KIDPROOF=0` (leave the keyboard combinations alone), and `KOI_HDMI=1920x1080@60`. That last one forces the HDMI mode at boot, so the pond still appears if the
+`KOI_KIDPROOF=0` (leave the keyboard combinations alone), and `KOI_HDMI=1920x1080@60`. That last one forces the HDMI mode at boot (`KOI_HDMI=auto` removes it again), so the pond still appears if the
 projector is switched on after the Pi.
 
 ## Settings

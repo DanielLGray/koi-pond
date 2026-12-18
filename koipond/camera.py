@@ -454,7 +454,15 @@ def _child_main(cam_cfg, H, cam_size, pond_size, dcfg, log_detections, conn, sto
 class CameraProcess:
     """Runs the camera in a separate process. On a Pi 4 that's another CPU core, free of the
     render loop's GIL. A camera crash can't take the display down either: the process is
-    restarted and the scene keeps running. Same interface as CameraWorker."""
+    restarted and the scene keeps running. Same interface as CameraWorker.
+
+    A camera can also hang rather than crash (libcamera waiting for a frame that never comes):
+    the process is then alive but silent. If no result arrives for STALL seconds (STALL_FIRST
+    until the first one: the AI Camera's first firmware upload takes a minute or two), it's
+    stopped and restarted like a crash."""
+
+    STALL_FIRST = 180.0
+    STALL = 30.0
 
     def __init__(self, cam_cfg, mapper, shared, log_detections=False, dlog=None, dcfg=None, verbose=False):
         import multiprocessing as mp
@@ -486,13 +494,15 @@ class CameraProcess:
         self.proc.start()
         writer.close()  # only the child holds the write end, so its death reads as EOF
         self.conn = reader
-        self.started_at = time.monotonic()
+        self.started_at = self.last_result = time.monotonic()
+        self.had_result = False
         log.info("Camera process started (pid %s)", self.proc.pid)
 
     def _handle(self, msg):
         kind = msg[0]
         if kind == "publish":
             _, pts, k, counters = msg
+            self.last_result, self.had_result = time.monotonic(), True
             self.shared.publish(pts, k)
             for key, v in counters.items():
                 self.shared.counters[key] = self._base.get(key, 0) + v
@@ -518,8 +528,20 @@ class CameraProcess:
                 time.sleep(0.2)  # the child has gone (or is going): check below
             except Exception:  # noqa: BLE001 - a garbled message must not stop the link
                 log.exception("Bad message from the camera process")
-            if self.proc.is_alive() or self._halt.is_set():
+            if self._halt.is_set():
                 continue
+            if self.proc.is_alive():
+                silent = time.monotonic() - self.last_result
+                if silent < (self.STALL if self.had_result else self.STALL_FIRST):
+                    continue
+                log.warning("Camera process has sent nothing for %.0f s (hung?) - restarting it", silent)
+                if self.dlog:
+                    self.dlog.event("camera_stall", silent_s=round(silent, 1), had_frames=self.had_result)
+                self.proc.terminate()
+                self.proc.join(3.0)
+                if self.proc.is_alive():
+                    self.proc.kill()
+                    self.proc.join(3.0)
             code = self.proc.exitcode
             lived = time.monotonic() - self.started_at
             if lived > 60:

@@ -111,3 +111,33 @@ def test_pond_distances_follow_the_picture_size():
     big = make_scene("koi", (1920, 1080), cfg, seed=1)
     assert abs(big.scare_radius / small.scare_radius - 2.0) < 1e-6
     assert abs(big.footstep / small.footstep - 2.0) < 1e-6
+
+
+def test_check_config(tmp_path, capsys):
+    p = tmp_path / "c.toml"
+    p.write_text("[pond]\nfish = 12\n")
+    assert config.check(p) == 0
+    p.write_text("[pond]\nfish = 9999\nbogus = 1\n")
+    assert config.check(p) == 1
+    p.write_text("[pond]\nfish = 12\n[camera\n")
+    assert config.check(p) == 2
+    assert "mistake" in capsys.readouterr().out
+
+
+def test_a_typo_keeps_the_last_settings_that_worked(tmp_path, monkeypatch):
+    """One typo used to reset every setting - a ceiling projector's flip_x included."""
+    monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path / "state"))
+    (tmp_path / "state").mkdir()
+    p = tmp_path / "config.toml"
+    monkeypatch.setattr(config, "DEFAULT_PATH", str(p))
+    monkeypatch.delenv("KOI_CONFIG", raising=False)
+    p.write_text("[display]\nflip_x = true\n[pond]\nfish = 12\n")
+    assert config.load()["display"]["flip_x"] is True
+    p.write_text("[display]\nflip_x = true\n[pond\nfish = 14\n")      # a typo while editing
+    c = config.load()
+    assert c["display"]["flip_x"] is True and c["pond"]["fish"] == 12
+    # other files (tests, --config experiments) are never remembered
+    q = tmp_path / "other.toml"
+    q.write_text("[pond]\nfish = 3\n")
+    config.load(q)
+    assert "fish = 12" in (tmp_path / "state" / config.GOOD).read_text()

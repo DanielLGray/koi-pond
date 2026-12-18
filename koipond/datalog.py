@@ -39,6 +39,15 @@ def today():
     return time.strftime("%Y-%m-%d")
 
 
+def _stat(p):
+    """(mtime, size), or None if it vanished meanwhile (someone tidied up, or a report ran)."""
+    try:
+        st = p.stat()
+        return st.st_mtime, st.st_size
+    except OSError:
+        return None
+
+
 def _jsonable(o):
     if hasattr(o, "item"):  # numpy scalars
         return o.item()
@@ -102,8 +111,16 @@ class DataLog:
             marker.write_text(self.sid)
         except OSError:
             pass
-        self._q.put(("__maintain__", None))  # gzip old days + prune, on the writer thread
+        self._job("__maintain__")  # gzip old days + prune, on the writer thread
         return prev
+
+    def _job(self, name):
+        """Ask the writer thread to do some housekeeping. Never blocks: a failing SD card can
+        stall the writer for minutes, and the camera or render loop must not wait for it."""
+        try:
+            self._q.put_nowait((name, None))
+        except queue.Full:
+            self.dropped += 1
 
     def end_session(self):
         if self.enabled:
@@ -114,7 +131,10 @@ class DataLog:
 
     def close(self, timeout=5.0):
         if self._thread:
-            self._q.put(None)
+            try:
+                self._q.put(None, timeout=timeout)
+            except queue.Full:   # the writer is stuck (a dying SD card): don't hang the shutdown too
+                pass
             self._thread.join(timeout)
             self._thread = None
 
@@ -140,7 +160,7 @@ class DataLog:
             log.warning("Camera snapshot failed: %s", e)
             return None
         self.event("snapshot", kind="camera", file=path.name, reason=reason, det=detections)
-        self._q.put(("__prune_snapshots__", None))
+        self._job("__prune_snapshots__")
         return path
 
     def pond_snapshot(self, surface, reason, state=None):
@@ -156,7 +176,7 @@ class DataLog:
             log.warning("Pond snapshot failed: %s", e)
             return None
         self.event("snapshot", kind="pond", file=path.name, reason=reason, state=state or {})
-        self._q.put(("__prune_snapshots__", None))
+        self._job("__prune_snapshots__")
         return path
 
     # ------------------------------------------------------------------ writer thread
@@ -172,45 +192,78 @@ class DataLog:
                 self._flush(buf)
                 self._close_all()
                 return
-            if item:
-                stream, rec = item
-                if stream == "__maintain__":
-                    self._maintain()
-                    continue
-                if stream == "__prune_snapshots__":
-                    self._prune_snapshots()
-                    continue
-                buf.setdefault(stream, []).append(rec)
-                n += 1
-            if n and (n >= 500 or time.monotonic() - last >= FLUSH_SECONDS):
-                self._flush(buf)
+            # Nothing may kill this thread: if it died, logging would silently stop for good
+            # (the queue fills and every record after that is dropped).
+            try:
+                if item:
+                    stream, rec = item
+                    if stream == "__maintain__":
+                        self._maintain()
+                        continue
+                    if stream == "__prune_snapshots__":
+                        self._prune_snapshots()
+                        continue
+                    buf.setdefault(stream, []).append(rec)
+                    n += 1
+                if n and (n >= 500 or time.monotonic() - last >= FLUSH_SECONDS):
+                    self._flush(buf)
+                    buf, n = {}, 0
+                    last = time.monotonic()
+            except Exception as e:  # noqa: BLE001
                 buf, n = {}, 0
                 last = time.monotonic()
+                self.write_errors += 1
+                self._complain("Data logging hiccup (carrying on): %r", e)
+
+    def _complain(self, msg, *args):
+        if time.monotonic() - self._last_err_log > 600:
+            self._last_err_log = time.monotonic()
+            log.error(msg, *args)
 
     def _flush(self, buf):
         day = today()
         for stream, recs in buf.items():
+            lines = []
+            for r in recs:
+                try:
+                    lines.append(json.dumps(r, separators=(",", ":"), default=_jsonable) + "\n")
+                except (TypeError, ValueError, RecursionError):   # one odd record: skip just that one
+                    self.write_errors += 1
             try:
                 f = self._file(stream, day)
-                f.write("".join(json.dumps(r, separators=(",", ":"), default=_jsonable) + "\n" for r in recs))
+                f.write("".join(lines))
                 f.flush()
                 if stream == "events":  # rare and the most valuable after a crash
                     os.fsync(f.fileno())
             except OSError as e:
                 self.write_errors += 1
-                if time.monotonic() - self._last_err_log > 600:
-                    self._last_err_log = time.monotonic()
-                    log.error("Can't write logs to %s: %s", self.dir, e)
+                bad = self._open.pop(stream, None)   # reopen next time (the folder may have gone)
+                if bad:
+                    try:
+                        bad[1].close()
+                    except OSError:
+                        pass
+                self._complain("Can't write logs to %s: %s", self.dir, e)
 
     def _file(self, stream, day):
         cur = self._open.get(stream)
         if cur and cur[0] == day:
-            return cur[1]
+            try:
+                gone = os.fstat(cur[1].fileno()).st_nlink == 0
+            except OSError:
+                gone = True
+            if not gone:
+                return cur[1]
+            # Deleted under us (someone cleared the logs folder): writes would vanish, so reopen
+            cur[1].close()
+            del self._open[stream]
+            cur = None
         if cur:  # the day rolled over
             cur[1].close()
             del self._open[stream]
             self._compress(self.dir / f"{stream}-{cur[0]}.jsonl")
             self._prune()
+        self.dir.mkdir(parents=True, exist_ok=True)   # someone may have cleared the logs folder
         f = open(self.dir / f"{stream}-{day}.jsonl", "a", encoding="utf-8")
         self._open[stream] = (day, f)
         return f
@@ -248,11 +301,9 @@ class DataLog:
         open_now = {self.dir / f"{s}-{d}.jsonl" for s, (d, _) in self._open.items()}
         files = [p for p in self.dir.glob("*-????-??-??.jsonl*") if p not in open_now]
         files += list((self.dir / "snapshots").glob("*"))
-        try:
-            files = sorted(((p.stat().st_mtime, p.stat().st_size, p) for p in files), key=lambda t: t[0])
-        except OSError:
-            return
-        total = sum(s for _, s, _ in files) + sum(p.stat().st_size for p in open_now if p.exists())
+        found = [(_stat(p), p) for p in files]
+        files = sorted((st[0], st[1], p) for st, p in found if st)
+        total = sum(s for _, s, _ in files) + sum((_stat(p) or (0, 0))[1] for p in open_now)
         cutoff = time.time() - keep_days * 86400
         for mtime, size, p in files:
             if mtime < cutoff or total > budget:
@@ -264,7 +315,8 @@ class DataLog:
 
     def _prune_snapshots(self):
         keep = int(self.cfg.get("snapshot_keep", 300))
-        snaps = sorted((self.dir / "snapshots").glob("*"), key=lambda p: p.stat().st_mtime)
+        found = [(_stat(p), p) for p in (self.dir / "snapshots").glob("*")]
+        snaps = [p for _, p in sorted((st[0], p) for st, p in found if st)]
         for p in snaps[: max(0, len(snaps) - keep)]:
             try:
                 p.unlink()

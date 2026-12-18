@@ -7,7 +7,8 @@
 #   KOI_REPO=<git url>       install from a fork   (default: https://github.com/DanielLGray/koi-pond.git)
 #   KOI_BRANCH=<branch>      (default: main)
 #   KOI_USER=<user>          user the pond runs as (default: whoever runs the installer)
-#   KOI_HDMI=1920x1080@60    force this HDMI mode at boot (for projectors that are off when the Pi boots)
+#   KOI_HDMI=1920x1080@60    force this HDMI mode at boot (for projectors that are off when the Pi boots);
+#                            KOI_HDMI=auto removes it again
 #   KOI_HDMI_PORT=HDMI-A-2   which port KOI_HDMI applies to (Pi 4: HDMI-A-1 = the micro-HDMI next to USB-C)
 #   KOI_NO_START=1           install but don't start the service
 #   KOI_KIDPROOF=0           leave the keyboard's reboot/power combinations alone (remembered)
@@ -31,6 +32,13 @@ main() {
   die()  { printf '%sxx%s  %s\n' "$R" "$N" "$*" >&2; exit 1; }
 
   command -v apt-get >/dev/null || die "This installer needs Raspberry Pi OS (apt-get not found)."
+  if [ -n "${KOI_HDMI:-}" ]; then
+    # It goes into cmdline.txt, one line the Pi can't boot without: check it before doing anything
+    [[ "$KOI_HDMI" =~ ^([0-9]{3,4}x[0-9]{3,4}(@[0-9]{2,3})?|auto)$ ]] \
+      || die "KOI_HDMI should look like 1920x1080@60 (or 1280x720, or auto), not '$KOI_HDMI'"
+    [[ "${KOI_HDMI_PORT:-HDMI-A-1}" =~ ^HDMI-A-[12]$ ]] \
+      || die "KOI_HDMI_PORT should be HDMI-A-1 or HDMI-A-2, not '${KOI_HDMI_PORT:-}'"
+  fi
   local model=""
   [ -r /proc/device-tree/model ] && model=$(tr -d '\0' </proc/device-tree/model)
   local ram_mb
@@ -168,13 +176,18 @@ main() {
 
   # ------------------------------------------------------------------ optional HDMI forcing
   if [ -n "${KOI_HDMI:-}" ]; then
+    local port="${KOI_HDMI_PORT:-HDMI-A-1}"
     local cmdline=/boot/firmware/cmdline.txt
     [ -f "$cmdline" ] || cmdline=/boot/cmdline.txt
     if [ -f "$cmdline" ]; then
       [ -f "$cmdline.koi-backup" ] || $SUDO cp "$cmdline" "$cmdline.koi-backup"
-      local port="${KOI_HDMI_PORT:-HDMI-A-1}"
-      $SUDO sed -i -E "s/ ?video=HDMI-A-[0-9]:[^ ]*//g; s/\$/ video=${port}:${KOI_HDMI}D/" "$cmdline"
-      say "Forced HDMI mode $KOI_HDMI in $cmdline (backup: $cmdline.koi-backup). Takes effect after reboot."
+      if [ "$KOI_HDMI" = auto ]; then
+        $SUDO sed -i -E "s/ ?video=HDMI-A-[0-9]:[^ ]*//g" "$cmdline"
+        say "Removed any forced HDMI mode from $cmdline. Takes effect after reboot."
+      else
+        $SUDO sed -i -E "s/ ?video=HDMI-A-[0-9]:[^ ]*//g; 1s/\$/ video=${port}:${KOI_HDMI}D/" "$cmdline"
+        say "Forced HDMI mode $KOI_HDMI in $cmdline (backup: $cmdline.koi-backup). Takes effect after reboot."
+      fi
     else
       warn "Couldn't find cmdline.txt; KOI_HDMI ignored."
     fi

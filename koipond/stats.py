@@ -89,8 +89,79 @@ def iter_records(log_dir, days):
             continue
 
 
-def _vals(records, table, key):
-    return [r[table][key] for r in records if _num((r.get(table) or {}).get(key))]
+class _Metrics:
+    """The metrics windows, boiled down as they're read. Keeping the records themselves took
+    over a gigabyte for a month of logs - more than a Pi 3 has, with the pond running alongside."""
+
+    def __init__(self):
+        from array import array
+
+        self.n = 0
+        self.fps = array("d")
+        self.target = 0
+        self.frames = 0
+        self.slow = 0
+        self.p95 = array("d")
+        self.frame_max = None
+        self.work = {k: array("d") for k in ("update", "draw", "present")}
+        self.throttled = 0
+        self.temps = array("d")
+        self.undervolt = False
+        self.mem_min = None
+        self.rss_max = None
+        self.cpu = array("d")
+        self.log_errors = 0
+        self.log_dropped = 0
+        self.cam_fps = array("d")
+        self.cam_hz = array("d")
+        self.cam_errors = 0
+        self.scene_s = Counter()
+        self.play = Counter()
+
+    def add(self, m):
+        self.n += 1
+        frames = m.get("frames", 0) if _num(m.get("frames")) else 0
+        self.frames += frames
+        if frames and _num(m.get("fps")):
+            self.fps.append(m["fps"])
+        if _num(m.get("target_fps")):
+            self.target = max(self.target, m["target_fps"])
+        if _num(m.get("slow_frames")):
+            self.slow += m["slow_frames"]
+        fm = m.get("frame_ms") or {}
+        if _num(fm.get("p95")):
+            self.p95.append(fm["p95"])
+        if _num(fm.get("max")):
+            self.frame_max = fm["max"] if self.frame_max is None else max(self.frame_max, fm["max"])
+        wm = m.get("work_ms") or {}
+        for k, a in self.work.items():
+            if _num(wm.get(k)):
+                a.append(wm[k])
+        s = m.get("sys") or {}
+        if _num(s.get("throttled")):
+            self.throttled |= int(s["throttled"])
+        if _num(s.get("temp_c")):
+            self.temps.append(s["temp_c"])
+        self.undervolt = self.undervolt or bool(s.get("undervolt"))
+        if _num(s.get("mem_avail_mb")):
+            self.mem_min = s["mem_avail_mb"] if self.mem_min is None else min(self.mem_min, s["mem_avail_mb"])
+        if _num(s.get("rss_mb")):
+            self.rss_max = s["rss_mb"] if self.rss_max is None else max(self.rss_max, s["rss_mb"])
+        if _num(s.get("cpu_pct")):
+            self.cpu.append(s["cpu_pct"])
+        lg = m.get("log") or {}
+        self.log_errors = max(self.log_errors, lg.get("write_errors", 0) if _num(lg.get("write_errors")) else 0)
+        self.log_dropped = max(self.log_dropped, lg.get("dropped", 0) if _num(lg.get("dropped")) else 0)
+        c = m.get("camera") or {}
+        if _num(c.get("fps")) and c["fps"]:
+            self.cam_fps.append(c["fps"])
+        if _num(c.get("inference_hz")) and c["inference_hz"]:
+            self.cam_hz.append(c["inference_hz"])
+        if _num(c.get("errors")):
+            self.cam_errors += c["errors"]
+        if _num(m.get("window_s")):
+            self.scene_s[m.get("scene", "koi") if isinstance(m.get("scene", "koi"), str) else "?"] += m["window_s"]
+        self.play.update(m.get("input") or {})
 
 
 def _median(xs):
@@ -113,7 +184,8 @@ def summarise(log_dir, days=7):
     cam_status = Counter()
     fps_changes = []
     camera_exits = 0
-    metrics = []
+    camera_stalls = 0
+    metrics = _Metrics()
     det = defaultdict(lambda: {"n": 0, "used": 0, "scores": []})
     det_records = 0
     config = {}
@@ -150,6 +222,8 @@ def summarise(log_dir, days=7):
                 fps_changes.append(r)
             elif t == "camera_process_exit":
                 camera_exits += 1
+            elif t == "camera_stall":
+                camera_stalls += 1
             elif t == "mash":
                 mashes.append(r)
             elif t == "mouse":
@@ -161,7 +235,7 @@ def summarise(log_dir, days=7):
             elif t == "weather":
                 weather.append(r)
         elif stream == "metrics":
-            metrics.append(r)
+            metrics.add(r)
         elif stream == "detections":
             det_records += 1
             for d in r.get("det", []):
@@ -188,54 +262,50 @@ def summarise(log_dir, days=7):
     }
 
     # Performance + health
-    fps = [m["fps"] for m in metrics if m.get("frames") and "fps" in m]
-    target = max((m.get("target_fps", 0) for m in metrics), default=0)
-    sysm = [m.get("sys", {}) for m in metrics]
-    throttled = 0
-    for s in sysm:
-        throttled |= int(s.get("throttled", 0) or 0)
-    frames_total = sum(m.get("frames", 0) for m in metrics)
+    M = metrics
+    fps = list(M.fps)
+    target = M.target
+    throttled = M.throttled
     out["performance"] = {
-        "windows": len(metrics),
+        "windows": M.n,
         "target_fps": target,
         "fps_median": _median(fps),
         "fps_worst_10pct": round(sorted(fps)[len(fps) // 10], 1) if fps else None,
         "below_90pct_of_target_pct": _pct(sum(1 for f in fps if f < 0.9 * target), len(fps)) if target else None,
-        "frame_p95_ms_median": _median(_vals(metrics, "frame_ms", "p95")),
-        "frame_max_ms": max(_vals(metrics, "frame_ms", "max"), default=None),
-        "slow_frames_pct": _pct(sum(m.get("slow_frames", 0) for m in metrics), frames_total),
-        "work_ms_median": {k: _median(_vals(metrics, "work_ms", k)) for k in ("update", "draw", "present")},
+        "frame_p95_ms_median": _median(list(M.p95)),
+        "frame_max_ms": M.frame_max,
+        "slow_frames_pct": _pct(M.slow, M.frames),
+        "work_ms_median": {k: _median(list(a)) for k, a in M.work.items()},
         "fps_drops": sum(1 for f in fps_changes if f.get("new", 0) < f.get("old", 0)),
         "fps_drops_by_scene": dict(Counter(f.get("scene") for f in fps_changes if f.get("new", 0) < f.get("old", 0))),
     }
-    temps = [s["temp_c"] for s in sysm if "temp_c" in s]
+    temps = list(M.temps)
     out["health"] = {
         "temp_c_median": _median(temps),
         "temp_c_max": max(temps) if temps else None,
         "throttle_flags": [v for b, v in THROTTLE_BITS.items() if throttled >> b & 1],
-        "undervolt_seen": any(s.get("undervolt") for s in sysm) or bool(throttled & (1 | 1 << 16)),
-        "mem_avail_mb_min": min((s["mem_avail_mb"] for s in sysm if "mem_avail_mb" in s), default=None),
-        "rss_mb_max": max((s["rss_mb"] for s in sysm if "rss_mb" in s), default=None),
-        "cpu_pct_median": _median([s["cpu_pct"] for s in sysm if "cpu_pct" in s]),
-        "log_write_errors": max((m.get("log", {}).get("write_errors", 0) for m in metrics), default=0),
-        "log_dropped": max((m.get("log", {}).get("dropped", 0) for m in metrics), default=0),
+        "undervolt_seen": M.undervolt or bool(throttled & (1 | 1 << 16)),
+        "mem_avail_mb_min": M.mem_min,
+        "rss_mb_max": M.rss_max,
+        "cpu_pct_median": _median(list(M.cpu)),
+        "log_write_errors": M.log_errors,
+        "log_dropped": M.log_dropped,
     }
-    cams = [m.get("camera", {}) for m in metrics]
     out["camera"] = {
         "status_changes": dict(cam_status),
-        "fps_median": _median([c["fps"] for c in cams if c.get("fps")]),
-        "inference_hz_median": _median([c["inference_hz"] for c in cams if c.get("inference_hz")]),
-        "errors": sum(c.get("errors", 0) for c in cams),
+        "fps_median": _median(list(M.cam_fps)),
+        "inference_hz_median": _median(list(M.cam_hz)),
+        "errors": M.cam_errors,
         "process_restarts": camera_exits,
+        "stalls": camera_stalls,
         "calibrations": [{"ok": c.get("ok"), "rms_error_px": c.get("rms_error_px"), "dots_seen": c.get("dots_seen"),
                           "at": _iso(c.get("ts"))} for c in calibrations[-3:]],
     }
 
     # Time and visitors per scene
     scenes = {}
-    for m in metrics:
-        sc = scenes.setdefault(m.get("scene", "koi"), {"hours": 0.0, "visitors": 0})
-        sc["hours"] += m.get("window_s", 0) / 3600
+    for name, secs in M.scene_s.items():
+        scenes.setdefault(name, {"hours": 0.0, "visitors": 0})["hours"] += secs / 3600
     for v in visitors:
         scenes.setdefault(v.get("scene", "koi"), {"hours": 0.0, "visitors": 0})["visitors"] += 1
     out["scenes"] = {k: {"hours": round(v["hours"], 2), "visitors": v["visitors"]} for k, v in scenes.items()}
@@ -269,9 +339,7 @@ def summarise(log_dir, days=7):
     out["detections"] = {"records": det_records, "threshold": thr, "by_class": by_class}
 
     # Playing: keyboard and mouse
-    play = Counter()
-    for m in metrics:
-        play.update(m.get("input") or {})
+    play = M.play
     out["play"] = {**dict(play), "mash_sessions": len(mashes),
                    "longest_mash_s": max((m.get("seconds", 0) for m in mashes), default=0),
                    "mouse_sessions": len(mouse_sessions)}
@@ -351,6 +419,9 @@ def suggestions(s, config):
         worst = max(p["fps_drops_by_scene"].items(), key=lambda kv: kv[1])[0] if p["fps_drops_by_scene"] else "?"
         tips.append(f"The frame rate had to drop {p['fps_drops']} times (most in '{worst}'): set display.fps = 30, "
                     "or check the temperature and power supply below.")
+    if c.get("stalls"):
+        tips.append(f"The camera hung {c['stalls']} time(s) and was restarted. Often power: use the official "
+                    "supply, check 'koi-pond doctor' for under-voltage, and re-seat the ribbon cable.")
     if c.get("process_restarts"):
         tips.append(f"The camera process crashed and was restarted {c['process_restarts']} time(s): re-seat the "
                     "ribbon cable and look at 'koi-pond logs' around those times.")
@@ -434,7 +505,7 @@ def format_text(s):
     if perf.get("fps_drops"):
         w(f"           frame rate dropped {perf['fps_drops']} time(s): {perf['fps_drops_by_scene']}")
     w(f"Camera     {cam['fps_median']} fps, {cam['inference_hz_median']} inferences/s, errors {cam['errors']}, "
-      f"process restarts {cam['process_restarts']}, "
+      f"process restarts {cam['process_restarts']}, hangs {cam.get('stalls', 0)}, "
       f"status changes {cam['status_changes'] or '-'}")
     for cal in cam["calibrations"]:
         w(f"           calibration {cal['at']}: ok={cal['ok']} rms={cal['rms_error_px']} px "

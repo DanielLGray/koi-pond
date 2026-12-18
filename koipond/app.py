@@ -14,6 +14,7 @@ from . import hardware
 from . import people as people_mod
 from .geometry import Mapper
 from .inputs import Interaction
+from .sdnotify import Notifier
 from .people import POINTER, Kinds, Lesson
 from .scenes import EXTRA, SCENES, make_scene
 from .tracker import PeopleTracker, SharedDetections
@@ -22,6 +23,18 @@ from .ui import text
 log = logging.getLogger("koipond")
 CALIBRATION_FILE = "calibration.json"
 SCENE_FILE = "scene"  # in the state folder; written by `koi-pond scene <name>`
+
+
+CAMERA_STALL = 90.0
+
+
+def camera_stalled(worker, cc, stamp, status, now=None):
+    """A camera thread (Pi 3: no separate process) that hangs can't be restarted from inside: the
+    only cure is restarting the program. Only when the worker thinks it's running ("ai"/"motion")
+    and results had been arriving - an unplugged camera shows an error status and is retried."""
+    if worker is None or cc.get("process") or not stamp or status not in ("ai", "motion"):
+        return False
+    return (time.monotonic() if now is None else now) - stamp > CAMERA_STALL
 
 
 def should_mute_console(ic, windowed, headless, driver):
@@ -432,7 +445,13 @@ def run(args):
             elif kind_ == "admin_open":
                 dlog.event("admin_menu")
 
+        notifier = Notifier()
+        notifier.send("READY=1")
+        last_ping = -1e9
         while running:
+            if time.monotonic() - last_ping >= 5.0:     # systemd's watchdog: "still drawing"
+                last_ping = time.monotonic()
+                notifier.send("WATCHDOG=1", f"STATUS={scenes.scene.name}, {fps} fps, {kinds.mode} mode")
             frame_ms = (1000.0 / fps) if headless else float(clock.tick(fps))
             dt = min(frame_ms / 1000.0, 0.1)
             now += dt
@@ -472,6 +491,11 @@ def run(args):
                 people = tracker.update(demo.points(now, dt) if demo else [], now)
             else:
                 pts, stamp, status, kind = shared.snapshot()
+                if camera_stalled(worker, cc, stamp, status):
+                    silent = time.monotonic() - stamp
+                    log.error("The camera has sent nothing for %.0f s (hung?) - restarting to reset it", silent)
+                    dlog.event("camera_stall", silent_s=round(silent, 1), had_frames=True)
+                    running, reason = False, "camera_stalled"   # systemd starts us again
                 if stamp > last_stamp:
                     last_stamp = stamp
                     kinds.set_detector(kind)
