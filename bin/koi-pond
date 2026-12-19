@@ -273,7 +273,9 @@ print(f"  logs:  {used} MB of {datalog.budget_mb(lc, sys.argv[2]):.0f} MB allowe
       f"(SD card: {free} GB free)")
 PY
   printf '  clock: %s, time zone %s (night hours use this)\n' \
-    "$( [ -e /run/systemd/timesync/synchronized ] && echo 'set from the internet' || echo 'NOT set from the internet yet')" \
+    "$(if [ -e /run/systemd/timesync/synchronized ]; then echo 'set from the internet'
+       elif [ ! -d /run/systemd/timesync ]; then echo 'not kept by timesyncd (taken as right)'
+       else echo 'NOT set from the internet yet - night hours wait for it'; fi)" \
     "$(timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null || echo '?')"
   check "service enabled" systemctl is-enabled --quiet "$SERVICE"
   check "service running" systemctl is-active --quiet "$SERVICE"
