@@ -75,6 +75,7 @@ Older days end in `.jsonl.gz`.
 | `no_display` | `error`. The projector was off or unplugged at start-up (the pond waits for it), or the screen was lost mid-run |
 | `projector` | `on` (true / false). The projector was switched off or unplugged while running (nothing is drawn), or came back (the pond then restarts for a fresh video mode) |
 | `rest` | `state` (awake / resting / night / projector_off), `previous`, `scene`. Logged on each change |
+| `night_skip` | `on`, `reason` (menu / request). "No night hours tonight" from the grown-up menu (L) or `koi-pond night skip` |
 | `log` | every WARNING/ERROR message: `level`, `logger`, `msg`, `exc` (traceback), `process` ("camera" if it came from the camera process) |
 
 ## Metrics (`metrics-*`)

@@ -75,6 +75,19 @@ def parse_window(text):
     return tuple(out)
 
 
+SKIP_FILE = "night-skip"   # in the state folder: "tonight" (from the CLI) or until when (Unix time)
+
+
+def next_time_of_day(after, minute):
+    """The first moment after `after` (Unix time) when the local clock shows `minute` (after midnight)."""
+    lt = time.localtime(after)
+    for d in range(3):
+        t = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday + d, minute // 60, minute % 60, 0, 0, 0, -1))
+        if t > after:
+            return t
+    return after + 86400
+
+
 def format_window(window):
     """(1140, 420) -> "19:00-07:00"."""
     return "-".join(f"{t // 60:02d}:{t % 60:02d}" for t in window)
@@ -110,6 +123,7 @@ class Rest:
         self.since = 0.0
         self.projector_off = False
         self._night = (False, -1e9)   # (answer, when): the clock is read every few seconds, not every frame
+        self.skip_until = 0.0         # a grown-up said "not tonight": no night hours until then (Unix time)
         self._sheet = self._k = None
 
     def is_night(self, wall=None):
@@ -132,7 +146,7 @@ class Rest:
         first = self.last_active is None
         if first:
             self.last_active = now
-        night = self._is_night(now, wall)
+        night = self._is_night(now, wall) and (time.time() if wall is None else wall) >= self.skip_until
         hold = self.after if self.after > 0 else 600.0   # how long a wake-up lasts at night
         if touched:
             self.last_active = now
@@ -158,6 +172,19 @@ class Rest:
             old, self.state, self.since = self.state, want, now
             return old, want
         return None
+
+    def skip_tonight(self, on=True, wall=None):
+        """No night hours until tonight's (or the night now's) end. Returns that time, or 0."""
+        wall = time.time() if wall is None else wall
+        if not on or not self.night:
+            self.skip_until = 0.0
+        else:
+            start = wall if self.is_night(wall) else next_time_of_day(wall, self.night[0])
+            self.skip_until = next_time_of_day(start, self.night[1])
+        return self.skip_until
+
+    def skipping(self, wall=None):
+        return (time.time() if wall is None else wall) < self.skip_until
 
     def night_ends(self):
         """"07:00" - when tonight's night hours end."""

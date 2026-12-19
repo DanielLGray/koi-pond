@@ -266,6 +266,13 @@ class _Collect(logging.Handler):
         self.records.append(record)
 
 
+def _mute_console(state):
+    from .console import ConsoleKeyboard
+
+    console = ConsoleKeyboard(state)
+    return console if console.mute() else None
+
+
 def night_hours_apply(args, headless):
     """Not in `koi-pond demo` or `preview` (someone is checking the projector, whatever the time),
     nor in test runs: only when the pond runs for real."""
@@ -345,12 +352,16 @@ def run(args):
     notifier = Notifier()
     try:
         from .display import connected_outputs, will_use_kms
-        from .rest import ProjectorWatch, Rest, wait_for_projector
+        from .rest import SKIP_FILE, ProjectorWatch, Rest, wait_for_projector
 
         if will_use_kms(args.windowed, headless) and not connected_outputs():
             # Projector off at start-up: wait here instead of exiting and being restarted every
             # 5 s all night (each restart writing to the journal on the SD card)
             dlog.event("no_display", error="no connected projector - waiting")
+            if should_mute_console(ic, args.windowed, headless, "kmsdrm"):
+                # Keys typed while we wait would otherwise go to the login prompt (or a shell, if
+                # the Pi logs in by itself) - perhaps all night if the projector stays off
+                console = _mute_console(state)
             if not wait_for_projector(connected_outputs, time.sleep, lambda: not running,
                                       lambda: notifier.send("WATCHDOG=1", "STATUS=waiting for the projector")):
                 return 0    # stopped while waiting
@@ -380,12 +391,8 @@ def run(args):
         inter = Interaction(size, cfg, random.Random(seed), unit, display.to_canvas)
         if not args.windowed:
             pygame.mouse.set_visible(False)   # we draw our own pointer
-        if should_mute_console(ic, args.windowed, headless, pygame.display.get_driver()):
-            from .console import ConsoleKeyboard
-
-            console = ConsoleKeyboard(state)
-            if not console.mute():
-                console = None
+        if console is None and should_mute_console(ic, args.windowed, headless, pygame.display.get_driver()):
+            console = _mute_console(state)
         kinds = Kinds(cfg["people"], state, cc["detector"] if worker else "none")
         lesson = None
         badge = None
@@ -463,6 +470,11 @@ def run(args):
                 set_mode(modes[(modes.index(kinds.mode) + 1) % len(modes)], "menu")
             elif kind_ == "admin_open":
                 dlog.event("admin_menu")
+            elif kind_ == "night_skip":
+                if not rest.night:
+                    inter.toast.show("No night hours are set", 3.0)
+                else:
+                    skip_night(not rest.skipping(), "menu")
 
         from .weather import clock_trusted
 
@@ -471,6 +483,36 @@ def run(args):
         if rest.night and not night_hours_apply(args, headless):
             rest.night = None
             log.info("Night hours are off for demo / preview / test runs")
+
+        def skip_night(on, why):
+            """Menu L / `koi-pond night skip`: the kids are up late tonight."""
+            until = rest.skip_tonight(on)
+            try:
+                (state / SKIP_FILE).write_text(f"{until:.0f}\n" if until else "")
+            except OSError:
+                pass
+            dlog.event("night_skip", on=bool(until), reason=why)
+            end = time.strftime("%H:%M", time.localtime(until)) if until else ""
+            inter.toast.show(f"No night hours tonight - back on at {end}" if until else "Night hours back on", 4.0)
+
+        def read_night_skip():
+            try:
+                what = (state / SKIP_FILE).read_text().strip()
+            except OSError:
+                return
+            if what == "tonight":
+                if rest.night:
+                    skip_night(True, "request")
+            elif what in ("", "off"):
+                if rest.skipping():
+                    skip_night(False, "request")
+            else:
+                try:
+                    rest.skip_until = float(what)
+                except ValueError:
+                    pass
+
+        read_night_skip()
         rest_s = {}
         inputs = {pygame.KEYDOWN, pygame.MOUSEBUTTONDOWN, pygame.MOUSEWHEEL}
         moved = 0.0   # recent mouse movement in pixels, fading: a mouse on a shiny floor can twitch
@@ -513,6 +555,7 @@ def run(args):
                 if mode:
                     set_mode(mode, "request")
                 kinds.reload()   # `koi-pond teach reset` may have cleared what was learned
+                read_night_skip()
                 what = people_mod.take_teach_request(state)
                 if what and worker is None:
                     inter.toast.show("Teaching kids and grown-ups needs the camera", 4.0)

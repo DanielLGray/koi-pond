@@ -1,5 +1,28 @@
 # Changelog
 
+## 2.3.2: "not tonight", and the console while waiting
+
+* **No night hours tonight.** For a late night: in the grown-up menu (hold Esc 3 s) press **L**,
+  or run `koi-pond night skip`. Night hours come back on by themselves the next morning, or with
+  L again / `koi-pond night resume`. It survives a restart (switching the projector off and on
+  restarts the pond). `koi-pond rest` shows when it's skipped.
+
+Bugs found and fixed:
+
+* **Keys typed while it waited for the projector went to the login prompt.** The console
+  keyboard was only switched off once the picture was up, so with the projector off (now
+  possibly for a whole evening, since the pond waits for it) a child's mashing went to the text
+  console behind it, or to a shell if the Pi is set to log in by itself. It's now switched off
+  while waiting too, and given back when the pond stops.
+* **Scene hours in `koi-pond stats` included the dark hours**, so the koi pond seemed to be
+  "showing" all night. They now count only the time something was on the floor.
+* Docs: most projectors still glow a little on black. For a truly dark room at night, switch the
+  projector off too (or use a timer plug): the pond handles that.
+
+Checked and fine: log space for 6 months (about 1 MB a day typically, 6 MB a day at worst with
+someone in view around the clock, so 200 MB to 1.1 GB of the 2.5 GB allowed); night hours across
+both daylight-saving changes; static analysis (pylint) of the whole program.
+
 ## 2.3.1: night hours 7pm-7am by default
 
 * **Night hours are now on by default, 7pm to 7am.** `koi-pond night off` turns them off, and

@@ -162,8 +162,11 @@ class _Metrics:
             self.cam_hz.append(c["inference_hz"])
         if _num(c.get("errors")):
             self.cam_errors += c["errors"]
-        if _num(m.get("window_s")):
-            self.scene_s[m.get("scene", "koi") if isinstance(m.get("scene", "koi"), str) else "?"] += m["window_s"]
+        if _num(m.get("window_s")):   # (time the scene was actually showing: not the dark hours)
+            rs = m.get("rest") or {}
+            dark = sum(rs.get(k, 0) for k in ("night", "projector_off") if _num(rs.get(k, 0)))
+            self.scene_s[m.get("scene", "koi") if isinstance(m.get("scene", "koi"), str) else "?"] += \
+                max(0.0, m["window_s"] - dark)
         self.play.update(m.get("input") or {})
         self.rest.update({k: v for k, v in (m.get("rest") or {}).items() if v > 0})
 

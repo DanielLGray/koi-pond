@@ -16,6 +16,7 @@ Usage: koi-pond <command>
   mode [m]      who's playing: auto (the camera tells kids from grown-ups), kid, or adult
   rest [minutes|off]   dim and slow down after this long with nobody around (default 10)
   night [7pm-7am|off]   dark during these hours (default 7pm-7am); a key or the mouse wakes it
+  night skip | resume   no night hours tonight (the kids are up late) / back to normal
   teach adult|kid   a grown-up (or a kid) walks around under the camera for 20 s, so it learns
                 how big they look from your ceiling.  teach show | teach reset
   pair-mouse    pair a Bluetooth mouse (put it in pairing mode first)
@@ -344,10 +345,16 @@ case "$cmd" in
     ;;
   rest | night)
     if [ $# -eq 0 ]; then
-      (cd "$APP" && python3 - "$CONFIG" <<'PY') 2>/dev/null || true
-import sys
+      (cd "$APP" && python3 - "$CONFIG" "$STATE" <<'PY') 2>/dev/null || true
+import sys, time
 from koipond import config
 r = config.load(sys.argv[1])["rest"]
+try:
+    until = float(open(sys.argv[2] + "/night-skip").read())
+except (OSError, ValueError):
+    until = 0
+if r["night"] and until > time.time():
+    r["night"] += time.strftime(", skipped tonight (back on at %H:%M)", time.localtime(until))
 m = r["after_minutes"]
 print(f"Rest:   after {m:g} min with nobody around (dims to {r['brightness']:.0%}, {r['fps']} fps)" if m
       else "Rest:   never")
@@ -357,6 +364,16 @@ PY
       now=$(systemctl show -p StatusText --value "$SERVICE" 2>/dev/null || true)
       [ -n "$now" ] && echo "Now:    ${now##*, }"
       echo "Set:    koi-pond rest 15 | koi-pond rest off | koi-pond night 8pm-6:30am | koi-pond night off"
+      echo "        koi-pond night skip   (not tonight)   koi-pond night resume"
+      exit 0
+    fi
+    if [ "$cmd $*" = "night skip" ] || [ "$cmd $*" = "night resume" ]; then
+      write_state night-skip "$([ "$1" = skip ] && echo tonight || echo off)"
+      if nudge; then
+        [ "$1" = skip ] && echo "No night hours tonight (back on tomorrow night)." || echo "Night hours back on."
+      else
+        echo "Done - the pond picks it up when it starts."
+      fi
       exit 0
     fi
     cd "$APP"

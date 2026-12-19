@@ -243,6 +243,7 @@ def test_stats_show_hours_by_state(tmp_path):
     assert v["count"] == 4 and v["while_dark"] == 3 and v["koi_came_pct_of_still"] == 100.0
     text = stats.format_text(s)
     assert "resting (dimmed) 0.5 h" in text and "3 more while it was dark" in text
+    assert s["scenes"]["koi"]["hours"] == 1.02, "the dark hour isn't time spent showing the koi"
 
 
 # ---------------------------------------------------------------------------- in the app
@@ -459,3 +460,77 @@ def test_following_a_time_zone_change(tmp_path, monkeypatch):
         else:
             os.environ["TZ"] = orig
         time.tzset()
+
+
+def test_waiting_for_the_projector_keeps_keys_away_from_the_console(tmp_path, monkeypatch):
+    monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
+    from koipond import console, display
+
+    answers = iter([[], [], []])
+    monkeypatch.setattr(display, "will_use_kms", lambda w, h: True)
+    monkeypatch.setattr(display, "connected_outputs", lambda: next(answers, [(1, "HDMI-A-1")]))
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    monkeypatch.setattr(app, "should_mute_console", lambda ic, w, h, d: True)
+    calls = []
+    monkeypatch.setattr(console.ConsoleKeyboard, "mute", lambda self: calls.append("mute") or True)
+    monkeypatch.setattr(console.ConsoleKeyboard, "restore", lambda self: calls.append("restore"))
+    assert app.run(run_args(frames=5)) == 0
+    assert calls == ["mute", "restore"], "muted while waiting, once, and given back at the end"
+    ev = events(tmp_path)
+    assert [e["type"] for e in ev].count("no_display") == 1
+    assert ev[-1]["type"] == "session_end" and ev[-1]["reason"] == "frames"
+
+
+def test_skipping_tonight():
+    r = Rest(rc(night="19:00-07:00"))
+    noon, eleven, three = at(12, 0), at(23, 0), at(3, 0)
+    until = r.skip_tonight(True, noon)                 # asked at lunchtime: this evening's night
+    assert time.localtime(until)[3:5] == (7, 0) and 18 * 3600 < until - noon < 20 * 3600
+    now, ch = run_for(r, 2, 0.0, seen=True, wall=eleven)
+    assert r.state == AWAKE and not ch, "skipped"
+    assert not r.skipping(until + 1)
+    _, ch = run_for(r, 1, now, wall=until + 60)       # the next morning: back to normal rules
+    until2 = r.skip_tonight(True, eleven)              # asked during the night: until the morning
+    assert 7 * 3600 < until2 - eleven < 9 * 3600
+    until3 = r.skip_tonight(True, three)
+    assert 3.5 * 3600 < until3 - three < 4.5 * 3600
+    assert r.skip_tonight(False, three) == 0 and not r.skipping(three)
+    assert Rest(rc()).skip_tonight(True) == 0, "no night hours: nothing to skip"
+
+
+def test_the_menu_has_a_lights_key():
+    from koipond.inputs import ESC, Keyboard, new_stats
+    import random
+
+    kb = Keyboard((1280, 720), config.load("/nonexistent")["input"], new_stats(), random.Random(1))
+    kb.handle(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE, scancode=ESC, unicode=""), 0.0)
+    now = 0.0
+    for _ in range(100):
+        now += DT
+        kb.tick(DT, now)
+    assert kb.admin.open
+    kb.handle(pygame.event.Event(pygame.KEYUP, key=pygame.K_ESCAPE, scancode=ESC, unicode=""), now)
+    acts = kb.handle(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_l, scancode=15, unicode="l"), now + 0.5)
+    assert acts == [("night_skip",)]
+
+
+def test_night_skip_from_the_command_line(tmp_path, monkeypatch):
+    monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
+    monkeypatch.setattr(app, "night_hours_apply", lambda a, h: True)
+    lt = time.localtime()
+    a = (lt.tm_hour * 60 + lt.tm_min - 60) % 1440
+    b = (a + 180) % 1440
+    p = tmp_path / "c.toml"
+    p.write_text(f'[rest]\nnight = "{a // 60:02d}:{a % 60:02d}-{b // 60:02d}:{b % 60:02d}"\n')
+    (tmp_path / "night-skip").write_text("tonight\n")      # koi-pond night skip, pond not running
+    assert app.run(run_args(config=str(p), frames=20)) == 0
+    ev = events(tmp_path)
+    assert not [e for e in ev if e["type"] == "rest"], "stayed awake"
+    assert [(e["on"], e["reason"]) for e in ev if e["type"] == "night_skip"] == [(True, "request")]
+    until = float((tmp_path / "night-skip").read_text())
+    assert 0 < until - time.time() <= 3 * 3600
+    assert app.run(run_args(config=str(p), frames=20)) == 0     # a restart remembers it
+    assert not [e for e in events(tmp_path) if e["type"] == "rest"]
+    (tmp_path / "night-skip").write_text("off\n")            # koi-pond night resume
+    assert app.run(run_args(config=str(p), frames=20)) == 0
+    assert [e["state"] for e in events(tmp_path) if e["type"] == "rest"] == ["night"]
