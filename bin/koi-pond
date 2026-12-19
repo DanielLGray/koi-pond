@@ -15,7 +15,7 @@ Usage: koi-pond <command>
                 "test" shows a floor test pattern for setting up the projector
   mode [m]      who's playing: auto (the camera tells kids from grown-ups), kid, or adult
   rest [minutes|off]   dim and slow down after this long with nobody around (default 10)
-  night [22:30-07:00|off]   dark during these hours; a key or the mouse still wakes it
+  night [7pm-7am|off]   dark during these hours (default 7pm-7am); a key or the mouse wakes it
   teach adult|kid   a grown-up (or a kid) walks around under the camera for 20 s, so it learns
                 how big they look from your ceiling.  teach show | teach reset
   pair-mouse    pair a Bluetooth mouse (put it in pairing mode first)
@@ -356,7 +356,7 @@ print(f"Night:  {r['night']} (dark; " + ("people or a key wake it)" if r["night_
 PY
       now=$(systemctl show -p StatusText --value "$SERVICE" 2>/dev/null || true)
       [ -n "$now" ] && echo "Now:    ${now##*, }"
-      echo "Set:    koi-pond rest 15 | koi-pond rest off | koi-pond night 21:30-07:00 | koi-pond night off"
+      echo "Set:    koi-pond rest 15 | koi-pond rest off | koi-pond night 8pm-6:30am | koi-pond night off"
       exit 0
     fi
     cd "$APP"

@@ -245,6 +245,16 @@ main() {
     fi
   fi
 
+  # Night hours (7pm-7am unless changed) go by this Pi's clock, so its time zone has to be right
+  local tz
+  tz=$(timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null || true)
+  printf '   time zone .................. %s\n' "${tz:-unknown}"
+  case "$tz" in
+    "" | Etc/UTC | UTC | Europe/London)
+      warn "Night hours (when the floor goes dark) go by this time zone. If it's not yours:"
+      warn "  sudo raspi-config  ->  Localisation Options  ->  Timezone   (or: koi-pond night off)" ;;
+  esac
+
   if [ -z "${KOI_NO_START:-}" ]; then
     $SUDO systemctl restart koi-pond.service || warn "Service didn't start - run 'koi-pond logs'"
   fi
@@ -264,9 +274,12 @@ ${B}Koi Pond is installed.${N}
   3. Optional: a Bluetooth mouse:  koi-pond pair-mouse
      Teach it kids vs grown-ups:  koi-pond teach adult   then   koi-pond teach kid
      Weather badge location:      koi-pond weather   (set weather.place in koi-pond config)
-  4. Pick a scene (koi, bubbles, race, trains, bowling):
+  4. It goes dark 7pm-7am (a key or the mouse wakes it):
+        koi-pond night 20:00-06:30      koi-pond night off
+     After 10 minutes with nobody around it dims:   koi-pond rest 20 | off
+  5. Pick a scene (koi, bubbles, race, trains, bowling):
         koi-pond scene bubbles      koi-pond scene next
-  5. Watch the logs / tweak settings:
+  6. Watch the logs / tweak settings:
         koi-pond logs        koi-pond config        koi-pond doctor
 
   How it's doing (logs are kept in /var/lib/koi-pond/logs):

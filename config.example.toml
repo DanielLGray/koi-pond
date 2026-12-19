@@ -122,7 +122,7 @@ size = 1.0
 after_minutes = 10.0      # 0 = never rest
 brightness = 0.3          # how bright while resting (0 = dark)
 fps = 10                  # frame rate while resting
-night = ""                # e.g. "22:30-07:00": dark at night; a key or the mouse still wakes it
+night = "19:00-07:00"     # dark at night (a key or the mouse still wakes it); "" = no night hours
 night_wakes = false       # true: people the camera sees wake it at night too
 
 [debug]

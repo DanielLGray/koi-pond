@@ -33,7 +33,8 @@ _NUMBERS = {"ts", "runtime_s", "dwell_s", "calm_s", "max_feeding", "max_speed", 
             "fails", "samples", "size", "threshold", "r", "cls", "code"}
 _TABLES = {"sys", "camera", "frame_ms", "work_ms", "input", "log", "config", "calibration", "gauges", "counters",
            "rest"}
-_TEXT = {"type", "level", "msg", "logger", "scene", "reason", "kind", "mode", "what", "place", "error", "status"}
+_TEXT = {"type", "level", "msg", "logger", "scene", "reason", "kind", "mode", "what", "place", "error", "status",
+         "pond"}
 
 
 def _num(v):
@@ -314,7 +315,10 @@ def summarise(log_dir, days=7):
         scenes.setdefault(v.get("scene", "koi"), {"hours": 0.0, "visitors": 0})["visitors"] += 1
     out["scenes"] = {k: {"hours": round(v["hours"], 2), "visitors": v["visitors"]} for k, v in scenes.items()}
 
-    # Visitors
+    # Visitors (people who walked through while the floor was dark, at night or with the projector
+    # off, are counted apart: there was nothing for them to play with)
+    dark = [v for v in visitors if v.get("pond") in ("night", "projector_off")]
+    visitors = [v for v in visitors if v.get("pond") not in ("night", "projector_off")]
     dwell = [v.get("dwell_s", 0) for v in visitors]
     calm = [v for v in visitors if v.get("calm_s", 0) > 0]
     n_days = max(1, len({_iso(v["ts"])[:10] for v in visitors if v.get("ts")}))
@@ -326,6 +330,7 @@ def summarise(log_dir, days=7):
         "stood_still_pct": _pct(len(calm), len(visitors)),
         "koi_came_pct_of_still": _pct(sum(1 for v in calm if v.get("max_feeding", 0) > 0), len(calm)),
         "koi_per_still_visitor_median": _median([v.get("max_feeding", 0) for v in calm]),
+        "while_dark": len(dark),
     }
 
     # Detections
@@ -349,7 +354,7 @@ def summarise(log_dir, days=7):
                    "mouse_sessions": len(mouse_sessions)}
 
     # Kids and grown-ups
-    humans = [v for v in visitors if v.get("cls") in (0, -1)]
+    humans = [v for v in visitors + dark if v.get("cls") in (0, -1)]   # (sizes are good in the dark too)
     sized = [v["size_med"] for v in humans if v.get("size_med") and v.get("size_n", 0) >= 6]
     thr_now = next((st.get("adult_threshold") for st in reversed(starts) if st.get("adult_threshold")), None)
     out["people"] = {
@@ -449,7 +454,8 @@ def suggestions(s, config):
     if v["count"] >= 20 and (v["very_short_pct"] or 0) > 40:
         tips.append(f"{v['very_short_pct']}% of visitors lasted under 1.5 s: detections are flickering or "
                     "false. Raise camera.threshold a little, or look at 'koi-pond preview'.")
-    if s["sessions"]["runtime_h"] >= 2 and v["count"] == 0 and (config.get("camera") or {}).get("enabled", True):
+    if s["sessions"]["runtime_h"] >= 2 and v["count"] == 0 and not v.get("while_dark") and \
+            (config.get("camera") or {}).get("enabled", True):
         tips.append("No visitors were detected at all: walk under the camera while running "
                     "'koi-pond test-camera', or try camera.detector = \"motion\".")
     if v["count"] >= 10 and v["stood_still_pct"] and (v["koi_came_pct_of_still"] or 0) < 30:
@@ -521,7 +527,9 @@ def format_text(s):
     if s.get("scenes"):
         w("Scenes     " + ", ".join(f"{k} {v['hours']} h / {v['visitors']} visitors"
                                    for k, v in sorted(s["scenes"].items(), key=lambda kv: -kv[1]["hours"])))
-    w(f"Visitors   {vis['count']} ({vis['per_active_day']}/day), median stay {vis['dwell_s_median']} s, "
+    w(f"Visitors   {vis['count']} ({vis['per_active_day']}/day"
+      + (f"; {vis['while_dark']} more while it was dark" if vis.get("while_dark") else "")
+      + f"), median stay {vis['dwell_s_median']} s, "
       f"under 1.5 s: {vis['very_short_pct']}%, stood still: {vis['stood_still_pct']}%, koi came to "
       f"{vis['koi_came_pct_of_still']}% of those (median {vis['koi_per_still_visitor_median']} koi)")
     pl = s.get("play") or {}

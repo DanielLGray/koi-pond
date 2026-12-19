@@ -22,23 +22,62 @@ import time
 log = logging.getLogger("koipond.rest")
 
 AWAKE, RESTING, NIGHT, OFF = "awake", "resting", "night", "projector_off"
+_TZ_SET_OUTSIDE = "TZ" in os.environ   # (then it's someone's deliberate choice: leave it alone)
+_tz_link = [None]
+
+
+def follow_timezone(localtime_link="/etc/localtime"):
+    """The time zone can be changed while the pond runs (raspi-config, timedatectl), but the C
+    library keeps the zone it read at start-up, so night hours would stay on the old one until a
+    restart. Re-read it when /etc/localtime starts pointing somewhere else."""
+    if _TZ_SET_OUTSIDE:
+        return
+    try:
+        link = os.readlink(localtime_link)   # e.g. /usr/share/zoneinfo/America/Chicago
+    except OSError:
+        return
+    if link == _tz_link[0]:
+        return
+    first = _tz_link[0] is None
+    _tz_link[0] = link
+    zone = link.split("zoneinfo/", 1)[1] if "zoneinfo/" in link else ""
+    if zone and hasattr(time, "tzset") and os.environ.get("TZ") != zone:
+        os.environ["TZ"] = zone
+        time.tzset()
+        if not first:
+            log.info("Time zone changed to %s", zone)
+
+
+_TIME = r"(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm|a|p)?"
 
 
 def parse_window(text):
-    """"22:30-07:00" -> (1350, 420) minutes after midnight; "" -> None. Raises ValueError."""
+    """"22:30-07:00" -> (1350, 420) minutes after midnight; "" -> None. Raises ValueError.
+    Also takes "7pm-7am", "7p to 7a", "19-7" and "7:30pm - 6am"."""
     text = (text or "").strip()
     if not text:
         return None
-    m = re.fullmatch(r"(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})", text)
+    m = re.fullmatch(_TIME + r"\s*(?:-|\u2013|to)\s*" + _TIME, text.lower())
     if not m:
-        raise ValueError(f"rest.night should look like \"22:30-07:00\", not {text!r}")
-    h1, m1, h2, m2 = map(int, m.groups())
-    if h1 > 23 or h2 > 23 or m1 > 59 or m2 > 59:
-        raise ValueError(f"rest.night has an impossible time: {text!r}")
-    a, b = h1 * 60 + m1, h2 * 60 + m2
-    if a == b:
+        raise ValueError(f"rest.night should look like \"19:00-07:00\" (or \"7pm-7am\"), not {text!r}")
+    out = []
+    for h, mm, ap in (m.groups()[:3], m.groups()[3:]):
+        h, mm = int(h), int(mm or 0)
+        if ap:
+            if not 1 <= h <= 12:
+                raise ValueError(f"rest.night has an impossible time: {text!r}")
+            h = h % 12 + (12 if ap.startswith("p") else 0)
+        if h > 23 or mm > 59:
+            raise ValueError(f"rest.night has an impossible time: {text!r}")
+        out.append(h * 60 + mm)
+    if out[0] == out[1]:
         raise ValueError(f"rest.night starts and ends at the same time: {text!r}")
-    return a, b
+    return tuple(out)
+
+
+def format_window(window):
+    """(1140, 420) -> "19:00-07:00"."""
+    return "-".join(f"{t // 60:02d}:{t % 60:02d}" for t in window)
 
 
 def in_window(window, minute):
@@ -83,12 +122,15 @@ class Rest:
         if wall is not None:
             return self.is_night(wall)
         if now - self._night[1] >= 5.0 or now < self._night[1]:
+            if self.night:
+                follow_timezone()
             self._night = (self.is_night(), now)
         return self._night[0]
 
     def update(self, dt, now, seen_someone, touched, wall=None):
         """now: monotonic seconds. Returns (old_state, new_state) when it changes, else None."""
-        if self.last_active is None:
+        first = self.last_active is None
+        if first:
             self.last_active = now
         night = self._is_night(now, wall)
         hold = self.after if self.after > 0 else 600.0   # how long a wake-up lasts at night
@@ -107,8 +149,8 @@ class Rest:
         else:
             want = AWAKE
         target = {AWAKE: 1.0, RESTING: self.dim, NIGHT: 0.0, OFF: 0.0}[want]
-        if want == OFF:
-            self.level = 0.0     # nobody can see a fade on a projector that's off
+        if want == OFF or first:
+            self.level = target  # (no fade on a projector that's off, or when starting at night)
         else:
             rate = dt / (self.FADE_UP if target > self.level else self.FADE_DOWN)
             self.level += max(-rate, min(rate, target - self.level))
@@ -116,6 +158,10 @@ class Rest:
             old, self.state, self.since = self.state, want, now
             return old, want
         return None
+
+    def night_ends(self):
+        """"07:00" - when tonight's night hours end."""
+        return format_window(self.night).split("-")[1] if self.night else ""
 
     def fps(self, awake_fps):
         if self.state == AWAKE or self.level > self.dim + 0.02:

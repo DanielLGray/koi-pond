@@ -130,18 +130,21 @@ koi-pond rest 20         # rest after 20 minutes instead
 koi-pond rest off        # never rest
 ```
 
-**Night hours** are off unless you set them. During them the projector shows black, so a dark
-room stays dark. A grown-up can still wake it with the keyboard or mouse, for as long as the rest
-time. People walking past don't wake it, unless you set `rest.night_wakes = true`.
+**Night hours** are 7pm to 7am unless you change them. During them the projector shows black, so
+a dark room stays dark. At 7pm the picture fades out even if someone is playing, with a note on
+the floor saying how to wake it. A grown-up can wake it with the keyboard or mouse, for as long as
+the rest time (10 minutes, longer if they keep playing). People walking past don't wake it, unless
+you set `rest.night_wakes = true`. `koi-pond demo` and `preview` ignore night hours.
 
 ```
-koi-pond night 21:30-07:00
+koi-pond night 8pm-6:30am     # also: 20:00-06:30, "8p to 6:30a"
 koi-pond night off
 ```
 
 Night hours use the Pi's clock and time zone. The Pi has no battery clock, so until it has been on
 the internet after a boot it doesn't know the time, and night hours wait until it does. Set the time
-zone with `sudo raspi-config` (Localisation Options). `koi-pond doctor` shows both.
+zone with `sudo raspi-config` (Localisation Options). The installer and `koi-pond doctor` show it,
+and the pond picks up a change without a restart.
 
 **Switching the projector off** while the pond runs is fine. It notices within a few seconds, stops
 drawing and waits. When the projector comes back, the pond restarts by itself (about 10 seconds) so
@@ -245,7 +248,7 @@ settings too, and only runs apt if a package is missing.
 | `koi-pond scene [name]` | Show or switch the scene: `koi`, `bubbles`, `race`, `trains`, `bowling`, or `next`. |
 | `koi-pond mode [auto\|kid\|adult]` | Who's playing. `auto` lets the camera tell kids from grown-ups. |
 | `koi-pond rest [minutes\|off]` | Dim and slow down after this long with nobody around (default 10 minutes). |
-| `koi-pond night [21:30-07:00\|off]` | Dark during these hours; a key or the mouse still wakes it. |
+| `koi-pond night [7pm-7am\|off]` | Dark during these hours (default 7pm-7am); a key or the mouse still wakes it. |
 | `koi-pond teach adult\|kid` | Measure how big a grown-up and a kid look from your ceiling (20 s each). |
 | `koi-pond pair-mouse` | Pair a Bluetooth mouse. |
 | `koi-pond weather [place]` | Check the badge's weather, and where it thinks you are. |

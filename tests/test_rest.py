@@ -17,7 +17,7 @@ DT = 1 / 30
 
 
 def rc(**over):
-    c = dict(config.DEFAULTS["rest"])
+    c = dict(config.DEFAULTS["rest"], night="")   # (tests that want night hours say so)
     c.update(over)
     return c
 
@@ -43,12 +43,20 @@ def test_night_window_parsing():
     assert parse_window("") is None and parse_window("  ") is None
     assert parse_window("22:30-07:00") == (1350, 420)
     assert parse_window(" 9:05 - 17:45 ") == (545, 1065)
-    for bad in ("22:30", "25:00-07:00", "22:60-07:00", "7-9", "22:30-22:30", "evening"):
+    for bad in ("22:30", "25:00-07:00", "22:60-07:00", "22:30-22:30", "evening"):
         with pytest.raises(ValueError):
             parse_window(bad)
     w = parse_window("22:30-07:00")             # crosses midnight
     assert in_window(w, 23 * 60) and in_window(w, 0) and in_window(w, 6 * 60 + 59)
     assert not in_window(w, 7 * 60) and not in_window(w, 12 * 60) and not in_window(w, 22 * 60 + 29)
+    for friendly, want in (("7p-7a", (1140, 420)), ("7pm to 7am", (1140, 420)), ("19-7", (1140, 420)),
+                           ("7:30PM - 6am", (1170, 360)), ("12am-6am", (0, 360)), ("12pm-1pm", (720, 780)),
+                           ("21.15-6.45", (1275, 405))):
+        assert parse_window(friendly) == want, friendly
+    for bad in ("13pm-7am", "0am-7am", "7p-7p", "7-"):
+        with pytest.raises(ValueError):
+            parse_window(bad)
+    assert rest.format_window((1140, 420)) == "19:00-07:00"
     d = parse_window("13:00-15:00")             # a nap, same day
     assert in_window(d, 14 * 60) and not in_window(d, 15 * 60) and not in_window(d, 12 * 60)
 
@@ -183,7 +191,7 @@ def test_rest_settings_are_checked(tmp_path):
     p.write_text('[rest]\nafter_minutes = -5\nbrightness = 3\nfps = 0\nnight = "25:00-07:00"\n')
     c = config.load(p)["rest"]
     assert c["after_minutes"] == 0 and c["brightness"] == 1.0 and c["fps"] == 1 and c["night"] == ""
-    assert config.load("/nonexistent")["rest"]["night"] == ""
+    assert config.load("/nonexistent")["rest"]["night"] == "19:00-07:00"
 
 
 # ---------------------------------------------------------------------------- log space
@@ -221,11 +229,20 @@ def test_stats_show_hours_by_state(tmp_path):
              "rest": {"night": 3600.0, "bogus": "x"}},
             {"type": "metrics", "ts": time.time(), "window_s": 60, "rest": "not a table"}]
     (logs / f"metrics-{day}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in recs))
-    (logs / f"events-{day}.jsonl").write_text(json.dumps({"type": "projector", "on": False, "ts": time.time()}) + "\n")
+    ev = [{"type": "projector", "on": False, "ts": time.time()}]
+    ev += [{"type": "visitor", "ts": time.time(), "cls": 0, "dwell_s": 30, "calm_s": 5, "max_feeding": 4,
+            "pond": "awake"}] * 3
+    ev += [{"type": "visitor", "ts": time.time(), "cls": 0, "dwell_s": 4, "calm_s": 2, "max_feeding": 0,
+            "pond": p} for p in ("night", "night", "projector_off")]
+    ev += [{"type": "visitor", "ts": time.time(), "cls": 0, "dwell_s": 9, "pond": 7}]     # (odd: kept)
+    (logs / f"events-{day}.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
     s = stats.summarise(logs, days=1)
     assert s["rest"] == {"night": 1.0, "awake": 0.5, "resting": 0.5}
     assert s["sessions"]["no_display_events"] == 1
-    assert "resting (dimmed) 0.5 h" in stats.format_text(s)
+    v = s["visitors"]
+    assert v["count"] == 4 and v["while_dark"] == 3 and v["koi_came_pct_of_still"] == 100.0
+    text = stats.format_text(s)
+    assert "resting (dimmed) 0.5 h" in text and "3 more while it was dark" in text
 
 
 # ---------------------------------------------------------------------------- in the app
@@ -311,7 +328,7 @@ def test_changing_one_setting_keeps_the_rest_of_the_file(tmp_path):
     p = tmp_path / "c.toml"
     p.write_text('# my pond\n[display]\nflip_x = true   # ceiling\n\n[rest]\nnight = "x # y"  # hours\nfps = 8\n\n'
                  '[weather]\nplace = "Leeds"')            # (no newline at the end)
-    assert config.set_rest(p, "night", "21:00-06:30") == "Night hours: 21:00-06:30 (dark then; a key or the mouse wakes it)"
+    assert config.set_rest(p, "night", "9pm to 6:30am") == "Night hours: 21:00-06:30 (dark then; a key or the mouse wakes it)"
     assert config.set_rest(p, "rest", "15") == "Rests after 15 min with nobody around"
     text = p.read_text()
     assert '[rest]\nnight = "21:00-06:30"  # hours\nfps = 8\nafter_minutes = 15.0\n\n[weather]' in text
@@ -379,3 +396,66 @@ def test_a_twitching_mouse_doesnt_wake_it_but_a_hand_does(tmp_path, monkeypatch)
     assert app.run(run_args(config=str(p), frames=440)) == 0
     states = [e["state"] for e in events(tmp_path) if e["type"] == "rest"]
     assert states == ["resting", "awake"]
+
+
+def test_night_hours_are_only_for_the_real_thing():
+    ns = types.SimpleNamespace
+    assert app.night_hours_apply(ns(demo=False, debug=False), headless=False)
+    assert not app.night_hours_apply(ns(demo=True, debug=True), headless=False)     # koi-pond demo
+    assert not app.night_hours_apply(ns(demo=False, debug=True), headless=False)    # koi-pond preview
+    assert not app.night_hours_apply(ns(demo=False, debug=False), headless=True)    # tests, screenshots
+
+
+def test_switched_on_at_night_starts_dark_and_says_why(tmp_path, monkeypatch):
+    monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
+    monkeypatch.setattr(app, "night_hours_apply", lambda a, h: True)
+    lt = time.localtime()
+    a = (lt.tm_hour * 60 + lt.tm_min - 60) % 1440
+    b = (a + 180) % 1440
+    p = tmp_path / "c.toml"
+    p.write_text(f'[rest]\nnight = "{a // 60:02d}:{a % 60:02d}-{b // 60:02d}:{b % 60:02d}"\n')
+    shot = tmp_path / "night.png"
+    toasts = []
+    from koipond import inputs
+    real_show = inputs.Toast.show
+    monkeypatch.setattr(inputs.Toast, "show", lambda self, m, s=3.0: (toasts.append(m), real_show(self, m, s)))
+    assert app.run(run_args(config=str(p), frames=8, screenshot=str(shot))) == 0
+    ev = events(tmp_path)
+    assert [(e["previous"], e["state"]) for e in ev if e["type"] == "rest"] == [("awake", "night")]
+    end = ev[-1]
+    assert end["type"] == "session_end" and abs(end["runtime_s"] - 8 * 0.25) < 0.3, "the clock keeps real time while dark"
+    assert any(t.startswith(f"Night hours until {b // 60:02d}:{b % 60:02d}") for t in toasts)
+    img = pygame.image.load(str(shot))
+    w, h = img.get_size()
+    assert pygame.transform.average_color(img, pygame.Rect(0, 0, w, h // 2))[:3] == (0, 0, 0), "dark from the first frame"
+    assert max(pygame.transform.average_color(img, pygame.Rect(0, h - h // 6, w, h // 6))[:3]) > 0, "with the hint"
+
+
+def test_following_a_time_zone_change(tmp_path, monkeypatch):
+    if not hasattr(time, "tzset"):
+        pytest.skip("no tzset here")
+    monkeypatch.setattr(rest, "_TZ_SET_OUTSIDE", False)
+    monkeypatch.setattr(rest, "_tz_link", [None])
+    orig = os.environ.pop("TZ", None)
+    link = tmp_path / "localtime"
+    link.symlink_to("/usr/share/zoneinfo/America/Chicago")
+    try:
+        rest.follow_timezone(str(link))
+        assert os.environ["TZ"] == "America/Chicago"
+        jan = time.mktime((2026, 1, 15, 12, 0, 0, 0, 0, -1))
+        assert time.localtime(jan).tm_hour == 12 and time.strftime("%z", time.localtime(jan)) == "-0600"
+        link.unlink()
+        link.symlink_to("/usr/share/zoneinfo/Asia/Tokyo")
+        rest.follow_timezone(str(link))
+        assert os.environ["TZ"] == "Asia/Tokyo" and time.strftime("%z", time.localtime(jan)) == "+0900"
+        monkeypatch.setattr(rest, "_TZ_SET_OUTSIDE", True)
+        link.unlink()
+        link.symlink_to("/usr/share/zoneinfo/Europe/Paris")
+        rest.follow_timezone(str(link))
+        assert os.environ["TZ"] == "Asia/Tokyo", "a TZ someone set on purpose stays"
+    finally:
+        if orig is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = orig
+        time.tzset()

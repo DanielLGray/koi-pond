@@ -266,6 +266,12 @@ class _Collect(logging.Handler):
         self.records.append(record)
 
 
+def night_hours_apply(args, headless):
+    """Not in `koi-pond demo` or `preview` (someone is checking the projector, whatever the time),
+    nor in test runs: only when the pond runs for real."""
+    return not (getattr(args, "demo", False) or getattr(args, "debug", False) or headless)
+
+
 def run(args):
     early = _Collect()
     logging.getLogger().addHandler(early)
@@ -461,6 +467,10 @@ def run(args):
         from .weather import clock_trusted
 
         rest = Rest(cfg["rest"], clock_ok=clock_trusted)
+        t_start = time.monotonic() if not headless else 0.0
+        if rest.night and not night_hours_apply(args, headless):
+            rest.night = None
+            log.info("Night hours are off for demo / preview / test runs")
         rest_s = {}
         inputs = {pygame.KEYDOWN, pygame.MOUSEBUTTONDOWN, pygame.MOUSEWHEEL}
         moved = 0.0   # recent mouse movement in pixels, fading: a mouse on a shiny floor can twitch
@@ -474,7 +484,9 @@ def run(args):
             draw_fps = rest.fps(fps)
             frame_ms = (1000.0 / draw_fps) if headless else float(clock.tick(draw_fps))
             dt = min(frame_ms / 1000.0, 0.1)
-            now += dt
+            # (the scenes step at most 0.1 s at a time, but while dark at 4 fps the clock mustn't
+            # fall behind: timeouts and the session's run time are kept by it)
+            now += min(frame_ms / 1000.0, 1.0) if rest.dark else dt
             rest_s[rest.state] = rest_s.get(rest.state, 0.0) + frame_ms / 1000.0
             scene = scenes.scene
             touched = False
@@ -540,7 +552,7 @@ def run(args):
             kinds.classify(people)
             for p in tracker.departed:
                 visitors += 1
-                dlog.event("visitor", scene=scene.name, **p.summary())
+                dlog.event("visitor", scene=scene.name, pond=rest.state, **p.summary())
             tracker.departed.clear()
             pv = inter.pointer.visitor()   # the mouse joins in like a person on the floor
             if pv is not None:
@@ -589,6 +601,10 @@ def run(args):
             if change:
                 log.info("Rest: %s -> %s", *change)
                 dlog.event("rest", state=change[1], previous=change[0], scene=scene.name)
+                if change[1] == "night" and (change[0] == "awake" or mono - t_start < 60):
+                    # Going dark at the start of the night, or just switched on at night: say why,
+                    # so a black floor doesn't look broken
+                    inter.toast.show(f"Night hours until {rest.night_ends()} - press a key or move the mouse", 6.0)
             dark = rest.dark   # night / projector off: nothing to work out or draw
 
             t0 = time.perf_counter()
@@ -605,6 +621,7 @@ def run(args):
             status = shared.snapshot()[2] if worker else ("demo" if demo else "off")
             if dark:
                 display.canvas.fill((0, 0, 0))
+                inter.toast.draw(display.canvas, inter.unit)
             else:
                 scene.draw(display.canvas)
                 if badge:
@@ -648,7 +665,8 @@ def run(args):
                     window_s=round(span, 1), target_fps=fps, scene=scene.name,
                     **frames.summary(span), **window.summary(), visitors_total=visitors,
                     counters={k: v - prev_counters.get(k, 0) for k, v in scene.counters.items()},
-                    input=inter.take_stats(), mode=kinds.mode, rest={k: round(v, 1) for k, v in rest_s.items()},
+                    input=inter.take_stats(), mode=kinds.mode,
+                    rest={k: round(v, 1) for k, v in rest_s.items() if v >= 0.05},
                     weather=None if weather is None else bool(weather.current()),
                     camera={"status": status, "fps": round(d_cam["frames"] / span, 1),
                             "inference_hz": round(d_cam["inferences"] / span, 1),
@@ -671,7 +689,7 @@ def run(args):
             log.info("Saved %s", args.screenshot)
         for p in tracker.people:  # still standing there when we stopped
             visitors += 1
-            dlog.event("visitor", ongoing=True, scene=scenes.scene.name, **p.summary())
+            dlog.event("visitor", ongoing=True, scene=scenes.scene.name, pond=rest.state, **p.summary())
     except DisplayError as e:
         # Normal while the projector is off: systemd retries every 5 s, so note it at most every 10 min.
         marker = state / "logs" / ".no_display"

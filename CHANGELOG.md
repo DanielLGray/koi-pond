@@ -1,5 +1,33 @@
 # Changelog
 
+## 2.3.1: night hours 7pm-7am by default
+
+* **Night hours are now on by default, 7pm to 7am.** `koi-pond night off` turns them off, and
+  `koi-pond night 8pm-6:30am` changes them. Friendlier times work too: `7pm-7am`, `7p to 7a`,
+  `19-7`, `19:00-07:00`.
+* **A dark floor says why.** When night hours start, or when the projector is switched on at
+  night, a note on the floor says "Night hours until 07:00 - press a key or move the mouse"
+  for a few seconds. Switched on at night, it starts dark straight away instead of showing the
+  pond for 20 seconds and then fading out.
+* **`koi-pond demo` and `preview` ignore night hours**, so checking the projector at 9pm doesn't
+  show a black floor.
+* **The installer shows the Pi's time zone**, and warns if it looks like the factory default
+  (UTC or London), because night hours go by it.
+
+Bugs found and fixed:
+
+* **A time zone change needed a restart.** Changing it with `raspi-config` while the pond ran
+  left night hours on the old zone (the C library only reads the zone at start-up). The pond now
+  notices within a few seconds.
+* **The run time was under-counted at night.** While dark the pond ticks 4 times a second, but its
+  clock only moved 0.1 s per tick, so a night counted as 40% of its length in `koi-pond stats`
+  (and timeouts kept by that clock, like the mouse pointer going idle, ran slow). Found by running the real loop against the real
+  clock, with a fake systemd listening for watchdog pings (they arrive every 5 s, dark or not).
+* **People walking through in the dark skewed the visitor stats** (the koi can't come to anyone
+  when nothing is drawn, so "koi came to X% of visitors" dropped every night). They're now
+  counted apart: "Visitors 40 (12/day; 9 more while it was dark)".
+* Metrics no longer list states that lasted 0 seconds.
+
 ## 2.3.0: resting, night hours, log space for a big SD card
 
 * **Resting when nobody's around.** After 10 minutes with nobody seen and no key or mouse touched,

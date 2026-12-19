@@ -120,7 +120,7 @@ DEFAULTS = {
         "after_minutes": 10.0,  # dim and slow down after this long with nobody seen (0 = never)
         "brightness": 0.3,      # how bright while resting
         "fps": 10,              # frame rate while resting
-        "night": "",            # e.g. "22:30-07:00": dark then (a key or the mouse still wakes it)
+        "night": "19:00-07:00",  # dark then (a key or the mouse still wakes it); "" = no night hours
         "night_wakes": False,   # true: people seen by the camera wake it at night too
     },
     "debug": {
@@ -400,11 +400,11 @@ def set_value(path, section, key, value):
 
 def set_rest(path, what, arg):
     """`koi-pond rest [minutes|off]` and `koi-pond night [22:30-07:00|off]`. Returns a message."""
-    from .rest import parse_window
+    from .rest import format_window, parse_window
 
     if what == "night":
-        arg = "" if arg in ("off", "none", "") else arg.replace(" ", "")
-        parse_window(arg)   # ValueError with a readable message
+        w = None if arg.strip().lower() in ("off", "none", "") else parse_window(arg)  # (a readable ValueError)
+        arg = format_window(w) if w else ""
         set_value(path, "rest", "night", arg)
         return f"Night hours: {arg} (dark then; a key or the mouse wakes it)" if arg else "Night hours: off"
     try:
