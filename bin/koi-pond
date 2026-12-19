@@ -15,6 +15,8 @@ Usage: koi-pond <command>
                 "test" shows a floor test pattern for setting up the projector
   mode [m]      who's playing: auto (the camera tells kids from grown-ups), kid, or adult
   rest [minutes|off]   dim and slow down after this long with nobody around (default 10)
+  study [days] [--pictures] | off   log much more for a while (default 14 days), then
+                share it with 'koi-pond report'. --pictures adds small grey camera pictures
   night [7pm-7am|off]   dark during these hours (default 7pm-7am); a key or the mouse wakes it
   night skip | resume   no night hours tonight (the kids are up late) / back to normal
   teach adult|kid   a grown-up (or a kid) walks around under the camera for 20 s, so it learns
@@ -266,8 +268,11 @@ PY
   (cd "$APP" && python3 - "$CONFIG" "$STATE/logs" <<'PY') 2>/dev/null || true
 import shutil, sys
 from pathlib import Path
-from koipond import config, datalog
-lc = config.load(sys.argv[1])["datalog"]
+from koipond import config, datalog, study
+cfg = config.load(sys.argv[1])
+st = study.apply(cfg, Path(sys.argv[2]).parent, sys.argv[2])
+lc = cfg["datalog"]
+print("  " + study.describe(study.read(Path(sys.argv[2]).parent)))
 used = sum(p.stat().st_size for p in Path(sys.argv[2]).rglob("*") if p.is_file()) // 2**20
 free = shutil.disk_usage("/").free // 2**30
 print(f"  logs:  {used} MB of {datalog.budget_mb(lc, sys.argv[2]):.0f} MB allowed, kept {lc['keep_days']} days "
@@ -379,6 +384,29 @@ PY
     cd "$APP"
     sudo python3 -m koipond --config "$CONFIG" set-rest "$cmd" "$*"
     if systemctl is-active --quiet "$SERVICE"; then sudo systemctl restart "$SERVICE"; fi
+    ;;
+  study)
+    if [ $# -eq 0 ] || [ "$1" = status ]; then
+      as_pond_user study status
+      du -sh "$STATE/logs" 2>/dev/null | awk '{print "Logs so far: " $1}' || true
+      echo "Start:  koi-pond study 14   (add --pictures for camera pictures)    Stop: koi-pond study off"
+      echo "Share:  koi-pond report     (add --with-images to include the pictures)"
+      exit 0
+    fi
+    days=14 pics=() what=""
+    for a in "$@"; do
+      case "$a" in
+        --pictures) pics=(--pictures) ;;
+        off) what=off ;;
+        *[!0-9.]* | "") echo "Usage: koi-pond study [days] [--pictures] | off"; exit 1 ;;
+        *) days=$a ;;
+      esac
+    done
+    as_pond_user study "${what:-$days}" "${pics[@]}"
+    if systemctl is-active --quiet "$SERVICE"; then
+      sudo systemctl restart "$SERVICE"
+      echo "Restarted the pond with the new logging."
+    fi
     ;;
   teach) teach "$@" ;;
   pair-mouse) pair_mouse ;;

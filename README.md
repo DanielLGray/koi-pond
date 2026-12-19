@@ -262,6 +262,7 @@ settings too, and only runs apt if a package is missing.
 | `koi-pond demo [scene]` | Pretend visitors, no camera. Good for checking the projector. |
 | `koi-pond test-camera` | Print detections in the terminal while you walk under the camera. |
 | `koi-pond stats` | Summary of the data logs (frame rate, temperature, visitors, detections), with tuning suggestions. |
+| `koi-pond study [days\|off] [--pictures]` | Log much more for a while (default 14 days), to share with `koi-pond report`. |
 | `koi-pond snapshot` | Save what the projector shows and what the camera sees, right now. |
 | `koi-pond report` | Bundle logs and system info into one file to share when asking for help. |
 | `koi-pond config` | Edit settings, then restart. A mistake in the file is shown straight away; the pond keeps the last settings that worked until it's fixed. |
@@ -326,6 +327,37 @@ card ever gets within 1 GB of full. `koi-pond doctor` shows how much they use. C
 unless you turn on `datalog.snapshots` or run `koi-pond snapshot`. Run `koi-pond stats` for a summary
 with suggestions. If you want help tuning, run `koi-pond report` and share the file it makes.
 [docs/DATA.md](docs/DATA.md) lists every field.
+
+Always logged as well: the room's light as the camera measures it (once a minute), the whole Pi's
+CPU use (the camera's process included), how much is written to the SD card, the Wi-Fi signal,
+and keyboards and mice coming and going (a Bluetooth mouse dropping out).
+
+### Study mode: lots of logs for a while, to tune it
+
+For the first couple of weeks, turn the logging right up and share the result:
+
+```
+koi-pond study 14              # two weeks of detailed logs
+koi-pond study 14 --pictures   # ...with small grey camera pictures too (see below)
+koi-pond study                 # is it on, and how much is logged so far
+koi-pond study off             # stop early
+koi-pond report                # then: one file to attach to a chat (kept under 25 MB)
+koi-pond report --with-images  # ...including the pictures
+```
+
+While it's on, the pond logs camera detections 10 times a second (instead of 2), including weak
+ones it ignores, so the "how sure before it's a person" setting can be tuned. It also logs
+performance every 5 seconds and each visitor's path across the floor. With `--pictures` it saves a
+camera picture and the projected frame when someone arrives (at most every 2 minutes), and every
+5 minutes while someone's there. Pictures are the most useful thing for tuning detection, but
+they show your room and whoever is in it. They stay on the Pi, and go into the report only with
+`--with-images`.
+
+It switches itself off at the end. A study may use up to 10% of the SD card (about 12 GB on a
+128 GB card). That room stays reserved for 30 days afterwards, so the data is still there when
+you make the report. The report covers the whole study. If that's more than 25 MB, detections
+and pictures are thinned out evenly to fit, and `README.txt` inside says so. `--max-mb` changes
+the limit and `--days` the period.
 
 ## How it works
 

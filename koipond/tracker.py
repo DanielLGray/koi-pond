@@ -39,7 +39,7 @@ SIZE_SAMPLES = 45  # ~3 s of camera frames: enough to average out a bend or a wa
 class Person:
     __slots__ = ("pid", "x", "y", "r", "vx", "vy", "seen", "still_since", "travel", "is_new",
                  "born", "start", "distance", "calm_time", "max_speed", "max_feeding", "cls",
-                 "sizes", "kind", "kinds_seen")
+                 "sizes", "kind", "kinds_seen", "path", "path_dt")
 
     def __init__(self, pid, x, y, r, now, cls=0, size=0.0):
         self.pid = pid
@@ -61,6 +61,8 @@ class Person:
         self.sizes = [size] if size else []
         self.kind = None
         self.kinds_seen = set()
+        self.path = None      # [[seconds since arriving, x, y], ...] when the tracker records paths
+        self.path_dt = 0.5
 
     def add_size(self, size):
         if size:
@@ -87,7 +89,21 @@ class Person:
             "size_lo": round(s[len(s) // 10], 4) if s else None,
             "size_hi": round(s[(len(s) * 9) // 10], 4) if s else None,
             "size_n": len(s),
+            **({"path": self.path} if self.path else {}),
         }
+
+    def note_path(self, now, limit=240):
+        """Record where they are every path_dt seconds; when the list is full, keep every other
+        point and double the spacing (so a long visit is still covered start to end)."""
+        if self.path is None:
+            self.path = []
+        t = round(now - self.born, 1)
+        if self.path and t - self.path[-1][0] < self.path_dt:
+            return
+        self.path.append([t, int(self.x), int(self.y)])
+        if len(self.path) >= limit:
+            self.path = self.path[::2]
+            self.path_dt *= 2
 
 
 class PeopleTracker:
@@ -109,6 +125,7 @@ class PeopleTracker:
         self.people = []
         self.departed = []  # people who left since the caller last emptied this
         self._next = 1
+        self.paths = False  # study mode: remember each visitor's path for the log
 
     def update(self, points, now):
         """points: iterable of (x, y, radius[, class[, size]]) in canvas coordinates. size is how
@@ -151,6 +168,10 @@ class PeopleTracker:
             if i not in used_pts:
                 self.people.append(Person(self._next, x, y, r, now, cls, size))
                 self._next += 1
+        if self.paths:
+            for p in self.people:
+                if p.seen == now:
+                    p.note_path(now)
         return self.expire(now)
 
     def _held(self, p):

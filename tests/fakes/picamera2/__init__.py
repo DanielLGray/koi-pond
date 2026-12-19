@@ -23,9 +23,12 @@ def _tick():
     time.sleep(0.01)
 
 
+MD = {"Lux": 123.4, "ExposureTime": 10000, "AnalogueGain": 2.0, "ColourTemperature": 4100}
+
+
 class _Request:
     def get_metadata(self):
-        return {}
+        return dict(MD)
 
     def make_array(self, stream):
         return np.full((720, 640), 90, np.uint8)
@@ -53,7 +56,7 @@ class Picamera2:
 
     def capture_metadata(self):
         _tick()
-        return {}
+        return dict(MD)
 
     def capture_array(self, stream):
         _tick()

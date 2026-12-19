@@ -36,6 +36,9 @@ def main(argv=None):
 
     sub.add_parser("console-restore", help="give the keyboard back to the text console (service stop)")
     sub.add_parser("check-config", help="check the config file for mistakes")
+    st = sub.add_parser("study", help="log much more for a while, to tune the pond (see study.py)")
+    st.add_argument("what", nargs="?", default="status", help="days (1-60), off, or status")
+    st.add_argument("--pictures", action="store_true", help="also save small grey camera pictures")
     rs = sub.add_parser("set-rest", help="change rest.after_minutes or rest.night in the config file")
     rs.add_argument("what", choices=("rest", "night"))
     rs.add_argument("value")
@@ -48,7 +51,8 @@ def main(argv=None):
     s.add_argument("--logs", help="log folder (default: the state folder's logs/)")
 
     rp = sub.add_parser("report", help="bundle logs + system info into a .tar.gz to share")
-    rp.add_argument("--days", type=int, default=14)
+    rp.add_argument("--days", type=int, default=None, help="default: the whole study, or 14 days")
+    rp.add_argument("--max-mb", type=float, default=25, help="keep the file under this size (default 25)")
     rp.add_argument("--with-images", action="store_true", help="include camera/pond snapshots")
     rp.add_argument("--out", help="output file (default ~/koi-pond-report-<host>-<time>.tar.gz)")
 
@@ -56,7 +60,7 @@ def main(argv=None):
     if args.cmd is None:
         args = ap.parse_args(list(argv if argv is not None else sys.argv[1:]) + ["run"])
     _setup_logging(args.verbose, quiet=args.cmd in ("weather", "stats", "report", "console-restore", "check-config",
-                                                         "set-rest"))
+                                                         "set-rest", "study"))
     try:
         faulthandler.enable()  # C-level crashes (SDL, drivers) still leave a Python stack in the journal
     except (OSError, ValueError, AttributeError):  # stderr isn't a real file (e.g. under a test runner)
@@ -79,6 +83,23 @@ def main(argv=None):
         if args.cmd == "check-config":
             from . import config
             return config.check(args.config)
+        if args.cmd == "study":
+            from . import config, study
+
+            state = config.state_dir()
+            if args.what == "status":
+                print(study.describe(study.read(state)))
+                return 0
+            if args.what == "off":
+                print(study.describe(study.stop(state)))
+                return 0
+            try:
+                st = study.start(state, float(args.what), args.pictures)
+            except ValueError as e:
+                print(f"Not started: {e}")
+                return 1
+            print(study.describe(st))
+            return 0
         if args.cmd == "set-rest":
             from . import config
             try:

@@ -3,6 +3,13 @@
 The pond logs what it's doing, so you can check its health and tune it from real use
 instead of guessing. Everything stays on the Pi in `/var/lib/koi-pond/logs/`.
 
+## Study mode
+
+`koi-pond study 14 [--pictures]` logs much more for two weeks (see the README): detections 10
+times a second down to score 0.10, metrics every 5 s, visitor paths, and with `--pictures` camera
+and pond pictures when people arrive. `study.json` in the state folder holds `started`, `until`,
+`days` and `pictures`; `koi-pond report` then covers the whole study and stays under 25 MB.
+
 ## Quick use
 
 ```bash
@@ -46,7 +53,8 @@ It contains logs, config, calibration, stats and system info, but **no images** 
 |---|---|---|
 | `events-YYYY-MM-DD.jsonl` | as things happen | sessions, visitors, camera status, calibration, snapshots, warnings and errors |
 | `metrics-YYYY-MM-DD.jsonl` | every `metrics_seconds` (15 s) | performance, health and activity for that window |
-| `detections-YYYY-MM-DD.jsonl` | up to `detections_hz` (2/s) while something is seen | raw camera detections |
+| `detections-YYYY-MM-DD.jsonl` | up to `detections_hz` (2/s, 10/s in a study) while something is seen; at most 1/s when it's only weak guesses | raw camera detections (the 12 best per record) |
+| `camera-YYYY-MM-DD.jsonl` | once a minute | `light`: the room's light as the camera sees it: `lux`, `exposure_us`, `gain`, `dgain`, `colour_k` (from libcamera), `mean` (picture brightness, motion mode) |
 | `snapshots/camera-*.jpg`, `pond-*.jpg` | on request / opt-in | camera frame (grey) and projected frame |
 
 Older days end in `.jsonl.gz`.
@@ -55,14 +63,14 @@ Older days end in `.jsonl.gz`.
 
 | type | fields |
 |---|---|
-| `session_start` | `profile` (pi4 / pi3 / …), `ram_mb`, `camera_mode` (process / thread), `version`, `commit`, `python`, `pygame`, `sdl`, `numpy`, `picamera2`, `os`, `kernel`, `model`, `boot_id`, `uptime_s`, `clock_synced`, `config` (full effective config), `display` {driver, output, canvas, mode}, `calibration` {created, rms_error_px, dots_seen}, `camera` ("ai"/"motion"/"off"), `demo`, `headless`, `people_mode` (auto / kid / adult), `adult_threshold`, `console_muted`, `weather` |
+| `session_start` | `profile` (pi4 / pi3 / …), `ram_mb`, `camera_mode` (process / thread), `version`, `commit`, `python`, `pygame`, `sdl`, `numpy`, `picamera2`, `os`, `kernel`, `model`, `boot_id`, `uptime_s`, `clock_synced`, `config` (full effective config), `display` {driver, output, canvas, mode}, `calibration` {created, rms_error_px, dots_seen}, `camera` ("ai"/"motion"/"off"), `demo`, `headless`, `people_mode` (auto / kid / adult), `adult_threshold`, `console_muted`, `weather`, `study` (its settings, or null), `input_devices` (names) |
 | `session_end` | `reason` (signal / quit / frames / error / no_display / camera_stalled / projector_on), `frames`, `runtime_s`, `visitors`, `dropped` |
 | `scene` | `name`, `reason` (start / request / input / playlist), `build_ms` |
 | `previous_session_unclean` | `previous_sid` |
 | `fps_change` | `old`, `new`, `reason` ("too slow" / "headroom"), `scene`. The adaptive frame rate stepping down or back up |
 | `camera_process_exit` | `code` (negative = killed by that signal), `lived_s`. The camera process died and is being restarted |
 | `camera_stall` | `silent_s`, `had_frames`. The camera stopped sending results (hung) and was restarted: the camera process on a Pi 4/5, the whole pond on a Pi 3 |
-| `visitor` | logged when someone leaves: `scene`, `cls` (0 person, 16 cat, 17 dog, 36 ball, -1 motion), `pid`, `dwell_s`, `distance_px`, `calm_s` (time standing still), `max_speed` (px/s), `max_feeding` (most koi circling them at once), `start`, `end` [x, y], `r`, `ongoing` (still there at shutdown), `kind` (adult / kid / null), `kinds_seen` (both if they flipped), `size_med` / `size_lo` / `size_hi` (median, 10th and 90th percentile of how big they looked, as a fraction of the picture height), `size_n`, `pond` (awake / resting / night / projector_off when they left: `stats` counts people who came while it was dark apart) |
+| `visitor` | logged when someone leaves: `scene`, `cls` (0 person, 16 cat, 17 dog, 36 ball, -1 motion), `pid`, `dwell_s`, `distance_px`, `calm_s` (time standing still), `max_speed` (px/s), `max_feeding` (most koi circling them at once), `start`, `end` [x, y], `r`, `ongoing` (still there at shutdown), `kind` (adult / kid / null), `kinds_seen` (both if they flipped), `size_med` / `size_lo` / `size_hi` (median, 10th and 90th percentile of how big they looked, as a fraction of the picture height), `size_n`, `path` (study mode: [seconds since arriving, x, y] every 0.5 s, thinned to under 240 points for long visits), `pond` (awake / resting / night / projector_off when they left: `stats` counts people who came while it was dark apart) |
 | `mouse` | a mouse session ended (untouched for `idle_seconds`): `scene`, `seconds`, `clicks`, `scrolls`, `distance_px` |
 | `mash` | a keyboard-mashing session ended (no key for 2.5 s): `scene`, `seconds`, `presses` |
 | `mode` | `mode` (auto / kid / adult), `reason` (request / menu) |
@@ -71,7 +79,8 @@ Older days end in `.jsonl.gz`.
 | `admin_menu` | someone held Esc for 3 s and opened the grown-up menu |
 | `camera_status` | `status` ("starting camera", "ai", "motion", "camera error: …", "fallback to motion: …"), `detector` |
 | `calibration` | `ok`, `ai`, `rms_error_px`, `dots_seen`, `contrast` (projector white vs the unlit floor, as the camera sees it; under 6:1 is too bright a room), `created` or `error` |
-| `snapshot` | `kind` (camera/pond), `file`, `reason`, plus `det` (camera) or `state` (pond: every fish, person, pad) |
+| `snapshot` | `kind` (camera/pond), `file`, `reason` (request / periodic / visitor), plus `det` (camera) or `state` (pond: every fish, person, pad, and the `rest` state) |
+| `input_devices` | `added`, `removed`, `now`: keyboards and mice the kernel lists, checked every minute (a Bluetooth mouse drops off when it sleeps or loses its connection) |
 | `no_display` | `error`. The projector was off or unplugged at start-up (the pond waits for it), or the screen was lost mid-run |
 | `projector` | `on` (true / false). The projector was switched off or unplugged while running (nothing is drawn), or came back (the pond then restarts for a fresh video mode) |
 | `rest` | `state` (awake / resting / night / projector_off), `previous`, `scene`. Logged on each change |
@@ -99,6 +108,9 @@ Older days end in `.jsonl.gz`.
 
 * `frame_ms` is the time between frames, and `slow_frames` counts frames over 50 ms. `work_ms` splits
   the time into simulation, drawing and sending the frame to the GPU.
+* `sys` also has `sys_cpu_pct` (the whole Pi, all cores, camera process included; `cpu_pct` is
+  the pond's main process alone), `sd_write_mb` (written to the SD card in the window, everything
+  on the Pi) and `wifi_dbm` (Wi-Fi signal; below about -75 is weak).
 * `sys.throttled` is the firmware's `get_throttled` bit field. Bits 0/16 = under-voltage now/since
   boot, 1/17 = frequency capped, 2/18 = throttled, 3/19 = soft temperature limit. It's polled
   every second and OR-ed over the window, because the kernel's voltage monitor clears the "since

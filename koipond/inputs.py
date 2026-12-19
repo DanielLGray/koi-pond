@@ -45,6 +45,17 @@ def _spots():
 SPOTS = _spots()
 
 
+def input_device_names(path="/proc/bus/input/devices"):
+    """The names of the keyboards, mice and other input devices the kernel knows about now (a
+    Bluetooth mouse drops off this list when it sleeps or loses its connection)."""
+    try:
+        with open(path, errors="replace") as f:
+            text = f.read()
+    except OSError:
+        return []
+    return sorted({ln.split("=", 1)[1].strip().strip('"') for ln in text.splitlines() if ln.startswith("N: Name=")})
+
+
 class RateLimit:
     """Token bucket: at most `rate` per second, bursts of `burst`."""
 

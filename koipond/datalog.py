@@ -143,7 +143,14 @@ class DataLog:
         import pygame
 
         ext = "jpg" if pygame.image.get_extended() else "bmp"
-        return self.dir / "snapshots" / f"{kind}-{time.strftime('%Y%m%d-%H%M%S')}.{ext}"
+        t = time.time()   # (with milliseconds: two pictures in the same second mustn't overwrite each other)
+        base = f"{kind}-{time.strftime('%Y%m%d-%H%M%S', time.localtime(t))}-{int(t * 1000) % 1000:03d}"
+        p = self.dir / "snapshots" / f"{base}.{ext}"
+        n = 1
+        while p.exists() and n < 100:
+            n += 1
+            p = self.dir / "snapshots" / f"{base}-{n}.{ext}"
+        return p
 
     def camera_snapshot(self, gray, detections, reason):
         """Save a camera frame (grey JPEG) with its detections in the event log. Any thread."""
@@ -418,9 +425,12 @@ def _read(path, default=None):
 class Health:
     """Pi health: temperature, throttling/under-voltage, memory, CPU."""
 
-    def __init__(self):
+    def __init__(self, proc="/proc", sys_block="/sys/block"):
+        self.proc, self.sys_block = proc, sys_block
         self._cpu = self._cpu_s()
         self._t = time.monotonic()
+        self._sys = self._sys_cpu()        # the whole Pi, camera process included
+        self._disk = self._written()
         self._hwmon = sorted(Path("/sys/class/hwmon").glob("hwmon*/in0_lcrit_alarm"))
         self._throttled = None   # bits OR-ed over the window
         self._undervolt = False
@@ -441,6 +451,36 @@ class Health:
     def _cpu_s():
         t = os.times()
         return t.user + t.system
+
+    def _sys_cpu(self):
+        """(busy, total) jiffies for all cores, from /proc/stat."""
+        line = (_read(f"{self.proc}/stat", "") or "").split("\n", 1)[0].split()
+        if len(line) < 5 or line[0] != "cpu":
+            return None
+        try:
+            v = [int(x) for x in line[1:]]
+        except ValueError:
+            return None
+        idle = v[3] + (v[4] if len(v) > 4 else 0)
+        return sum(v) - idle, sum(v)
+
+    def _written(self):
+        """Sectors written to the SD card so far (512 bytes each), or None."""
+        st = _read(f"{self.sys_block}/mmcblk0/stat")
+        try:
+            return int(st.split()[6]) if st else None
+        except (IndexError, ValueError):
+            return None
+
+    def _wifi(self):
+        """Wi-Fi signal in dBm (e.g. -55; below about -75 is weak), from /proc/net/wireless."""
+        for line in (_read(f"{self.proc}/net/wireless", "") or "").splitlines()[2:]:
+            parts = line.replace(":", " ").split()
+            try:
+                return int(float(parts[3]))
+            except (IndexError, ValueError):
+                continue
+        return None
 
     def sample(self):
         out = {}
@@ -468,6 +508,17 @@ class Health:
             out["load1"] = round(os.getloadavg()[0], 2)
         except OSError:
             pass
+        s = self._sys_cpu()
+        if s and self._sys and s[1] > self._sys[1]:
+            out["sys_cpu_pct"] = round(100.0 * (s[0] - self._sys[0]) / (s[1] - self._sys[1]), 1)
+        self._sys = s
+        w = self._written()
+        if w is not None and self._disk is not None and w >= self._disk:
+            out["sd_write_mb"] = round((w - self._disk) * 512 / 2**20, 2)
+        self._disk = w
+        wifi = self._wifi()
+        if wifi is not None:
+            out["wifi_dbm"] = wifi
         return out
 
 

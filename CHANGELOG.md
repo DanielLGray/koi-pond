@@ -1,5 +1,32 @@
 # Changelog
 
+## 2.4.0: study mode - lots of logs to tune it from
+
+* **`koi-pond study 14`** turns the logging right up for two weeks (1-60 days):
+  * camera detections 10 times a second, down to weak ones it ignores (score 0.10)
+  * metrics every 5 seconds
+  * each visitor's path across the floor
+  * `--pictures`: a grey camera picture and the projected frame when someone arrives (at most every
+    2 minutes) and every 5 minutes while someone's there. They stay on the Pi.
+  * It may use 10% of the SD card (about 12 GB of a 128 GB card), kept for 30 days afterwards. It
+    switches itself off at the end.
+* **`koi-pond report` fits a chat upload.** It covers the whole study (or 14 days), stays under
+  25 MB (`--max-mb`) by thinning detections and pictures evenly, keeps each camera picture with
+  the projected frame from the same moment, and explains itself in `README.txt`.
+* **Always logged now:** the room's light once a minute (from the camera), the whole Pi's CPU (the
+  camera process wasn't counted before), SD card writes, the Wi-Fi signal, and keyboards and mice
+  coming and going. `koi-pond stats` shows them, with tips for a bright time of day, weak Wi-Fi,
+  and a mouse that keeps dropping out.
+
+Bugs found and fixed:
+
+* **`koi-pond stats` could run out of memory on detection logs.** It kept every detection score
+  in a list: a month of normal logs is a few hundred MB, and a study's worth would have needed
+  gigabytes. Scores are now counted in bins.
+* Detection records now hold the 12 best boxes, and with nobody really there (only weak guesses)
+  at most one record a second, so an empty room can't fill the card during a study.
+* **Two pictures in the same second overwrote each other** (names only had seconds).
+
 ## 2.3.2: "not tonight", and the console while waiting
 
 * **No night hours tonight.** For a late night: in the grown-up menu (hold Esc 3 s) press **L**,

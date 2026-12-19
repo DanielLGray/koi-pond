@@ -2,4 +2,4 @@
 import os as _os
 
 _os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
-__version__ = "2.3.2"
+__version__ = "2.4.0"

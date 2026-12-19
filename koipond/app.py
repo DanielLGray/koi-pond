@@ -13,7 +13,7 @@ from . import config as config_mod
 from . import hardware
 from . import people as people_mod
 from .geometry import Mapper
-from .inputs import Interaction
+from .inputs import Interaction, input_device_names
 from .sdnotify import Notifier
 from .people import POINTER, Kinds, Lesson
 from .scenes import EXTRA, SCENES, make_scene
@@ -324,6 +324,10 @@ def run(args):
     from .display import Display, DisplayError
     import pygame
 
+    from . import study as study_mod
+
+    # (not with pretend visitors: they'd be mixed into the real data)
+    study = None if args.demo else study_mod.apply(cfg, state, state / "logs")
     dlog = datalog.DataLog(lc, state / "logs", enabled=lc["enabled"] and not args.no_log)
     handler = datalog.DataLogHandler(dlog)
     logging.getLogger().addHandler(handler)
@@ -374,6 +378,7 @@ def run(args):
         unit = min(size) / 540.0      # the tuning below was done on a 960x540 picture
         tracker = PeopleTracker(match_dist=170.0 * unit, still_speed=40.0 * unit,
                                 hold_still=float(cc["motion_hold_seconds"]), area=size)
+        tracker.paths = bool(study)
         shared = SharedDetections()
         cal_path = state / CALIBRATION_FILE
         mapper = Mapper.load(cal_path, CAM_SIZE, size)
@@ -404,6 +409,7 @@ def run(args):
             weather = WeatherService(wc, state, dlog)
             if not headless:
                 weather.start()
+        devices = input_device_names()
         dlog.event("session_start", **datalog.session_info(cfg, {
             "display": {"driver": pygame.display.get_driver(), "output": list(display.screen.get_size()),
                         "canvas": list(size), "mode": display.mode},
@@ -414,7 +420,10 @@ def run(args):
             "camera_mode": None if worker is None else ("process" if cc["process"] else "thread"),
             "people_mode": kinds.mode, "adult_threshold": round(kinds.threshold, 4),
             "console_muted": console is not None, "weather": bool(weather),
+            "study": study, "input_devices": devices,
         }))
+        if study:
+            log.info("%s", study_mod.describe(study))
         started = True
 
         clock = pygame.time.Clock()
@@ -423,6 +432,9 @@ def run(args):
         last_stamp = 0.0
         frames = datalog.FrameStats()
         health = datalog.Health()
+        last_devices = time.monotonic()
+        last_visit_pic = -1e9
+        known = set()
         window = _Window()
         metrics_every = float(lc["metrics_seconds"])
         last_metrics = last_poll = time.monotonic()
@@ -687,16 +699,33 @@ def run(args):
                 log.info("Frame rate %d -> %d fps (%s)", old, fps, why)
                 dlog.event("fps_change", old=old, new=fps, reason=why, scene=scene.name)
 
+            if study and study.get("pictures") and worker and not flags["snapshot"]:
+                # Study mode with pictures: someone new arrived - what does the camera see, and
+                # what was on the floor? (at most every 2 minutes)
+                arrived = [p for p in people if p.cls != POINTER and p.pid not in known]
+                known = {p.pid for p in people}
+                if arrived and time.monotonic() - last_visit_pic >= 120.0:
+                    last_visit_pic = time.monotonic()
+                    flags["snapshot"] = "visitor"
             if flags["snapshot"]:
+                why = flags["snapshot"] if isinstance(flags["snapshot"], str) else "request"
                 flags["snapshot"] = False
                 snap = {"scene": scene.name, "fps": round(clock.get_fps(), 1), "camera": status,
-                        "people": [p.summary() for p in people], **scene.state()}
-                path = dlog.pond_snapshot(display.canvas, "request", snap)
+                        "rest": rest.state, "people": [p.summary() for p in people], **scene.state()}
+                path = dlog.pond_snapshot(display.canvas, why, snap)
                 if worker:
-                    worker.snapshot_request.set()
+                    worker.snapshot_request.set(2 if why == "visitor" else 1)
                 log.info("Snapshot saved: %s", path)
 
             t_now = time.monotonic()
+            if t_now - last_devices >= 60.0:   # a Bluetooth mouse or keyboard coming and going
+                last_devices = t_now
+                now_devs = input_device_names()
+                if now_devs != devices:
+                    added, gone = sorted(set(now_devs) - set(devices)), sorted(set(devices) - set(now_devs))
+                    log.info("Input devices: +%s -%s", added, gone)
+                    dlog.event("input_devices", added=added, removed=gone, now=now_devs)
+                    devices = now_devs
             if t_now - last_poll >= 1.0:
                 health.poll()
                 last_poll = t_now

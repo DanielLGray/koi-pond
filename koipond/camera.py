@@ -217,8 +217,42 @@ class MotionDetector:
         return out
 
 
+def light_info(md, gray=None):
+    """The camera's own idea of the room's light (libcamera metadata), or the picture's brightness."""
+    out = {}
+    for key, name, nd in (("Lux", "lux", 1), ("ExposureTime", "exposure_us", 0), ("AnalogueGain", "gain", 2),
+                          ("DigitalGain", "dgain", 2), ("ColourTemperature", "colour_k", 0)):
+        v = (md or {}).get(key)
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and abs(v) != float("inf"):
+            out[name] = round(float(v), nd) if nd else int(v)
+    if gray is not None:
+        try:
+            out["mean"] = round(float(gray.mean()), 1)
+        except (AttributeError, ValueError, TypeError):
+            pass
+    return out
+
+
 def usable(cls, score, threshold, wanted):
     return score >= threshold and (wanted is None or cls in wanted)
+
+
+SNAP_REASONS = {1: "request", 2: "visitor"}
+
+
+class _EventFlag(threading.Event):
+    """threading.Event that also says why it was set (same interface as _Flag)."""
+
+    def __init__(self):
+        super().__init__()
+        self.code = 1
+
+    def set(self, code=1):
+        self.code = code
+        super().set()
+
+    def reason(self):
+        return SNAP_REASONS.get(self.code, "request")
 
 
 class CameraWorker(threading.Thread):
@@ -232,7 +266,7 @@ class CameraWorker(threading.Thread):
         self.log_detections = log_detections
         self.dlog = dlog
         self.dcfg = dcfg or {}
-        self.snapshot_request = threading.Event()
+        self.snapshot_request = _EventFlag()
         self._halt = threading.Event()
 
     def stop(self):
@@ -293,6 +327,7 @@ class CameraWorker(threading.Thread):
         self._status(kind)
         last_log = last_det = 0.0
         last_snap = time.monotonic()
+        last_light = 0.0
         while not self._halt.is_set():
             now = time.monotonic()
             want_img = self.snapshot_request.is_set() or (
@@ -327,15 +362,25 @@ class CameraWorker(threading.Thread):
             counters["points"] += len(pts)
             self.shared.publish(pts, kind)
 
-            if self.dlog and logged and det_hz > 0 and now - last_det >= 1.0 / det_hz:
+            # (with nobody really there, only weak guesses: at most one record a second, and never
+            # more than the 12 best boxes - an empty room would otherwise fill the card with them)
+            if self.dlog and logged and det_hz > 0 and now - last_det >= (1.0 / det_hz if pts else max(1.0, 1.0 / det_hz)):
                 last_det = now
-                self.dlog.detection(kind=kind, det=logged)
+                self.dlog.detection(kind=kind, det=sorted(logged, key=lambda d: -d["s"])[:12])
+            if self.dlog and now - last_light >= 60.0:
+                # How bright the room is, once a minute: the projection is harder to see when
+                # it's bright, and this shows when that is over a day
+                last_light = now
+                light = light_info(md if use_ai else None, gray)
+                if light:
+                    self.dlog.record("camera", "light", kind=kind, **light)
             if want_img and gray is not None:
                 # Periodic snapshots only when someone is there (or hourly, to see the empty floor)
                 requested = self.snapshot_request.is_set()
                 if requested or pts or now - last_snap >= 3600:
                     if self.dlog:
-                        self.dlog.camera_snapshot(gray, logged, "request" if requested else "periodic")
+                        why = getattr(self.snapshot_request, "reason", lambda: "request")()
+                        self.dlog.camera_snapshot(gray, logged, why if requested else "periodic")
                     self.snapshot_request.clear()
                     last_snap = now
             if self.log_detections and logged and now - last_log > 1.0:
@@ -355,14 +400,17 @@ class _Flag:
     def __init__(self, ctx):
         self._v = ctx.RawValue("b", 0)
 
-    def set(self):
-        self._v.value = 1
+    def set(self, code=1):
+        self._v.value = code
 
     def clear(self):
         self._v.value = 0
 
     def is_set(self):
         return bool(self._v.value)
+
+    def reason(self):
+        return SNAP_REASONS.get(self._v.value, "request")
 
     def wait(self, timeout=None):
         end = None if timeout is None else time.monotonic() + timeout
@@ -404,6 +452,9 @@ class _ToParent:
 
     def detection(self, **fields):
         self._put(("detection", fields))
+
+    def record(self, stream, rtype, **fields):
+        self._put(("record", stream, rtype, fields))
 
     def camera_snapshot(self, gray, detections, reason):
         self._put(("snapshot", gray, detections, reason))
@@ -514,6 +565,8 @@ class CameraProcess:
             self.dlog.event(msg[1], **msg[2])
         elif kind == "detection":
             self.dlog.detection(**msg[1])
+        elif kind == "record":
+            self.dlog.record(msg[1], msg[2], **msg[3])
         elif kind == "snapshot":
             self.dlog.camera_snapshot(msg[1], msg[2], msg[3])
 

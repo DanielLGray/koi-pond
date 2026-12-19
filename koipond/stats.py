@@ -8,8 +8,9 @@ from __future__ import annotations
 import gzip
 import json
 import statistics
-import zlib
 import time
+import zlib
+from array import array
 from collections import Counter, defaultdict
 from datetime import date, timedelta
 from pathlib import Path
@@ -112,6 +113,10 @@ class _Metrics:
         self.mem_min = None
         self.rss_max = None
         self.cpu = array("d")
+        self.sys_cpu = array("d")
+        self.wifi = array("d")
+        self.sd_mb = 0.0
+        self.sd_s = 0.0          # seconds covered by the SD write counts
         self.log_errors = 0
         self.log_dropped = 0
         self.cam_fps = array("d")
@@ -152,6 +157,13 @@ class _Metrics:
             self.rss_max = s["rss_mb"] if self.rss_max is None else max(self.rss_max, s["rss_mb"])
         if _num(s.get("cpu_pct")):
             self.cpu.append(s["cpu_pct"])
+        if _num(s.get("sys_cpu_pct")):
+            self.sys_cpu.append(s["sys_cpu_pct"])
+        if _num(s.get("wifi_dbm")):
+            self.wifi.append(s["wifi_dbm"])
+        if _num(s.get("sd_write_mb")) and _num(m.get("window_s")):
+            self.sd_mb += s["sd_write_mb"]
+            self.sd_s += m["window_s"]
         lg = m.get("log") or {}
         self.log_errors = max(self.log_errors, lg.get("write_errors", 0) if _num(lg.get("write_errors")) else 0)
         self.log_dropped = max(self.log_dropped, lg.get("dropped", 0) if _num(lg.get("dropped")) else 0)
@@ -193,10 +205,13 @@ def summarise(log_dir, days=7):
     camera_exits = 0
     camera_stalls = 0
     metrics = _Metrics()
-    det = defaultdict(lambda: {"n": 0, "used": 0, "scores": []})
+    # Scores are counted in 0.01-wide bins, not kept one by one: a study logs millions of them
+    det = defaultdict(lambda: {"n": 0, "used": 0, "bins": Counter()})
     det_records = 0
     config = {}
     mashes, mouse_sessions, modes, lessons, weather = [], [], [], [], []
+    light = defaultdict(lambda: array("d"))   # hour of the day -> the camera's lux readings
+    devices = []
 
     for stream, r in iter_records(log_dir, days):
         ts = r.get("ts")
@@ -227,6 +242,8 @@ def summarise(log_dir, days=7):
                 snapshots += 1
             elif t == "fps_change":
                 fps_changes.append(r)
+            elif t == "input_devices":
+                devices.append(r)
             elif t == "camera_process_exit":
                 camera_exits += 1
             elif t == "camera_stall":
@@ -243,6 +260,9 @@ def summarise(log_dir, days=7):
                 weather.append(r)
         elif stream == "metrics":
             metrics.add(r)
+        elif stream == "camera":
+            if r.get("type") == "light" and _num(r.get("lux")) and _num(r.get("ts")):
+                light[time.localtime(r["ts"]).tm_hour].append(r["lux"])
         elif stream == "detections":
             det_records += 1
             for d in r.get("det", []):
@@ -251,7 +271,7 @@ def summarise(log_dir, days=7):
                 c["n"] += 1
                 c["used"] += bool(d.get("use"))
                 if _num(d.get("s")):
-                    c["scores"].append(d["s"])
+                    c["bins"][max(0, min(100, int(d["s"] * 100 + 1e-9)))] += 1
 
     out = {"period": {"days": days, "from": _iso(first), "to": _iso(last)}}
 
@@ -287,6 +307,15 @@ def summarise(log_dir, days=7):
         "fps_drops_by_scene": dict(Counter(f.get("scene") for f in fps_changes if f.get("new", 0) < f.get("old", 0))),
     }
     out["rest"] = {k: round(v / 3600, 1) for k, v in M.rest.most_common()}
+    by_hour = {h: round(statistics.median(v), 1) for h, v in sorted(light.items()) if v}
+    out["light"] = {"lux_median_by_hour": by_hour,
+                    "brightest_hour": max(by_hour, key=by_hour.get) if by_hour else None,
+                    "darkest_hour": min(by_hour, key=by_hour.get) if by_hour else None}
+    gone = Counter(d for r in devices for d in (r.get("removed") or []) if isinstance(d, str))
+    out["input_devices"] = {"changes": len(devices), "dropped_out": dict(gone.most_common(5))}
+    from . import study as study_mod
+
+    out["study"] = study_mod.describe(study_mod.read(Path(log_dir).parent))
     temps = list(M.temps)
     out["health"] = {
         "temp_c_median": _median(temps),
@@ -296,6 +325,10 @@ def summarise(log_dir, days=7):
         "mem_avail_mb_min": M.mem_min,
         "rss_mb_max": M.rss_max,
         "cpu_pct_median": _median(list(M.cpu)),
+        "system_cpu_pct_median": _median(list(M.sys_cpu)),
+        "sd_written_mb_per_day": round(M.sd_mb * 86400 / M.sd_s, 1) if M.sd_s >= 3600 else None,
+        "wifi_dbm_median": _median(list(M.wifi)),
+        "input_device_changes": len(devices),
         "log_write_errors": M.log_errors,
         "log_dropped": M.log_dropped,
     }
@@ -342,11 +375,11 @@ def summarise(log_dir, days=7):
     thr = float(thr) if _num(thr) else 0.4
     by_class = {}
     for c, d in sorted(det.items(), key=lambda kv: -kv[1]["n"]):
-        sc = sorted(d["scores"])
+        bins = d["bins"]
         by_class[class_name(c)] = {
-            "n": d["n"], "used": d["used"], "score_median": _median(sc),
-            "hist": _hist(sc),
-            "near_miss": sum(1 for s in sc if thr - 0.15 <= s < thr),
+            "n": d["n"], "used": d["used"], "score_median": _bin_median(bins),
+            "hist": _hist(bins),
+            "near_miss": sum(k for b, k in bins.items() if thr - 0.15 - 1e-9 <= b / 100 < thr - 1e-9),
         }
     out["detections"] = {"records": det_records, "threshold": thr, "by_class": by_class}
 
@@ -410,9 +443,23 @@ def _size_hist(sizes):
     return out
 
 
-def _hist(scores):
-    bins = Counter(min(9, int(s * 10)) for s in scores)
-    return {f"{b / 10:.1f}": bins[b] for b in sorted(bins)}
+def _hist(bins):
+    tenths = Counter()
+    for b, k in bins.items():
+        tenths[min(9, b // 10)] += k
+    return {f"{b / 10:.1f}": tenths[b] for b in sorted(tenths)}
+
+
+def _bin_median(bins):
+    n = sum(bins.values())
+    if not n:
+        return None
+    seen = 0
+    for b in sorted(bins):
+        seen += bins[b]
+        if seen * 2 >= n:
+            return round(b / 100, 2)
+    return None
 
 
 def _iso(ts):
@@ -492,6 +539,18 @@ def suggestions(s, config):
     if cal and cal.get("contrast") and cal["contrast"] < 6:
         tips.append(f"Measured contrast on the floor is only {cal['contrast']:.0f}:1: dim the room, make the image "
                     "smaller (mount lower or zoom in), or put a light matte mat down. Then 'koi-pond calibrate' again.")
+    li = s.get("light") or {}
+    lux = li.get("lux_median_by_hour") or {}
+    if lux and li.get("brightest_hour") is not None and lux[li["brightest_hour"]] >= 150:
+        hb = li["brightest_hour"]
+        tips.append(f"The room is brightest around {hb:02d}:00 ({lux[hb]:g} lux to the camera), when the projection "
+                    "is hardest to see: a curtain then helps, or pick a bolder scene (trains, race) for that time.")
+    if (h.get("wifi_dbm_median") or 0) < -75:
+        tips.append(f"The Wi-Fi signal is weak ({h['wifi_dbm_median']} dBm): the weather badge may miss updates.")
+    dv = s.get("input_devices") or {}
+    if sum((dv.get("dropped_out") or {}).values()) >= 10:
+        tips.append("A keyboard or mouse dropped out often (" + ", ".join(dv["dropped_out"]) + "): put the Pi "
+                    "where it can see it, or swap the batteries. Bluetooth from inside a metal case is weak.")
     return tips
 
 
@@ -512,13 +571,31 @@ def format_text(s):
           f"{perf['fps_worst_10pct']}, below 90% of target: {perf['below_90pct_of_target_pct']}% of the time")
         w(f"           frame p95 {perf['frame_p95_ms_median']} ms, max {perf['frame_max_ms']} ms, slow frames "
           f"{perf['slow_frames_pct']}%, work ms {perf['work_ms_median']}")
+    if s.get("study") and "on until" in s["study"]:
+        w(s["study"])
     if s.get("rest"):
         names = {"awake": "awake", "resting": "resting (dimmed)", "night": "night (dark)",
                  "projector_off": "projector off"}
         w("Hours      " + ", ".join(f"{names.get(k, k)} {v} h" for k, v in s["rest"].items()))
     w(f"Health     temp median {h['temp_c_median']} C / max {h['temp_c_max']} C, throttling: "
       f"{', '.join(h['throttle_flags']) or 'none'}, min free RAM {h['mem_avail_mb_min']} MB, "
-      f"process RSS max {h['rss_mb_max']} MB, CPU {h['cpu_pct_median']}%")
+      f"process RSS max {h['rss_mb_max']} MB, CPU {h['cpu_pct_median']}%"
+      + (f" (whole Pi {h['system_cpu_pct_median']}%)" if h.get("system_cpu_pct_median") is not None else ""))
+    extra = []
+    if h.get("sd_written_mb_per_day") is not None:
+        extra.append(f"SD card writes {h['sd_written_mb_per_day']} MB/day")
+    if h.get("wifi_dbm_median") is not None:
+        extra.append(f"Wi-Fi {h['wifi_dbm_median']} dBm")
+    dv = s.get("input_devices") or {}
+    if dv.get("changes"):
+        extra.append(f"input devices changed {dv['changes']}x (dropped out: {dv['dropped_out'] or '-'})")
+    if extra:
+        w("           " + ", ".join(extra))
+    li = s.get("light") or {}
+    if li.get("lux_median_by_hour"):
+        w("Light      room light (camera lux) by hour: " + " ".join(f"{h:02d}h {v:g}" for h, v in
+                                                            li["lux_median_by_hour"].items())
+          + f"; brightest at {li['brightest_hour']:02d}h")
     if perf.get("fps_drops"):
         w(f"           frame rate dropped {perf['fps_drops']} time(s): {perf['fps_drops_by_scene']}")
     w(f"Camera     {cam['fps_median']} fps, {cam['inference_hz_median']} inferences/s, errors {cam['errors']}, "
