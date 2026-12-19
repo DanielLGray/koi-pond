@@ -122,7 +122,8 @@ def main(args):
     pics = []
     if with_images:
         day0 = since.replace("-", "")
-        pics = [p for p in sorted((logs / "snapshots").glob("*")) if p.name.split("-")[1:2] >= [day0]]
+        pics = [p for p in sorted((logs / "snapshots").glob("*"))
+                if p.name.split("-")[1:2] >= [day0] and ".part." not in p.name]   # (not one being written)
     budget = cap - sum(_est(p) for p in rest) - 2 * 2**20     # (text files, tar overhead)
     det_size = sum(_est(p) for p in dets)
     pic_size = sum(_est(p) for p in pics)

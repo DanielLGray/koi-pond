@@ -16,10 +16,12 @@ venv=${KOI_VENV:-$HOME/koi-gpu}
 mkdir -p "$dest"
 logf="$dest/nightly.log"
 
+# (each step checked by hand: `set -e` does nothing inside a function called with `||` below,
+# so a failed copy would otherwise go on to the analysis and the night would count as a success)
 run() {
-  "$here/pull.sh" "$host" "$dest"
+  "$here/pull.sh" "$host" "$dest" || return $?
   if [ -x "$venv/bin/python" ]; then
-    nice -n 10 "$venv/bin/python" "$here/analyze.py" "$dest" > /dev/null
+    nice -n 10 "$venv/bin/python" "$here/analyze.py" "$dest" --quiet || return $?
     echo "$(date '+%F %T') analysis written to $dest/analysis/summary.txt"
   else
     echo "No $venv yet (run tools/gpu/setup.sh): copied, but not analysed."

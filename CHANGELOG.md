@@ -1,5 +1,43 @@
 # Changelog
 
+## 2.5.1: fixes from a bug hunt
+
+GPU check (tools/gpu):
+
+* **A failed nightly copy was reported as a success.** Bash ignores `set -e` inside a function
+  called with `||`, so a copy that failed (Pi off, SSH key refused) went on to the analysis and
+  the night counted as fine. Each step is now checked, and the log says FAILED.
+* **One unreadable picture stopped the whole analysis, every night.** A picture cut short (or
+  corrupt on the Pi) made the detector throw. Bad pictures are now skipped, listed, and tried
+  again the next night. Pictures are also written on the Pi under a temporary name and renamed
+  when complete, and the copy keeps unfinished transfers out of sight.
+* **The kid/grown-up line was never found.** The check read `people.json` as if it held one
+  number, but it holds one per detector. It now uses the line the pond actually ran with (from
+  its start-up record), else what teaching learned for the right detector. Sizes from the AI and
+  motion detectors are no longer mixed.
+* **"Already the best" was printed for a threshold not on the table** (any setting other than a
+  multiple of 0.05). The current setting is now always a row of its own.
+* **Motion-detector pictures all counted as misses** (its detections are class -1). They're now
+  compared as people, with a note that their scores mean little.
+* **Boxes the big detector is unsure of counted against the camera.** The camera finding one of
+  those was "made up"; now they count neither way.
+* **Thresholds below what was logged were judged**, when logs from before a study (weak
+  detections only down to 0.15) were mixed in. The highest floor in the data now applies.
+* **Damaged log lines or settings could crash the analysis** (found by fuzzing). Every value is
+  now checked as it's read.
+* "On a timer" pictures are labelled `timer` on the Pi, so the check doesn't mix them up with
+  the ones taken because someone was seen (which flatter the camera).
+* `setup.sh` falls back to the PyTorch build that suits older cards if it can't tell the card's
+  generation.
+
+On the Pi:
+
+* **A study never really ended while the pond kept running.** Its logging was set at start-up,
+  so without a restart it carried on: 10 detection records a second and a picture every 5
+  minutes, for good. When a study ends, the pond now restarts at the next quiet moment (resting
+  or dark, or after 6 hours at the latest) with normal logging.
+* Reports skip a picture that's still being written.
+
 ## 2.5.0: check the camera on your own GPU
 
 * **`tools/gpu/`** for a Linux PC with an NVIDIA card ([docs/GPU.md](docs/GPU.md)):

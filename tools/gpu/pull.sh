@@ -28,7 +28,10 @@ ssh_cmd="ssh -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=15 -o 
 gentle="nice -n 19 ionice -c3 rsync"     # low CPU and disk priority on the Pi
 t0=$(date +%s)
 echo "$(date '+%F %T') copying from $host to $dest"
-rsync -az --partial --timeout=300 -e "$ssh_cmd" --rsync-path="$gentle" "$host:$state/logs/" "$dest/logs/"
+# --partial-dir: a copy cut short waits in a side folder instead of looking like a finished file;
+# *.part.*: a picture the Pi is still writing
+rsync -az --partial-dir=.rsync-partial --exclude='*.part.*' --timeout=300 -e "$ssh_cmd" --rsync-path="$gentle" \
+  "$host:$state/logs/" "$dest/logs/"
 for f in "$config" "$state/calibration.json" "$state/people.json" "$state/study.json"; do
   rsync -az --timeout=60 -e "$ssh_cmd" --rsync-path="$gentle" "$host:$f" "$dest/" 2>/dev/null || true
 done

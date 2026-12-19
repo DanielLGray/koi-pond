@@ -41,7 +41,7 @@ def make_study(root, n=60, seed=3):
     logs = root / "logs"
     (logs / "snapshots").mkdir(parents=True)
     (root / "config.toml").write_text("[camera]\nthreshold = 0.40\n[display]\nwidth = 1280\nheight = 720\n")
-    (root / "people.json").write_text(json.dumps({"threshold": 0.27}))
+    (root / "people.json").write_text(json.dumps({"ai": {"adult": 0.36, "kid": 0.21, "threshold": 0.2749}}))
     ev = [{"type": "session_start", "ts": 1.8e9, "config": {"datalog": {"detection_floor": 0.10}},
            "display": {"canvas": [1280, 720]}}]
     answers = {}
@@ -68,7 +68,7 @@ def make_study(root, n=60, seed=3):
             det.append({"c": 0, "s": round(rng.uniform(0.28, 0.34), 3), "cam": [560, 420], "r": 30})
         answers[name] = ref
         ev.append({"type": "snapshot", "kind": "camera", "file": name, "det": det, "ts": 1.8e9 + i,
-                   "reason": "periodic" if i % 2 else "visitor"})
+                   "reason": "timer" if i % 2 else "visitor"})
     for i in range(30):
         size = rng.gauss(0.20, 0.02) if i % 2 else rng.gauss(0.40, 0.03)
         ev.append({"type": "visitor", "cls": 0, "dwell_s": 0.8 if i < 3 else 20, "size_med": size,
@@ -88,6 +88,9 @@ def test_matching_and_threshold_sweep():
     twice = [{"c": 0, "s": 0.9, "cam": [150, 180], "r": 50}, {"c": 0, "s": 0.8, "cam": [152, 182], "r": 50}]
     tp, fp, _ = analyze.match(twice, ref[:1], 0, 0.1)
     assert len(tp) == 1 and len(fp) == 1, "one box can't be found twice"
+    unsure = [[100, 100, 200, 260, 0, 0.3]]                    # the big detector isn't sure
+    assert analyze.match(det[:1], unsure, 0, 0.4, 0.5) == ([], [], []), "neither found nor made up"
+    assert analyze.match([], unsure, 0, 0.4, 0.5)[2] == [], "nor missed"
     rows = analyze.sweep([({"det": det}, ref)], 0)
     assert [r["threshold"] for r in rows][:3] == [0.1, 0.15, 0.2] and rows[-1]["threshold"] == 0.8
     best = analyze.best_threshold(rows, 0.10)
@@ -113,7 +116,7 @@ def test_whole_analysis_with_a_stand_in_detector(tmp_path):
     assert pe["best"]["f1"] > pe["at_current"]["f1"]
     assert pe["false_alarm_hotspots"][0]["count"] >= 3
     assert res["people_on_timer_pictures"]["pictures"] == 30
-    assert 0.25 < res["kid_adult_split"]["line"] < 0.35 and res["learned_line"] == 0.27
+    assert 0.25 < res["kid_adult_split"]["line"] < 0.35 and res["learned_line"] == 0.2749
     assert res["flicker_pct"] == 10.0
     text = (tmp_path / "analysis" / "summary.txt").read_text()
     assert "Suggestion: camera.threshold = " in text and "<- now" in text and "<- best" in text
@@ -169,3 +172,36 @@ def test_the_pond_reads_a_yolo_models_labels(tmp_path):
 @pytest.mark.parametrize("script", ["setup.sh", "pull.sh", "nightly.sh", "install-timer.sh", "export.sh"])
 def test_scripts_are_executable(script):
     assert os.access(ROOT / "tools" / "gpu" / script, os.X_OK)
+
+
+def test_analysis_edge_cases(tmp_path):
+    """Motion-mode detections, an off-grid threshold, the line the pond really used, a broken
+    picture, and logs from before a study (a higher logging floor)."""
+    answers = make_study(tmp_path, n=30)
+    logs = tmp_path / "logs"
+    (tmp_path / "config.toml").write_text("[camera]\nthreshold = 0.42\n")
+    ev = [json.loads(x) for x in (logs / "events-2026-12-19.jsonl").read_text().splitlines()]
+    ev.insert(0, {"type": "session_start", "ts": 1.7e9, "adult_threshold": 0.31,
+                  "config": {"datalog": {"detection_floor": 0.15}}})
+    for e in ev:
+        if e.get("type") == "snapshot" and e["file"].endswith("005-005.jpg") or e.get("file", "").endswith("-006.jpg"):
+            for d in e["det"]:
+                d["c"] = -1                                       # the motion detector's "something"
+    (logs / "events-2026-12-19.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
+
+    class Flaky(FakeDetector):
+        def __call__(self, paths):
+            if any(Path(p).name.endswith("-007.jpg") for p in paths):
+                raise RuntimeError("Image Not Found")
+            return super().__call__(paths)
+
+    det = Flaky(answers)
+    res = analyze.analyse(tmp_path, det, review=0, log=lambda *a: None)
+    rows = res["people"]["by_threshold"]
+    assert any(r["threshold"] == 0.42 for r in rows) and res["people"]["at_current"]["threshold"] == 0.42
+    assert res["logged_down_to"] == 0.15 and res["people"]["best"]["threshold"] >= 0.15
+    assert res["learned_line"] == 0.31 and res["motion_detector"]
+    assert det.seen == 29, "the broken picture is skipped (and tried again next time)"
+    assert "motion mode" in (tmp_path / "analysis" / "summary.txt").read_text()
+    res = analyze.analyse(tmp_path, FakeDetector(answers), review=0, log=lambda *a: None)
+    assert res["pictures"] == 30

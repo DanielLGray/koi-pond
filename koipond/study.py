@@ -51,10 +51,7 @@ def start(state, days, pictures, now=None):
     if not 0 < days <= 60:
         raise ValueError("a study lasts 1 to 60 days")
     st = {"started": now, "until": now + days * 86400, "pictures": bool(pictures), "days": days}
-    p = Path(state) / FILE
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(st))
-    tmp.replace(p)
+    _write(state, st)
     return st
 
 
@@ -63,8 +60,15 @@ def stop(state, now=None):
     st = read(state)
     if st and st["until"] > (time.time() if now is None else now):
         st["until"] = time.time() if now is None else now
-        (Path(state) / FILE).write_text(json.dumps(st))
+        _write(state, st)
     return st
+
+
+def _write(state, st):
+    p = Path(state) / FILE
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(st))
+    tmp.replace(p)
 
 
 def budget_mb(log_dir):

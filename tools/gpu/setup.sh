@@ -17,8 +17,9 @@ die() { printf '\033[1;31mxx\033[0m  %s\n' "$*" >&2; exit 1; }
 [ "$(uname -s)" = Linux ] || die "This is for a Linux PC."
 
 # ------------------------------------------------------------------ the card and its driver
-cap="" driver=""
+cap="" driver="" have_gpu=""
 if command -v nvidia-smi >/dev/null && nvidia-smi >/dev/null 2>&1; then
+  have_gpu=1
   IFS=, read -r name driver cap < <(nvidia-smi --query-gpu=name,driver_version,compute_cap --format=csv,noheader | head -1)
   name=${name## } driver=${driver## } cap=${cap## }
   say "GPU: $name, driver $driver, compute capability $cap"
@@ -56,9 +57,9 @@ pip=("$VENV/bin/python" -m pip)
 index=${KOI_TORCH_INDEX:-}
 torch_spec=torch
 if [ -z "$index" ]; then
-  if [ -z "$cap" ]; then
+  if [ -z "$have_gpu" ]; then
     index=https://download.pytorch.org/whl/cpu
-  elif [ "$(printf '%s\n' "$cap" 7.5 | sort -V | head -1)" != 7.5 ]; then   # older than Turing
+  elif [ -z "$cap" ] || [ "$(printf '%s\n' "$cap" 7.5 | sort -V | head -1)" != 7.5 ]; then   # older than Turing
     index=https://download.pytorch.org/whl/cu126
     torch_spec="torch<2.15"
   fi

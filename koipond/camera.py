@@ -399,7 +399,10 @@ class CameraWorker(threading.Thread):
                 if requested or pts or now - last_snap >= 3600 or self.dcfg.get("snapshot_always"):
                     if self.dlog:
                         why = getattr(self.snapshot_request, "reason", lambda: "request")()
-                        self.dlog.camera_snapshot(gray, logged, why if requested else "periodic")
+                        # "timer": a study's every-5-minutes picture, taken whether or not anyone
+                        # was seen (the GPU check needs those apart: they show outright misses)
+                        self.dlog.camera_snapshot(gray, logged, why if requested else
+                                                  "timer" if self.dcfg.get("snapshot_always") else "periodic")
                     self.snapshot_request.clear()
                     last_snap = now
             if self.log_detections and logged and now - last_log > 1.0:

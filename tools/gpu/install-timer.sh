@@ -43,7 +43,7 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=$here/nightly.sh $host
+ExecStart="$here/nightly.sh" "$host"
 Nice=10
 TimeoutStartSec=6h
 UNIT

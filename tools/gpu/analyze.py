@@ -48,6 +48,38 @@ CAM_W, CAM_H = 640, 480
 
 
 # ---------------------------------------------------------------------------- reading the logs
+# Everything read is checked on the way in (a damaged log line, a hand-edited file): a bad value
+# drops that one detection or box, never the night's whole analysis.
+def _num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _det(d):
+    """A camera detection as logged ({c, s, cam: [x, y], r}), cleaned, or None."""
+    if not isinstance(d, dict) or not isinstance(d.get("cam"), list) or len(d["cam"]) != 2:
+        return None
+    if not all(_num(v) for v in d["cam"]) or not _num(d.get("s")) or not 0 <= d["s"] <= 1:
+        return None
+    c = d.get("c")
+    c = c if isinstance(c, int) and not isinstance(c, bool) else -3
+    r = d["r"] if _num(d.get("r")) and d["r"] > 0 else 30.0
+    return {**d, "c": 0 if c == -1 else c, "motion": c == -1 or bool(d.get("motion")),
+            "cam": [float(d["cam"][0]), float(d["cam"][1])], "r": r}
+
+
+def _box(b):
+    """A reference box [x1, y1, x2, y2, class, confidence], cleaned, or None."""
+    if not isinstance(b, list) or len(b) != 6 or not all(_num(v) for v in b):
+        return None
+    if b[2] <= b[0] or b[3] <= b[1] or not 0 <= b[5] <= 1:
+        return None
+    return [float(v) for v in b[:4]] + [int(b[4]), float(b[5])]
+
+
+def _boxes(bs):
+    return [x for x in (_box(b) for b in (bs if isinstance(bs, list) else [])) if x]
+
+
 def _lines(path):
     opener = gzip.open if path.name.endswith(".gz") else open
     try:
@@ -80,8 +112,9 @@ def camera_pictures(logs, since=None):
         if e.get("type") == "snapshot" and e.get("kind") == "camera" and isinstance(e.get("file"), str):
             p = snaps / Path(e["file"]).name
             if p.is_file():
-                det = [d for d in (e.get("det") or []) if isinstance(d, dict) and isinstance(d.get("cam"), list)
-                       and len(d["cam"]) == 2 and isinstance(d.get("s"), (int, float))]
+                # (motion mode marks whatever moves as class -1: _det compares it as a person)
+                det = [x for x in (_det(d) for d in (e.get("det") if isinstance(e.get("det"), list) else []))
+                       if x]
                 out.append(({**e, "det": det}, p))
     return out
 
@@ -123,7 +156,7 @@ def load_cache(path, model):
     cache = {}
     for r in _lines(path) if path.exists() else []:
         if r.get("model") == model and isinstance(r.get("file"), str) and isinstance(r.get("boxes"), list):
-            cache[r["file"]] = r["boxes"]
+            cache[r["file"]] = _boxes(r["boxes"])
     return cache
 
 
@@ -135,15 +168,27 @@ def run_detector(detector, pictures, cache_path, batch=16, log=print):
         log(f"Looking at {len(todo)} new picture(s) with {detector.name}...")
     t0 = time.monotonic()
     cache_path.parent.mkdir(parents=True, exist_ok=True)
+    broken = []
     with open(cache_path, "a") as f:
         for i in range(0, len(todo), batch):
             part = todo[i:i + batch]
-            for p, boxes in zip(part, detector(part)):
+            try:
+                answers = list(zip(part, detector(part)))
+            except Exception:  # noqa: BLE001 - one bad picture: go one by one
+                answers = []
+                for p in part:
+                    try:
+                        answers += list(zip([p], detector([p])))
+                    except Exception:  # noqa: BLE001 - cut short or corrupt: try again next time
+                        broken.append(p.name)
+            for p, boxes in answers:
+                boxes = _boxes(boxes)
                 cache[p.name] = boxes
                 f.write(json.dumps({"file": p.name, "model": detector.name, "boxes": boxes}) + "\n")
             f.flush()
     if todo:
-        log(f"  done in {time.monotonic() - t0:.0f} s")
+        log(f"  done in {time.monotonic() - t0:.0f} s"
+            + (f"; {len(broken)} picture(s) couldn't be read: {', '.join(broken[:5])}" if broken else ""))
     return cache
 
 
@@ -176,28 +221,32 @@ def _matches(d, box):
 
 def match(det, ref, cls=0, threshold=0.0, ref_conf=0.0):
     """Greedy one-to-one matching, strongest camera detection first.
-    Returns (true positives [(d, box)], false alarms [d], misses [box])."""
+    Returns (true positives [(d, box)], false alarms [d], misses [box]).
+    Boxes the big detector is unsure of (under ref_conf) count neither way: the camera finding one
+    isn't "made up", and the camera missing one isn't a miss."""
     cams = sorted((d for d in det if d.get("c") == cls and d["s"] >= threshold), key=lambda d: -d["s"])
-    refs = [b for b in ref if b[4] == cls and b[5] >= ref_conf]
+    refs = sorted((b for b in ref if b[4] == cls), key=lambda b: -b[5])     # sure ones get matched first
     used, tp, fp = set(), [], []
     for d in cams:
         best = None
         for i, b in enumerate(refs):
             if i not in used and _matches(d, b):
-                if best is None or _iou(_cam_box(d), b) > _iou(_cam_box(d), refs[best]):
+                if best is None or (b[5] >= ref_conf, _iou(_cam_box(d), b)) > \
+                        (refs[best][5] >= ref_conf, _iou(_cam_box(d), refs[best])):
                     best = i
         if best is None:
             fp.append(d)
         else:
             used.add(best)
-            tp.append((d, refs[best]))
-    return tp, fp, [b for i, b in enumerate(refs) if i not in used]
+            if refs[best][5] >= ref_conf:
+                tp.append((d, refs[best]))
+    return tp, fp, [b for i, b in enumerate(refs) if i not in used and b[5] >= ref_conf]
 
 
-def sweep(pairs, cls=0, ref_conf=0.5):
+def sweep(pairs, cls=0, ref_conf=0.5, thresholds=THRESHOLDS):
     """Precision / recall / F1 of the camera at each threshold, over all pictures."""
     rows = []
-    for t in THRESHOLDS:
+    for t in thresholds:
         tp = fp = fn = 0
         for e, ref in pairs:
             a, b, c = match(e["det"], ref, cls, t, ref_conf)
@@ -235,7 +284,7 @@ def hotspots(points, cell=80, top=3):
 
 def two_groups(values):
     """1-D 2-means: the natural split between kids and grown-ups by how big they look."""
-    v = sorted(x for x in values if isinstance(x, (int, float)) and x > 0)
+    v = sorted(x for x in values if _num(x) and x > 0)
     if len(v) < 10:
         return None
     lo, hi = v[len(v) // 4], v[(3 * len(v)) // 4]
@@ -299,9 +348,11 @@ def heatmap(visitors, size, out, cell=20):
     grid = [[0.0] * gw for _ in range(gh)]
     n = 0
     for v in visitors:
-        pts = [(p[1], p[2]) for p in (v.get("path") or []) if isinstance(p, list) and len(p) == 3]
+        path = v.get("path") if isinstance(v.get("path"), list) else []
+        pts = [(p[1], p[2]) for p in path if isinstance(p, list) and len(p) == 3 and _num(p[1]) and _num(p[2])]
         if not pts:
-            pts = [tuple(v[k]) for k in ("start", "end") if isinstance(v.get(k), list) and len(v[k]) == 2]
+            pts = [tuple(v[k]) for k in ("start", "end")
+                   if isinstance(v.get(k), list) and len(v[k]) == 2 and all(_num(x) for x in v[k])]
         for x, y in pts:
             if 0 <= x < W and 0 <= y < H:
                 grid[min(gh - 1, int(y) // cell)][min(gw - 1, int(x) // cell)] += 1
@@ -344,15 +395,19 @@ def analyse(data, detector=None, since=None, review=30, log=print):
     out.mkdir(parents=True, exist_ok=True)
     cfg = _read_toml(data / "config.toml")
     cam = cfg.get("camera") or {}
-    thr = float(cam.get("threshold", 0.40))
+    thr = cam.get("threshold", 0.40)
+    thr = float(thr) if _num(thr) and 0 < thr < 1 else 0.40
     res = {"made": time.strftime("%Y-%m-%d %H:%M"), "data": str(data), "camera_threshold": thr}
 
     pictures = camera_pictures(logs, since)
     res["pictures"] = len(pictures)
     events = list(read_events(logs, since))
-    floor = min([float(e["config"]["datalog"].get("detection_floor", 0.15)) for e in events
-                 if e.get("type") == "session_start" and isinstance(e.get("config"), dict)
-                 and isinstance(e["config"].get("datalog"), dict)] or [0.15])
+    starts = [e for e in events if e.get("type") == "session_start"]
+    # The weakest score logged: the highest floor among the sessions (a picture from before a
+    # study only has detections down to 0.15, so 0.10 can't be judged on it)
+    floor = max([float(e["config"]["datalog"].get("detection_floor", 0.15)) for e in starts
+                 if isinstance(e.get("config"), dict) and isinstance(e["config"].get("datalog"), dict)
+                 and _num(e["config"]["datalog"].get("detection_floor", 0.15))] or [0.15])
     res["logged_down_to"] = floor
 
     if pictures and detector is not None:
@@ -360,19 +415,21 @@ def analyse(data, detector=None, since=None, review=30, log=print):
         trio = [(e, cache[p.name], p) for e, p in pictures if p.name in cache]
         pairs = [(e, ref) for e, ref, _ in trio]
         res["reference_model"] = detector.name
-        rows = sweep(pairs, 0)
+        grid = sorted(set(THRESHOLDS) | {round(thr, 3)})       # (the current setting is always a row)
+        rows = sweep(pairs, 0, thresholds=grid)
         best = best_threshold(rows, floor)
-        now = next((r for r in rows if abs(r["threshold"] - thr) < 0.026), None)
+        now = next(r for r in rows if r["threshold"] == round(thr, 3))
+        res["motion_detector"] = any(d.get("motion") for e, _ in pairs for d in e["det"])
         res["people"] = {"by_threshold": rows, "best": best, "at_current": now}
         # Who gets missed, and where the false alarms are
         missed, found, fps = Counter(), Counter(), []
         bad = []
         # Most pictures are taken because the camera saw someone, which flatters it: pictures
         # taken on a timer (a study's every-5-minutes ones) show what it misses outright
-        timed = [(e, ref) for e, ref, _ in trio if e.get("reason") == "periodic"]
+        timed = [(e, ref) for e, ref, _ in trio if e.get("reason") == "timer"]
         if len(timed) >= 20:
-            r = [x for x in sweep(timed, 0) if abs(x["threshold"] - thr) < 0.026]
-            res["people_on_timer_pictures"] = {"pictures": len(timed), **(r[0] if r else {})}
+            r = sweep(timed, 0, thresholds=[round(thr, 3)])
+            res["people_on_timer_pictures"] = {"pictures": len(timed), **r[0]}
         # Misses as things stand; made-up people at the suggested threshold too, if it's lower
         # (a lower threshold brings out whatever on the floor looks a bit like a person)
         focus = min(thr, best["threshold"]) if best else thr
@@ -394,8 +451,8 @@ def analyse(data, detector=None, since=None, review=30, log=print):
         res["people"]["false_alarm_hotspots"] = hotspots(fps)
         pets = {}
         for c in (16, 17):
-            r = [x for x in sweep(pairs, c) if abs(x["threshold"] - thr) < 0.026]
-            if r and (r[0]["tp"] + r[0]["fn"] + r[0]["fp"]):
+            r = sweep(pairs, c, thresholds=[round(thr, 3)])
+            if r[0]["tp"] + r[0]["fn"] + r[0]["fp"]:
                 pets[NAMES[c]] = r[0]
         res["pets_at_current"] = pets
         # Pictures to look at: the worst disagreements first
@@ -420,20 +477,28 @@ def analyse(data, detector=None, since=None, review=30, log=print):
     # From the logs alone (no GPU needed)
     visitors = [e for e in events if e.get("type") == "visitor"]
     res["visitors"] = len(visitors)
-    sizes = [v.get("size_med") for v in visitors if v.get("cls") in (0, -1)]
-    res["kid_adult_split"] = two_groups(sizes)
-    try:
-        res["learned_line"] = json.loads((data / "people.json").read_text()).get("threshold")
-    except (OSError, ValueError, AttributeError):
-        res["learned_line"] = None
-    disp = cfg.get("display") or {}
-    size = (int(disp.get("width", 1280) or 1280), int(disp.get("height", 720) or 720))
-    pond_sizes = [e.get("display", {}).get("canvas") for e in events if e.get("type") == "session_start"]
-    pond_sizes = [s for s in pond_sizes if isinstance(s, list) and len(s) == 2]
-    if pond_sizes:
-        size = tuple(pond_sizes[-1])
+    # Sizes differ between the AI and motion detectors: use the one with more visitors
+    ai = [v.get("size_med") for v in visitors if v.get("cls") == 0]
+    mo = [v.get("size_med") for v in visitors if v.get("cls") == -1]
+    res["kid_adult_split"] = two_groups(ai if len(ai) >= len(mo) else mo)
+    # The line the pond actually used (its last start), else what teaching learned
+    lines = [e.get("adult_threshold") for e in starts if _num(e.get("adult_threshold"))]
+    res["learned_line"] = lines[-1] if lines else None
+    if res["learned_line"] is None:
+        try:
+            learned = json.loads((data / "people.json").read_text())
+            d = learned.get("ai" if len(ai) >= len(mo) else "motion") or {}
+            res["learned_line"] = d.get("threshold") if _num(d.get("threshold")) else None
+        except (OSError, ValueError, AttributeError):
+            pass
+    # The pond's picture size (visitor paths are in its pixels): the last start says, else 1280x720
+    size = (1280, 720)
+    for e in starts:
+        c = e.get("display", {}).get("canvas") if isinstance(e.get("display"), dict) else None
+        if isinstance(c, list) and len(c) == 2 and all(_num(x) and 64 <= x <= 8192 for x in c):
+            size = (int(c[0]), int(c[1]))
     res["heatmap_points"] = heatmap(visitors, size, out / "heatmap.png")
-    short = [v for v in visitors if isinstance(v.get("dwell_s"), (int, float)) and v["dwell_s"] < 1.5]
+    short = [v for v in visitors if _num(v.get("dwell_s")) and v["dwell_s"] < 1.5]
     res["flicker_pct"] = round(100 * len(short) / len(visitors), 1) if visitors else None
     try:
         from koipond import stats
@@ -468,6 +533,9 @@ def summary_text(res):
             w(f"  {r['threshold']:9.2f}  {r['tp']:5d}  {r['fn']:6d}  {r['fp']:7d}  {_f(r['precision']):>9}  "
               f"{_f(r['recall']):>6}  {r['f1']:.2f}{mark}")
         b, n = pe["best"], pe["at_current"]
+        if res.get("motion_detector"):
+            w("(The camera was in motion mode for some of these: its scores mean little, so look at found / "
+              "missed / made-up rather than the threshold.)")
         if b and n and b is not n:
             w(f"Suggestion: camera.threshold = {b['threshold']} (F1 {n['f1']:.2f} -> {b['f1']:.2f}: "
               f"misses {n['fn']} -> {b['fn']}, made-up {n['fp']} -> {b['fp']}).")
@@ -496,8 +564,8 @@ def summary_text(res):
     if ka:
         w(f"Kids and grown-ups by size: two groups around {ka['kid_size']} and {ka['adult_size']} "
           f"({ka['kids']} / {ka['adults']} visitors); the natural line is {ka['line']}"
-          + (f", the pond's learned line is {res['learned_line']:.3f}." if isinstance(res.get("learned_line"), (int, float))
-             else " (nothing learned on the Pi yet: koi-pond teach)."))
+          + (f"; the pond's line is {res['learned_line']:.3f}." if isinstance(res.get("learned_line"), (int, float))
+             else "."))
     if res.get("flicker_pct") is not None:
         w(f"Visits shorter than 1.5 s (flicker): {res['flicker_pct']}%")
     if res.get("heatmap_points"):
@@ -522,12 +590,14 @@ def main(argv=None):
     ap.add_argument("--since", help="only logs from this day on (YYYY-MM-DD)")
     ap.add_argument("--review", type=int, default=30, help="how many disagreement pictures to draw")
     ap.add_argument("--no-gpu-check", action="store_true", help="skip the pictures, just the log summary")
+    ap.add_argument("--quiet", action="store_true", help="don't print the summary (the nightly run)")
     a = ap.parse_args(argv)
     det = None
     if not a.no_gpu_check and camera_pictures(Path(a.data) / "logs", a.since):
         det = YoloDetector(a.model, a.device)
     res = analyse(a.data, det, a.since, a.review)
-    print((Path(a.data) / "analysis" / "summary.txt").read_text())
+    if not a.quiet:
+        print((Path(a.data) / "analysis" / "summary.txt").read_text())
     return 0 if res else 1
 
 

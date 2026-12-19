@@ -252,3 +252,58 @@ def test_camera_process_logs_light_and_visitor_pictures(fake_picamera2, tmp_path
     assert light[0]["type"] == "light" and light[0]["lux"] == 123.4 and light[0]["exposure_us"] == 10000
     events = [json.loads(x) for x in open(next(tmp_path.glob("events-*.jsonl")))]
     assert any(e["type"] == "snapshot" and e["kind"] == "camera" and e["reason"] == "visitor" for e in events)
+
+
+def test_the_pond_goes_back_to_normal_when_a_study_ends(tmp_path, monkeypatch):
+    monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
+    study.start(tmp_path, 1, False)
+    st = study.read(tmp_path)
+    clock = {"t": st["until"] - 30}
+    real_time = time.time
+    monkeypatch.setattr(app.time, "time", lambda: clock["t"])
+    p = tmp_path / "c.toml"
+    p.write_text("[rest]\nafter_minutes = 0.01\nnight = \"\"\n")
+    real_mono = time.monotonic
+    base = real_mono()
+    # every frame moves both clocks a minute on: the study ends, then the pond rests, then restarts
+    monkeypatch.setattr(app.time, "monotonic", lambda: base + 60 * (clock["t"] - st["until"] + 30) / 60)
+
+    calls = {"n": 0}
+    import pygame
+    real_flip = pygame.display.flip
+
+    def flip():
+        calls["n"] += 1
+        clock["t"] += 60
+        return real_flip()
+    monkeypatch.setattr(pygame.display, "flip", flip)
+    a = types.SimpleNamespace(config=str(p), windowed=False, no_camera=True, demo=False, debug=False,
+                              no_log=False, fps=None, frames=400, screenshot=None, scene="koi")
+    assert app.run(a) == 0
+    monkeypatch.setattr(app.time, "time", real_time)
+    ev = [json.loads(x) for f in sorted((tmp_path / "logs").glob("events-*.jsonl")) for x in open(f)]
+    assert any(e["type"] == "study_end" for e in ev)
+    assert ev[-1]["type"] == "session_end" and ev[-1]["reason"] == "study_over" and ev[-1]["frames"] < 400
+
+
+def test_pictures_are_written_whole(tmp_path, monkeypatch):
+    import pygame
+
+    d = datalog.DataLog({"enabled": True, "snapshot_keep": 5}, tmp_path)
+    seen = []
+    real = pygame.image.save
+
+    def save(surf, name):
+        seen.append(name)
+        assert ".part." in name, "written under a temporary name first"
+        return real(surf, name)
+    monkeypatch.setattr(pygame.image, "save", save)
+    p = d.camera_snapshot(np.full((48, 64), 100, np.uint8), [], "timer")
+    q = d.pond_snapshot(pygame.Surface((32, 24)), "visitor")
+    assert p.exists() and q.exists() and p.suffix == ".jpg"
+    monkeypatch.setattr(pygame.image, "save", lambda s, n: (_ for _ in ()).throw(pygame.error("disk full")))
+    assert d.camera_snapshot(np.zeros((8, 8), np.uint8), [], "timer") is None
+    d.close()
+    assert not list((tmp_path / "snapshots").glob("*.part.*")), "no half-written leftovers"
+    ev = [json.loads(x) for x in open(next(tmp_path.glob("events-*.jsonl")))]
+    assert [e["reason"] for e in ev if e["type"] == "snapshot"] == ["timer", "visitor"]

@@ -162,7 +162,7 @@ class DataLog:
 
             rgb = np.repeat(np.ascontiguousarray(gray)[..., None], 3, axis=2).transpose(1, 0, 2)
             path = self._image_path("camera")
-            pygame.image.save(pygame.surfarray.make_surface(rgb), str(path))
+            _save_whole(lambda f: pygame.image.save(pygame.surfarray.make_surface(rgb), f), path)
         except Exception as e:  # noqa: BLE001
             log.warning("Camera snapshot failed: %s", e)
             return None
@@ -178,7 +178,7 @@ class DataLog:
             import pygame
 
             path = self._image_path("pond")
-            pygame.image.save(surface, str(path))
+            _save_whole(lambda f: pygame.image.save(surface, f), path)
         except Exception as e:  # noqa: BLE001
             log.warning("Pond snapshot failed: %s", e)
             return None
@@ -333,7 +333,7 @@ class DataLog:
 
     def _prune_snapshots(self):
         keep = int(self.cfg.get("snapshot_keep", 300))
-        found = [(_stat(p), p) for p in (self.dir / "snapshots").glob("*")]
+        found = [(_stat(p), p) for p in (self.dir / "snapshots").glob("*") if ".part." not in p.name]
         snaps = [p for _, p in sorted((st[0], p) for st, p in found if st)]
         for p in snaps[: max(0, len(snaps) - keep)]:
             try:
@@ -362,6 +362,21 @@ class DataLogHandler(logging.Handler):
 
 
 # ---------------------------------------------------------------------------- measurements
+def _save_whole(save, path):
+    """Write a picture under a temporary name, then rename it: something copying the folder at
+    that moment (the nightly copy to a PC) never gets half a picture."""
+    tmp = path.with_name(path.stem + ".part" + path.suffix)    # (the suffix tells pygame the format)
+    try:
+        save(str(tmp))
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
 def budget_mb(cfg, log_dir):
     """datalog.max_mb, or with 0 ("auto") 2% of the SD card: 200 MB to 4 GB (~2.5 GB on 128 GB)."""
     mb = float(cfg.get("max_mb", 0) or 0)

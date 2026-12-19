@@ -726,6 +726,13 @@ def run(args):
                     log.info("Input devices: +%s -%s", added, gone)
                     dlog.event("input_devices", added=added, removed=gone, now=now_devs)
                     devices = now_devs
+                # A study's settings were applied at start: when it ends, restart to go back to
+                # normal logging - at a quiet moment (resting or dark), or 6 hours on at the latest
+                over = time.time() - study["until"] if study else -1
+                if over >= 0 and (rest.state != "awake" or over >= 6 * 3600):
+                    log.info("The study has ended - restarting with normal logging")
+                    dlog.event("study_end", days=study.get("days"))
+                    running, reason = False, "study_over"
             if t_now - last_poll >= 1.0:
                 health.poll()
                 last_poll = t_now
