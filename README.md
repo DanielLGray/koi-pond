@@ -348,8 +348,8 @@ koi-pond report --with-images  # ...including the pictures
 While it's on, the pond logs camera detections 10 times a second (instead of 2), including weak
 ones it ignores, so the "how sure before it's a person" setting can be tuned. It also logs
 performance every 5 seconds and each visitor's path across the floor. With `--pictures` it saves a
-camera picture and the projected frame when someone arrives (at most every 2 minutes), and every
-5 minutes while someone's there. Pictures are the most useful thing for tuning detection, but
+camera picture and the projected frame when someone arrives (at most every 2 minutes), and one
+every 5 minutes whether or not it sees anyone (that's how a check finds people it missed). Pictures are the most useful thing for tuning detection, but
 they show your room and whoever is in it. They stay on the Pi, and go into the report only with
 `--with-images`.
 
@@ -358,6 +358,14 @@ It switches itself off at the end. A study may use up to 10% of the SD card (abo
 you make the report. The report covers the whole study. If that's more than 25 MB, detections
 and pictures are thinned out evenly to fit, and `README.txt` inside says so. `--max-mb` changes
 the limit and `--days` the period.
+
+### Checking the camera on your own GPU
+
+A Linux PC with an NVIDIA card can copy the study from the Pi every night over SSH, run a much
+bigger detector over the pictures, and write a one-page summary of numbers: the best
+`camera.threshold`, who gets missed, and where made-up people appear. It can also train a model
+on your own floor for the AI Camera. Pictures never leave your two machines. See
+[docs/GPU.md](docs/GPU.md) and `tools/gpu/`.
 
 ## How it works
 

@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Run nightly.sh every night (copy from the Pi + GPU check), as you, with a systemd user timer.
+#
+#   tools/gpu/install-timer.sh <user>@<pi-name>.local [HH:MM]     (default 03:30)
+#   tools/gpu/install-timer.sh --remove
+#
+# If the PC is off or asleep at that time, it runs the next time it's on. "Linger" is switched on
+# for your user, so it runs without you being logged in.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+unit_dir=$HOME/.config/systemd/user
+name=koi-pond-nightly
+
+if [ "${1:-}" = --remove ]; then
+  systemctl --user disable --now "$name.timer" 2>/dev/null || true
+  rm -f "$unit_dir/$name.service" "$unit_dir/$name.timer"
+  systemctl --user daemon-reload
+  echo "Removed. (Copied data stays in ~/koi-pond-data.)"
+  exit 0
+fi
+
+host=${1:?usage: install-timer.sh <user>@<pi-name>.local [HH:MM]   or   --remove}
+at=${2:-03:30}
+pi=${host#*@}
+pi=${pi%%.*}
+[[ "$at" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || { echo "The time should look like 03:30"; exit 1; }
+
+echo "Checking that SSH reaches $host without a password..."
+if ! ssh -o BatchMode=yes -o ConnectTimeout=15 "$host" true 2>/dev/null; then
+  echo "It doesn't yet. Set up a key first (see the guide):"
+  echo "  ssh-keygen -t ed25519      (press Enter at each question)"
+  echo "  ssh-copy-id $host"
+  exit 1
+fi
+
+mkdir -p "$unit_dir"
+cat > "$unit_dir/$name.service" <<UNIT
+[Unit]
+Description=Copy the koi pond's logs from $host and check them on the GPU
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=$here/nightly.sh $host
+Nice=10
+TimeoutStartSec=6h
+UNIT
+cat > "$unit_dir/$name.timer" <<UNIT
+[Unit]
+Description=Nightly koi pond copy and GPU check
+
+[Timer]
+OnCalendar=*-*-* $at:00
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UNIT
+systemctl --user daemon-reload
+systemctl --user enable --now "$name.timer"
+if ! loginctl show-user "$USER" -p Linger 2>/dev/null | grep -q yes; then
+  loginctl enable-linger "$USER" 2>/dev/null || sudo loginctl enable-linger "$USER"
+fi
+echo
+systemctl --user list-timers "$name.timer" --no-pager
+cat <<MSG
+
+Every night at $at: copy from $host, then the GPU check.
+  Run it now:       systemctl --user start $name.service
+  What happened:    tail -n 30 ~/koi-pond-data/$pi/nightly.log
+  The results:      ~/koi-pond-data/$pi/analysis/summary.txt
+  Stop it:          $here/install-timer.sh --remove
+MSG

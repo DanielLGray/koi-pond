@@ -47,6 +47,8 @@ enabled = true
 detector = "ai"      # "ai" = IMX500 on-sensor detection (ignores the projected fish)
                      # "motion" = CPU motion detection (try this if people aren't detected from straight above)
 model = "/usr/share/imx500-models/imx500_network_ssd_mobilenetv2_fpnlite_320x320_pp.rpk"
+yolo = false         # true for a model trained on your floor with tools/gpu (train.py, export.sh)
+labels = ""          # that model's labels.txt ("" = the labels.txt next to the model)
 classes = ["person", "cat", "dog", "sports ball"]   # what the scenes react to ("any" = everything)
 threshold = 0.40     # lower = more sensitive (0.25 helps for top-down views), higher = fewer false alarms
 # fps = 30           # camera frames per second (profile default: 30 on a Pi 4, 15 on a Pi 3)

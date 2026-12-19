@@ -10,7 +10,8 @@ While it's on:
   * metrics every 5 s instead of 15
   * each visitor's path across the floor goes into their visitor record
   * with --pictures: a camera picture (and the projected frame) when someone arrives, at most
-    every 2 minutes, plus one every 5 minutes while someone is there
+    every 2 minutes, plus one every 5 minutes (even with nobody seen: that's how the GPU check
+    finds the people the camera missed outright)
   * the logs may use up to 10% of the SD card (1-20 GB; about 12 GB on a 128 GB card), and that
     stays allowed for 30 days after the study ends, so there's time to make the report
 
@@ -94,6 +95,7 @@ def apply(cfg, state, log_dir, now=None):
         lc["snapshots"] = True
         lc["snapshot_minutes"] = 5.0
         lc["snapshot_keep"] = max(int(lc.get("snapshot_keep", 300)), 20000)
+        lc["snapshot_always"] = True     # every 5 minutes even with nobody seen: what does it miss?
     return st
 
 

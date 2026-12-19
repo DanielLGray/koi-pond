@@ -69,7 +69,7 @@ main() {
   # ------------------------------------------------------------------ packages
   # Re-runs (and `koi-pond update`) skip apt when everything is already there: it's slow.
   local missing="" p st
-  for p in git ca-certificates python3 python3-numpy python3-pygame python3-picamera2 imx500-all bluez; do
+  for p in git ca-certificates python3 python3-numpy python3-pygame python3-picamera2 imx500-all bluez rsync; do
     # shellcheck disable=SC2016  # ${Status} is dpkg-query's field, not a shell variable
     st=$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null || true)
     [ "$st" = "install ok installed" ] || missing="$missing $p"
@@ -88,10 +88,10 @@ main() {
   if ! $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -q imx500-all; then
     warn "imx500-all (AI Camera firmware + models) didn't install - use detector = \"motion\" or fix apt."
   fi
-  # GPU (KMS/EGL/GLES), a font for on-screen messages, Bluetooth (for a mouse). Best effort:
-  # names vary between releases.
+  # GPU (KMS/EGL/GLES), a font for on-screen messages, Bluetooth (for a mouse), rsync (for copying
+  # the logs to a PC: tools/gpu). Best effort: names vary between releases.
   local p
-  for p in libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri libgbm1 fonts-freefont-ttf bluez; do
+  for p in libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri libgbm1 fonts-freefont-ttf bluez rsync; do
     $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends "$p" >/dev/null 2>&1 \
       || warn "optional package $p not available (usually fine)"
   done

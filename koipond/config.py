@@ -54,6 +54,8 @@ DEFAULTS = {
         "enabled": True,
         "detector": "ai",      # "ai" (IMX500 on-sensor detection) or "motion" (CPU frame differencing)
         "model": "/usr/share/imx500-models/imx500_network_ssd_mobilenetv2_fpnlite_320x320_pp.rpk",
+        "yolo": False,         # the model is a YOLO export (tools/gpu/train.py + export.sh)
+        "labels": "",          # its labels.txt ("" = labels.txt next to the model)
         "classes": ["person", "cat", "dog", "sports ball"],
         "threshold": 0.40,
         "fps": 15,

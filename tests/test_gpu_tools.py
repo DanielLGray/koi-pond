@@ -1,0 +1,171 @@
+"""v2.5.0: the GPU check on a PC (tools/gpu), with a stand-in for the big detector."""
+import json
+import os
+import random
+import sys
+import types
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tools" / "gpu"))
+import pytest  # noqa: E402
+
+import analyze  # noqa: E402
+import train  # noqa: E402
+from koipond import camera, config  # noqa: E402
+
+try:
+    from PIL import Image
+except ImportError:
+    Image = None
+
+
+class FakeDetector:
+    name = "fake-big-model"
+
+    def __init__(self, answers):
+        self.answers = answers
+        self.seen = 0
+
+    def __call__(self, paths):
+        self.seen += len(paths)
+        return [self.answers.get(Path(p).name, []) for p in paths]
+
+
+def make_study(root, n=60, seed=3):
+    """A copied study: pictures where people sit at known places. The camera finds most of them
+    but often scores them 0.30-0.38 (under its 0.40 threshold), and keeps making up a "person"
+    on a rug at (560, 420) with 0.28-0.34."""
+    rng = random.Random(seed)
+    logs = root / "logs"
+    (logs / "snapshots").mkdir(parents=True)
+    (root / "config.toml").write_text("[camera]\nthreshold = 0.40\n[display]\nwidth = 1280\nheight = 720\n")
+    (root / "people.json").write_text(json.dumps({"threshold": 0.27}))
+    ev = [{"type": "session_start", "ts": 1.8e9, "config": {"datalog": {"detection_floor": 0.10}},
+           "display": {"canvas": [1280, 720]}}]
+    answers = {}
+    for i in range(n):
+        name = f"camera-20261219-{10 + i // 30:02d}{i % 30:02d}00-{i:03d}.jpg"
+        p = logs / "snapshots" / name
+        if Image:
+            Image.new("L", (640, 480), 90).save(p)
+        else:
+            p.write_bytes(b"jpeg")
+        ref, det = [], []
+        for k in range(rng.choice((1, 1, 2))):
+            x, y, s = rng.uniform(80, 500), rng.uniform(80, 380), rng.uniform(50, 120)
+            ref.append([round(x, 1), round(y, 1), round(x + s, 1), round(y + 1.6 * s, 1), 0, 0.85])
+            roll = rng.random()
+            if roll < 0.45:
+                score = rng.uniform(0.45, 0.9)
+            elif roll < 0.9:
+                score = rng.uniform(0.30, 0.38)
+            else:
+                continue                                   # missed outright
+            det.append({"c": 0, "s": round(score, 3), "cam": [x + s / 2, y + 0.8 * s], "r": 1.3 * s / 2})
+        if i % 3 == 0:
+            det.append({"c": 0, "s": round(rng.uniform(0.28, 0.34), 3), "cam": [560, 420], "r": 30})
+        answers[name] = ref
+        ev.append({"type": "snapshot", "kind": "camera", "file": name, "det": det, "ts": 1.8e9 + i,
+                   "reason": "periodic" if i % 2 else "visitor"})
+    for i in range(30):
+        size = rng.gauss(0.20, 0.02) if i % 2 else rng.gauss(0.40, 0.03)
+        ev.append({"type": "visitor", "cls": 0, "dwell_s": 0.8 if i < 3 else 20, "size_med": size,
+                   "path": [[t, 300 + 10 * t, 360] for t in range(20)]})
+    (logs / "events-2026-12-19.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
+    return answers
+
+
+def test_matching_and_threshold_sweep():
+    ref = [[100, 100, 200, 260, 0, 0.9], [400, 100, 480, 230, 0, 0.9], [10, 10, 30, 30, 16, 0.8]]
+    det = [{"c": 0, "s": 0.8, "cam": [150, 180], "r": 50}, {"c": 0, "s": 0.35, "cam": [440, 160], "r": 40},
+           {"c": 0, "s": 0.5, "cam": [600, 400], "r": 30}]
+    tp, fp, fn = analyze.match(det, ref, 0, 0.4)
+    assert len(tp) == 1 and [d["cam"] for d in fp] == [[600, 400]] and fn == [ref[1]]
+    tp, fp, fn = analyze.match(det, ref, 0, 0.3)
+    assert len(tp) == 2 and len(fp) == 1 and not fn
+    twice = [{"c": 0, "s": 0.9, "cam": [150, 180], "r": 50}, {"c": 0, "s": 0.8, "cam": [152, 182], "r": 50}]
+    tp, fp, _ = analyze.match(twice, ref[:1], 0, 0.1)
+    assert len(tp) == 1 and len(fp) == 1, "one box can't be found twice"
+    rows = analyze.sweep([({"det": det}, ref)], 0)
+    assert [r["threshold"] for r in rows][:3] == [0.1, 0.15, 0.2] and rows[-1]["threshold"] == 0.8
+    best = analyze.best_threshold(rows, 0.10)
+    assert best["threshold"] <= 0.35 and best["tp"] == 2
+    assert analyze.best_threshold(rows, 0.5)["threshold"] >= 0.5, "can't judge below what was logged"
+
+
+def test_two_groups_and_hotspots():
+    g = analyze.two_groups([0.2, 0.21, 0.19, 0.22, 0.18, 0.41, 0.4, 0.39, 0.42, 0.38, 0.2])
+    assert 0.18 < g["kid_size"] < 0.22 and 0.38 < g["adult_size"] < 0.42 and g["kids"] == 6
+    assert analyze.two_groups([0.3] * 5) is None
+    hs = analyze.hotspots([(560, 420)] * 7 + [(100, 100)] * 2)
+    assert hs[0]["count"] == 7 and abs(hs[0]["x"] - 560) <= 40
+
+
+def test_whole_analysis_with_a_stand_in_detector(tmp_path):
+    answers = make_study(tmp_path)
+    det = FakeDetector(answers)
+    res = analyze.analyse(tmp_path, det, review=8, log=lambda *a: None)
+    pe = res["people"]
+    assert res["pictures"] == 60 and res["logged_down_to"] == 0.10
+    assert pe["at_current"]["threshold"] == 0.4 and pe["best"]["threshold"] in (0.25, 0.3)
+    assert pe["best"]["f1"] > pe["at_current"]["f1"]
+    assert pe["false_alarm_hotspots"][0]["count"] >= 3
+    assert res["people_on_timer_pictures"]["pictures"] == 30
+    assert 0.25 < res["kid_adult_split"]["line"] < 0.35 and res["learned_line"] == 0.27
+    assert res["flicker_pct"] == 10.0
+    text = (tmp_path / "analysis" / "summary.txt").read_text()
+    assert "Suggestion: camera.threshold = " in text and "<- now" in text and "<- best" in text
+    assert "made-up people cluster at" in text and "koi-pond stats" in text
+    assert json.loads((tmp_path / "analysis" / "summary.json").read_text())["pictures"] == 60
+    if Image:
+        rv = sorted((tmp_path / "analysis" / "review").glob("*.jpg"))
+        assert rv[0].name == "000-overview.jpg" and len(rv) == 9
+        assert (tmp_path / "analysis" / "heatmap.png").exists()
+    # Run again: every picture comes from the cache, nothing is looked at twice
+    seen = det.seen
+    analyze.analyse(tmp_path, det, review=0, log=lambda *a: None)
+    assert det.seen == seen == 60
+
+
+def test_no_pictures_yet(tmp_path):
+    (tmp_path / "logs").mkdir()
+    res = analyze.analyse(tmp_path, None, log=lambda *a: None)
+    assert res["pictures"] == 0 and "koi-pond study 14 --pictures" in (tmp_path / "analysis" / "summary.txt").read_text()
+
+
+def test_training_set_keeps_the_pond_class_numbers(tmp_path):
+    answers = make_study(tmp_path, n=48)
+    pics = analyze.camera_pictures(tmp_path / "logs")
+    cache = dict(answers)
+    first = pics[0][1].name
+    cache[first] = cache[first] + [[300, 300, 360, 380, 16, 0.9]]                 # a cat
+    unsure = pics[1][1].name
+    cache[unsure] = [[10, 10, 60, 90, 0, 0.3]]                                    # the teacher isn't sure
+    yaml, counts = train.build_dataset(pics, cache, tmp_path / "ds")
+    assert counts["train"] + counts["val"] == 47 and counts["left_out_unsure"] == 1 and counts["val"] > 0
+    text = yaml.read_text()
+    assert "  0: 'person'\n" in text and "  16: 'cat'\n" in text and "  36: 'sports ball'\n" in text
+    lab = next((tmp_path / "ds" / "labels").rglob(Path(first).stem + ".txt")).read_text().splitlines()
+    assert any(ln.startswith("16 ") for ln in lab) and all(len(ln.split()) == 5 for ln in lab)
+    vals = [float(v) for ln in lab for v in ln.split()[1:]]
+    assert all(0 <= v <= 1 for v in vals)
+    img = next((tmp_path / "ds" / "images").rglob(first))
+    assert img.is_symlink()
+
+
+def test_the_pond_reads_a_yolo_models_labels(tmp_path):
+    (tmp_path / "labels.txt").write_text("".join(n + "\n" for n in train.NAMES))
+    intr = types.SimpleNamespace(bbox_normalization=False, bbox_order="yx", postprocess=None, labels=None,
+                                 ignore_dash_labels=True)
+    camera.yolo_intrinsics(intr, {"model": str(tmp_path / "network.rpk"), "labels": ""})
+    assert intr.bbox_normalization and intr.bbox_order == "xy" and not intr.ignore_dash_labels
+    assert camera.class_ids(intr, ["person", "cat", "dog", "sports ball"]) == {0, 16, 17, 36}
+    c = config.load("/nonexistent")["camera"]
+    assert c["yolo"] is False and c["labels"] == ""
+
+
+@pytest.mark.parametrize("script", ["setup.sh", "pull.sh", "nightly.sh", "install-timer.sh", "export.sh"])
+def test_scripts_are_executable(script):
+    assert os.access(ROOT / "tools" / "gpu" / script, os.X_OK)

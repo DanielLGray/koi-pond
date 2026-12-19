@@ -1,5 +1,29 @@
 # Changelog
 
+## 2.5.0: check the camera on your own GPU
+
+* **`tools/gpu/`** for a Linux PC with an NVIDIA card ([docs/GPU.md](docs/GPU.md)):
+  * `setup.sh` makes a Python environment with the PyTorch build the card can run. GTX 10-series
+    cards need the CUDA 12.6 build, 2.14 or older. It also installs Ultralytics without letting it
+    swap PyTorch, checks the GPU really runs, and downloads YOLO11x.
+  * `install-timer.sh pi@koipond.local` copies new logs and pictures every night over SSH, then
+    runs the check. It uses a systemd user timer, catches up if the PC was off, and needs no login.
+  * `pull.sh` copies with rsync: only what's new, never deleting on the PC, at the lowest priority
+    on the Pi, one copy at a time.
+  * `analyze.py` runs the big detector over the camera pictures (each picture only once) and
+    compares it with what the camera detected in the same frame. It writes `summary.txt` with
+    found / missed / made-up people at every threshold, a suggested threshold, misses by size,
+    where made-up people cluster, and the kid/grown-up size split. Also `review/` (disagreements
+    drawn on the pictures) and `heatmap.png`.
+  * `train.py` + `export.sh` (optional, **not yet tried on a real AI Camera**): fine-tune YOLO11n
+    on your floor with the big model as teacher, score it against the camera on held-back
+    pictures, and convert it to the IMX500 format.
+* **The pond can run such a model:** `camera.yolo = true` (and `camera.labels`) read a YOLO
+  export's boxes and labels.
+* **Studies with `--pictures` take one every 5 minutes even with nobody seen**, so a check can
+  count the people the camera missed outright, not just the ones it half-saw.
+* The installer adds rsync on the Pi (for the nightly copy).
+
 ## 2.4.0: study mode - lots of logs to tune it from
 
 * **`koi-pond study 14`** turns the logging right up for two weeks (1-60 days):

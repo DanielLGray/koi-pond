@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 import threading
 import time
 from collections import deque
@@ -22,6 +23,22 @@ CAM_SIZE = (640, 480)
 # Class ids for the stock MobileNet-SSD model (COCO, 91-id layout) if the model has no labels.
 COCO_IDS = {"person": 0, "bicycle": 1, "car": 2, "bird": 15, "cat": 16, "dog": 17, "horse": 18,
             "sports ball": 36, "frisbee": 33, "teddy bear": 87}
+
+
+def yolo_intrinsics(intr, cam_cfg):
+    """A YOLO model exported for the IMX500 (tools/gpu): its boxes come normalised and x before y,
+    and its class names (in the pond's numbering, "-" for unused ids) are in labels.txt."""
+    intr.bbox_normalization = True
+    intr.bbox_order = "xy"
+    intr.postprocess = ""
+    path = cam_cfg.get("labels") or os.path.join(os.path.dirname(cam_cfg["model"]), "labels.txt")
+    try:
+        with open(path) as f:
+            intr.labels = [line.strip() for line in f if line.strip()]
+        intr.ignore_dash_labels = False     # the "-" lines keep person at 0, cat at 16, dog at 17
+    except OSError as e:
+        log.warning("No labels for the YOLO model (%s): class numbers are used as they come", e)
+    return intr
 
 
 class CameraRig:
@@ -47,6 +64,8 @@ class CameraRig:
                 intr.task = "object detection"
             elif intr.task != "object detection":
                 raise RuntimeError(f"{cam_cfg['model']} is a '{intr.task}' model, not object detection")
+            if cam_cfg.get("yolo"):
+                yolo_intrinsics(intr, cam_cfg)
             intr.update_with_defaults()
             self.intrinsics = intr
             cam_num = self.imx500.camera_num
@@ -377,7 +396,7 @@ class CameraWorker(threading.Thread):
             if want_img and gray is not None:
                 # Periodic snapshots only when someone is there (or hourly, to see the empty floor)
                 requested = self.snapshot_request.is_set()
-                if requested or pts or now - last_snap >= 3600:
+                if requested or pts or now - last_snap >= 3600 or self.dcfg.get("snapshot_always"):
                     if self.dlog:
                         why = getattr(self.snapshot_request, "reason", lambda: "request")()
                         self.dlog.camera_snapshot(gray, logged, why if requested else "periodic")
