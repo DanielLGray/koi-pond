@@ -170,19 +170,25 @@ class DataLog:
         self._job("__prune_snapshots__")
         return path
 
-    def pond_snapshot(self, surface, reason, state=None):
-        """Save what the projector is showing, plus a dump of the simulation state. Main thread."""
+    def pond_snapshot(self, surface, reason, state=None, half=False):
+        """Save what the projector is showing, plus a dump of the simulation state. Main thread.
+        half: at half size (a study's pictures when someone arrives: a full-size JPEG takes long
+        enough on a Pi to make the picture stutter just as a child walks in)."""
         if not self.enabled:
             return None
         try:
             import pygame
 
             path = self._image_path("pond")
+            if half:
+                w, h = surface.get_size()
+                surface = pygame.transform.scale(surface, (max(1, w // 2), max(1, h // 2)))
             _save_whole(lambda f: pygame.image.save(surface, f), path)
         except Exception as e:  # noqa: BLE001
             log.warning("Pond snapshot failed: %s", e)
             return None
-        self.event("snapshot", kind="pond", file=path.name, reason=reason, state=state or {})
+        self.event("snapshot", kind="pond", file=path.name, reason=reason, state=state or {},
+                   **({"scale": 0.5} if half else {}))
         self._job("__prune_snapshots__")
         return path
 

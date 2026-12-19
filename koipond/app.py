@@ -712,7 +712,7 @@ def run(args):
                 flags["snapshot"] = False
                 snap = {"scene": scene.name, "fps": round(clock.get_fps(), 1), "camera": status,
                         "rest": rest.state, "people": [p.summary() for p in people], **scene.state()}
-                path = dlog.pond_snapshot(display.canvas, why, snap)
+                path = dlog.pond_snapshot(display.canvas, why, snap, half=why == "visitor")
                 if worker:
                     worker.snapshot_request.set(2 if why == "visitor" else 1)
                 log.info("Snapshot saved: %s", path)

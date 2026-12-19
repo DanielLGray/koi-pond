@@ -42,13 +42,15 @@ def read(state):
 def active(state, now=None):
     st = read(state)
     now = time.time() if now is None else now
-    return st if st and st.get("started", 0) <= now < st["until"] else None
+    # (no check against "started": a Pi that rebooted soon after a study began can wake with a
+    # clock from before it, and the study would be skipped for that whole run)
+    return st if st and now < st["until"] else None
 
 
 def start(state, days, pictures, now=None):
     now = time.time() if now is None else now
     days = float(days)
-    if not 0 < days <= 60:
+    if not 1 <= days <= 60:
         raise ValueError("a study lasts 1 to 60 days")
     st = {"started": now, "until": now + days * 86400, "pictures": bool(pictures), "days": days}
     _write(state, st)
@@ -90,7 +92,7 @@ def apply(cfg, state, log_dir, now=None):
     lc = cfg["datalog"]
     if now < st["until"] + KEEP_AFTER_DAYS * 86400 and float(lc.get("max_mb") or 0) <= 0:
         lc["max_mb"] = budget_mb(log_dir)
-    if not st.get("started", 0) <= now < st["until"]:
+    if not now < st["until"]:
         return None
     lc["detections_hz"] = 10.0
     lc["detection_floor"] = 0.10

@@ -25,6 +25,7 @@ Needs: pip install ultralytics (setup.sh does it). Runs on the CPU too, just slo
 from __future__ import annotations
 
 import argparse
+import bisect
 import gzip
 import json
 import math
@@ -33,7 +34,7 @@ import re
 import sys
 import time
 import zlib
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -116,6 +117,28 @@ def camera_pictures(logs, since=None):
                 det = [x for x in (_det(d) for d in (e.get("det") if isinstance(e.get("det"), list) else []))
                        if x]
                 out.append(({**e, "det": det}, p))
+    return out
+
+
+def model_label(start):
+    """Which detector a session ran: "motion detector", or the AI Camera model's file name."""
+    cfg = start.get("config") if isinstance(start.get("config"), dict) else {}
+    cam = cfg.get("camera") if isinstance(cfg.get("camera"), dict) else {}
+    if start.get("camera") == "motion" or cam.get("detector") == "motion":
+        return "motion detector"
+    m = cam.get("model")
+    name = Path(m).name if isinstance(m, str) and m else "stock model"
+    return name + (" (YOLO, trained here)" if cam.get("yolo") is True else "")
+
+
+def label_by_time(events, starts):
+    """For each event, the detector of the session it happened in (the last start before it)."""
+    marks = sorted((s["ts"], model_label(s)) for s in starts if _num(s.get("ts")))
+    times = [t for t, _ in marks]
+    out = []
+    for e in events:
+        i = bisect.bisect_right(times, e["ts"]) - 1 if _num(e.get("ts")) else -1
+        out.append(marks[i][1] if i >= 0 else (marks[0][1] if marks else "unknown"))
     return out
 
 
@@ -400,9 +423,21 @@ def analyse(data, detector=None, since=None, review=30, log=print):
     res = {"made": time.strftime("%Y-%m-%d %H:%M"), "data": str(data), "camera_threshold": thr}
 
     pictures = camera_pictures(logs, since)
-    res["pictures"] = len(pictures)
     events = list(read_events(logs, since))
     starts = [e for e in events if e.get("type") == "session_start"]
+    # Pictures from different camera models (the stock one, then one trained here) can't share one
+    # table: check the latest model's, and give the others one line each to compare against
+    labels = label_by_time([e for e, _ in pictures], starts)
+    latest = max(range(len(pictures)), key=lambda i: pictures[i][0].get("ts") if _num(pictures[i][0].get("ts")) else 0,
+                 default=None)
+    current = labels[latest] if latest is not None else (model_label(starts[-1]) if starts else "unknown")
+    others = defaultdict(list)
+    for pic, lab in zip(pictures, labels):
+        if lab != current:
+            others[lab].append(pic)
+    pictures = [pic for pic, lab in zip(pictures, labels) if lab == current]
+    res["camera_model"] = current
+    res["pictures"] = len(pictures)
     # The weakest score logged: the highest floor among the sessions (a picture from before a
     # study only has detections down to 0.15, so 0.10 can't be judged on it)
     floor = max([float(e["config"]["datalog"].get("detection_floor", 0.15)) for e in starts
@@ -411,7 +446,12 @@ def analyse(data, detector=None, since=None, review=30, log=print):
     res["logged_down_to"] = floor
 
     if pictures and detector is not None:
-        cache = run_detector(detector, pictures, out / "cache.jsonl", log=log)
+        cache = run_detector(detector, pictures + [p for ps in others.values() for p in ps],
+                             out / "cache.jsonl", log=log)
+        res["other_models"] = []
+        for lab, ps in sorted(others.items()):
+            rows = sweep([(e, cache[p.name]) for e, p in ps if p.name in cache], 0)
+            res["other_models"].append({"model": lab, "pictures": len(ps), "best": best_threshold(rows, floor)})
         trio = [(e, cache[p.name], p) for e, p in pictures if p.name in cache]
         pairs = [(e, ref) for e, ref, _ in trio]
         res["reference_model"] = detector.name
@@ -476,6 +516,8 @@ def analyse(data, detector=None, since=None, review=30, log=print):
 
     # From the logs alone (no GPU needed)
     visitors = [e for e in events if e.get("type") == "visitor"]
+    # (box sizes differ between models too: the kid/grown-up split uses the current model's visitors)
+    visitors = [v for v, lab in zip(visitors, label_by_time(visitors, starts)) if lab == current]
     res["visitors"] = len(visitors)
     # Sizes differ between the AI and motion detectors: use the one with more visitors
     ai = [v.get("size_med") for v in visitors if v.get("cls") == 0]
@@ -505,7 +547,8 @@ def analyse(data, detector=None, since=None, review=30, log=print):
         dates = [m.group(0) for p in logs.glob("*-????-??-??.jsonl*")
                  for m in [re.search(r"\d{4}-\d{2}-\d{2}", p.name)] if m]
         first = time.mktime(time.strptime(min(dates), "%Y-%m-%d")) if dates else time.time()
-        days = max(1, int((time.time() - first) // 86400) + 1)
+        # (at most the last 30 days: months of copied logs would make every night's run slow)
+        days = min(30, max(1, int((time.time() - first) // 86400) + 1))
         res["stats_text"] = stats.format_text(stats.summarise(logs, days=days))
     except Exception as e:  # noqa: BLE001 - the pond's own summary is a bonus
         res["stats_text"] = f"(couldn't run koi-pond stats here: {e})"
@@ -519,8 +562,13 @@ def summary_text(res):
     L = []
     w = L.append
     w(f"Koi Pond GPU check - {res['made']}")
-    w(f"{res['pictures']} camera pictures, {res['visitors']} visitors in the logs. "
+    w(f"{res['pictures']} camera pictures, {res['visitors']} visitors in the logs, with {res.get('camera_model')}. "
       f"Camera threshold now: {res['camera_threshold']}. Weak detections logged down to {res['logged_down_to']}.")
+    for o in res.get("other_models") or []:
+        b = o.get("best")
+        w(f"Also in these logs: {o['model']}, {o['pictures']} pictures"
+          + (f": best F1 {b['f1']:.2f} at threshold {b['threshold']} (found {b['tp']}, missed {b['fn']}, "
+             f"made up {b['fp']})." if b else "."))
     if res.get("note"):
         w(res["note"])
     pe = res.get("people")

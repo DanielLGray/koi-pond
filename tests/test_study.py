@@ -307,3 +307,21 @@ def test_pictures_are_written_whole(tmp_path, monkeypatch):
     assert not list((tmp_path / "snapshots").glob("*.part.*")), "no half-written leftovers"
     ev = [json.loads(x) for x in open(next(tmp_path.glob("events-*.jsonl")))]
     assert [e["reason"] for e in ev if e["type"] == "snapshot"] == ["timer", "visitor"]
+
+
+def test_a_study_survives_a_reboot_with_a_clock_from_before_it(tmp_path):
+    st = study.start(tmp_path, 14, True, now=1.8e9)
+    assert study.active(tmp_path, now=1.8e9 - 600), "fake-hwclock put the clock back 10 minutes"
+    cfg = config.load("/nonexistent")
+    assert study.apply(cfg, tmp_path, tmp_path / "logs", now=1.8e9 - 600) and cfg["datalog"]["snapshot_always"]
+    assert not study.active(tmp_path, now=st["until"] + 1)
+
+
+def test_visitor_pictures_of_the_floor_are_half_size(tmp_path):
+    import pygame
+
+    d = datalog.DataLog({"enabled": True}, tmp_path)
+    p = d.pond_snapshot(pygame.Surface((640, 360)), "visitor", half=True)
+    q = d.pond_snapshot(pygame.Surface((640, 360)), "request")
+    d.close()
+    assert pygame.image.load(str(p)).get_size() == (320, 180) and pygame.image.load(str(q)).get_size() == (640, 360)

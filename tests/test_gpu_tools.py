@@ -205,3 +205,28 @@ def test_analysis_edge_cases(tmp_path):
     assert "motion mode" in (tmp_path / "analysis" / "summary.txt").read_text()
     res = analyze.analyse(tmp_path, FakeDetector(answers), review=0, log=lambda *a: None)
     assert res["pictures"] == 30
+
+
+def test_each_camera_model_gets_its_own_numbers(tmp_path):
+    """The stock model, then a model trained here: the check covers the new one, and gives the old
+    one a line to compare against (the guide's "compare with the stock model")."""
+    answers = make_study(tmp_path, n=40)
+    logs = tmp_path / "logs"
+    ev = [json.loads(x) for x in (logs / "events-2026-12-19.jsonl").read_text().splitlines()]
+    snaps = [e for e in ev if e.get("type") == "snapshot"]
+    ev[0]["config"]["camera"] = {"model": "/usr/share/imx500-models/stock.rpk"}
+    switch = snaps[20]["ts"] - 0.5
+    ev.insert(1, {"type": "session_start", "ts": switch, "config": {"datalog": {"detection_floor": 0.10},
+                  "camera": {"model": "/home/pi/koi-model/network.rpk", "yolo": True}}})
+    for e in snaps[20:]:                                   # the trained model finds everyone, sure of it
+        e["det"] = [{"c": 0, "s": 0.8, "cam": [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2], "r": 40}
+                    for b in answers[e["file"]]]
+    (logs / "events-2026-12-19.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
+    res = analyze.analyse(tmp_path, FakeDetector(answers), review=0, log=lambda *a: None)
+    assert res["camera_model"] == "network.rpk (YOLO, trained here)" and res["pictures"] == 20
+    assert res["people"]["at_current"]["fn"] == 0 and res["people"]["at_current"]["fp"] == 0
+    other = res["other_models"][0]
+    assert other["model"] == "stock.rpk" and other["pictures"] == 20 and other["best"]["f1"] < 1
+    assert "Also in these logs: stock.rpk, 20 pictures: best F1" in (tmp_path / "analysis" / "summary.txt").read_text()
+    labels = analyze.label_by_time([{"ts": 0}, {"ts": switch + 1}, {}], [ev[0], ev[1]])
+    assert labels == ["stock.rpk", "network.rpk (YOLO, trained here)", "stock.rpk"]

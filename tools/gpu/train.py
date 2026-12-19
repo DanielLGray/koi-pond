@@ -107,6 +107,17 @@ def main(argv=None):
         return 1
     teacher = analyze.YoloDetector(a.teacher, a.device)
     cache = analyze.run_detector(teacher, pictures, data / "analysis" / "cache.jsonl")
+    del teacher                      # (free the GPU's memory for the training)
+    try:
+        import torch
+        torch.cuda.empty_cache()
+    except Exception:  # noqa: BLE001
+        pass
+    # The camera's own detections to compare with: those of the model it runs now
+    events = list(analyze.read_events(data / "logs"))
+    starts = [e for e in events if e.get("type") == "session_start"]
+    labels = analyze.label_by_time([e for e, _ in pictures], starts)
+    current = labels[-1] if labels else None
     root = data / "train" / "dataset"
     yaml, counts = build_dataset(pictures, cache, root)
     print(f"Dataset: {counts.get('train', 0)} training pictures ({counts.get('train_people', 0)} people), "
@@ -129,7 +140,8 @@ def main(argv=None):
     # Would it beat the camera? Both against the big detector, on the held-back pictures only
     val_names = {p.name for p in (root / "images" / "val").iterdir()}
     held = [(e, p) for e, p in pictures if p.name in val_names]
-    cam_rows = analyze.sweep([(e, cache[p.name]) for e, p in held], 0)
+    cam_held = [(e, p) for (e, p), lab in zip(pictures, labels) if p.name in val_names and lab == current]
+    cam_rows = analyze.sweep([(e, cache[p.name]) for e, p in cam_held], 0)
     new_det = predictions_as_camera(model, [p for _, p in held], a.device)
     new_rows = analyze.sweep([({"det": d}, cache[p.name]) for d, (_, p) in zip(new_det, held)], 0)
     cam_best = analyze.best_threshold(cam_rows, 0.10)
