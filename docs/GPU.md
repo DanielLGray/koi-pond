@@ -90,7 +90,8 @@ It holds back whole hours of pictures, then scores both the camera and the new m
 `export.sh` converts the model to the IMX500's 8-bit format in its own environment (`~/koi-imx`:
 Python 3.10-3.12, Java 17, CPU). It then prints how to package the model on the Pi
 (`imx500-package`) and how to switch the pond to it (`camera.model`, `camera.yolo = true`).
-**Not yet tried on a real AI Camera:** keep the stock model's settings to switch back.
+Kid/grown-up sizes are kept apart for such a model, so teach it once more (`koi-pond teach adult`,
+then `kid`). **Not yet tried on a real AI Camera:** keep the stock model's settings to switch back.
 
 Only YOLO11n and YOLOv8n fit in the IMX500's 8 MB (see the
 [Ultralytics IMX500 guide](https://docs.ultralytics.com/integrations/sony-imx500)). The labels keep

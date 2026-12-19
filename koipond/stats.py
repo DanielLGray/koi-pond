@@ -97,8 +97,6 @@ class _Metrics:
     over a gigabyte for a month of logs - more than a Pi 3 has, with the pond running alongside."""
 
     def __init__(self):
-        from array import array
-
         self.n = 0
         self.fps = array("d")
         self.target = 0

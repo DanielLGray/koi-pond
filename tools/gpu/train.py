@@ -111,6 +111,9 @@ def main(argv=None):
     a = ap.parse_args(argv)
     data = Path(a.data).expanduser()
     pictures = analyze.camera_pictures(data / "logs")
+    # (not the ones from dark hours: a dark room's grainy pictures make poor labels)
+    dark = analyze.dark_at([e for e, _ in pictures], list(analyze.read_events(data / "logs")))
+    pictures = [pic for pic, d in zip(pictures, dark) if not d]
     if len(pictures) < 200:
         print(f"Only {len(pictures)} camera pictures so far: a study with --pictures for a week or two gives "
               "enough (a few hundred at least).")

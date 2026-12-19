@@ -101,9 +101,12 @@ try:
 except (OSError, ValueError):
     print("Nothing taught yet: using the built-in guess (people.adult_size in the config).")
     sys.exit(0)
-for det, v in d.items():
+names = {"ai": "AI camera", "yolo": "AI camera (model trained on the PC)", "motion": "motion"}
+for det, v in (d.items() if isinstance(d, dict) else []):
+    if not isinstance(v, dict):
+        continue
     a, k, t = v.get("adult"), v.get("kid"), v.get("threshold")
-    print(f"  {det} detector: grown-up looks {a if a else '?'}, kid looks {k if k else '?'}"
+    print(f"  {names.get(det, det)} detector: grown-up looks {a if a else '?'}, kid looks {k if k else '?'}"
           f" -> bigger than {t} counts as a grown-up")
 PY
 }
@@ -404,6 +407,10 @@ PY
         *) days=$a ;;
       esac
     done
+    if [ "$what" = off ] && ! as_pond_user study status | grep -q "on until"; then
+      as_pond_user study status      # (nothing to stop: no restart)
+      exit 0
+    fi
     as_pond_user study "${what:-$days}" "${pics[@]}"
     if systemctl is-active --quiet "$SERVICE"; then
       sudo systemctl restart "$SERVICE"

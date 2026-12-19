@@ -131,6 +131,19 @@ def model_label(start):
     return name + (" (YOLO, trained here)" if cam.get("yolo") is True else "")
 
 
+def dark_at(events, all_events):
+    """For each event, was the floor dark then (night hours, projector off)? From the pond's rest
+    records; each start-up begins awake."""
+    marks = sorted((e["ts"], "awake" if e.get("type") == "session_start" else e.get("state"))
+                   for e in all_events if e.get("type") in ("session_start", "rest") and _num(e.get("ts")))
+    times = [t for t, _ in marks]
+    out = []
+    for e in events:
+        i = bisect.bisect_right(times, e["ts"]) - 1 if _num(e.get("ts")) else -1
+        out.append(i >= 0 and marks[i][1] in ("night", "projector_off"))
+    return out
+
+
 def current_model(starts, labels=()):
     """What the camera runs now: the model of the last start-up (else of the last picture)."""
     timed = [s for s in starts if _num(s.get("ts"))]
@@ -200,7 +213,7 @@ def run_detector(detector, pictures, cache_path, batch=16, log=print):
     t0 = time.monotonic()
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     broken = []
-    with open(cache_path, "a") as f:
+    with open(cache_path, "a", encoding="utf-8") as f:
         for i in range(0, len(todo), batch):
             part = todo[i:i + batch]
             try:
@@ -416,16 +429,33 @@ def _read_toml(path):
         except ImportError:
             return {}
     try:
-        return tomllib.loads(Path(path).read_text())
+        return tomllib.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
 
 
 def analyse(data, detector=None, since=None, review=30, log=print):
+    """One analysis at a time per data folder (the nightly run and one started by hand would
+    otherwise write the same cache and review pictures at once)."""
+    out = Path(data) / "analysis"
+    out.mkdir(parents=True, exist_ok=True)
+    with open(out / ".lock", "w", encoding="utf-8") as lock:
+        try:
+            import fcntl
+        except ImportError:      # (not Linux: no locking)
+            return _analyse(data, detector, since, review, log)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            log("Another analysis of this folder is running - waiting for it to finish...")
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        return _analyse(data, detector, since, review, log)
+
+
+def _analyse(data, detector=None, since=None, review=30, log=print):
     data = Path(data)
     logs = data / "logs"
     out = data / "analysis"
-    out.mkdir(parents=True, exist_ok=True)
     cfg = _read_toml(data / "config.toml")
     cam = cfg.get("camera") or {}
     thr = cam.get("threshold", 0.40)
@@ -447,6 +477,11 @@ def analyse(data, detector=None, since=None, review=30, log=print):
     # Pictures from different camera models (the stock one, then one trained here) can't share one
     # table: check the latest model's, and give the others one line each to compare against
     # ("current" = what the camera runs now: the model of the last start-up, pictures or not)
+    # Pictures taken while the floor was dark (night hours, projector off) are left out: the pond
+    # wasn't playing then, and a dark room's grainy pictures make both detectors guess
+    dark = dark_at([e for e, _ in pictures], events)
+    res["dark_pictures_left_out"] = sum(dark)
+    pictures = [pic for pic, d in zip(pictures, dark) if not d]
     labels = label_by_time([e for e, _ in pictures], starts)
     current = current_model(starts, labels)
     others = defaultdict(list)
@@ -550,8 +585,9 @@ def analyse(data, detector=None, since=None, review=30, log=print):
     res["learned_line"] = lines[-1] if lines else None
     if res["learned_line"] is None:
         try:
-            learned = json.loads((data / "people.json").read_text())
-            d = learned.get("ai" if len(ai) >= len(mo) else "motion") or {}
+            learned = json.loads((data / "people.json").read_text(encoding="utf-8"))
+            key = ("yolo" if "(YOLO" in current else "ai") if len(ai) >= len(mo) else "motion"
+            d = learned.get(key) or {}
             res["learned_line"] = d.get("threshold") if _num(d.get("threshold")) else None
         except (OSError, ValueError, AttributeError):
             pass
@@ -576,7 +612,7 @@ def analyse(data, detector=None, since=None, review=30, log=print):
         res["stats_text"] = f"(couldn't run koi-pond stats here: {e})"
     (out / "summary.json").write_text(json.dumps({k: v for k, v in res.items() if k != "stats_text"},
                                                  indent=2, default=str))
-    (out / "summary.txt").write_text(summary_text(res))
+    (out / "summary.txt").write_text(summary_text(res), encoding="utf-8")
     return res
 
 
@@ -593,6 +629,9 @@ def summary_text(res):
              f"made up {b['fp']})." if b else "."))
     if res.get("note"):
         w(res["note"])
+    if res.get("dark_pictures_left_out"):
+        w(f"({res['dark_pictures_left_out']} pictures taken while the floor was dark - night hours or the projector "
+          "off - are left out.)")
     pe = res.get("people")
     if pe:
         w("")
@@ -671,7 +710,7 @@ def main(argv=None):
         det = YoloDetector(a.model, a.device)
     res = analyse(a.data, det, a.since, a.review)
     if not a.quiet:
-        print((Path(a.data) / "analysis" / "summary.txt").read_text())
+        print((Path(a.data) / "analysis" / "summary.txt").read_text(encoding="utf-8"))
     return 0 if res else 1
 
 

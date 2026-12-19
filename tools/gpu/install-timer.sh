@@ -35,6 +35,16 @@ if ! ssh -o BatchMode=yes -o ConnectTimeout=15 "$host" true 2>/dev/null; then
   echo "  ssh-copy-id $host"
   exit 1
 fi
+# The two things a first night would otherwise fail on, found now instead
+state=${KOI_PI_STATE:-/var/lib/koi-pond}
+if ! ssh -o BatchMode=yes "$host" "command -v rsync" >/dev/null 2>&1; then
+  echo "The Pi has no rsync yet: on the Pi, run  sudo apt install rsync  (or koi-pond update), then try again."
+  exit 1
+fi
+if ! ssh -o BatchMode=yes "$host" "test -r $state/logs" 2>/dev/null; then
+  echo "Can't read $state/logs on the Pi as ${host%@*}: is the pond installed, and is that the user it runs as?"
+  exit 1
+fi
 
 mkdir -p "$unit_dir"
 cat > "$unit_dir/$name.service" <<UNIT

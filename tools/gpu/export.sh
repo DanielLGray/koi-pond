@@ -53,5 +53,6 @@ To try it on the Pi (keep the stock model's line in the config to go back):
     imx500-package -i ~/koi-model/packerOut.zip -o ~/koi-model/
     koi-pond config        # [camera]  model = "/home/<user>/koi-model/network.rpk"   yolo = true
     koi-pond test-camera   # walk under it: are you found?
+    koi-pond teach adult; koi-pond teach kid   # (sizes are kept apart for this model)
 Then run another study and the nightly check, and compare with the stock model's numbers.
 EOF

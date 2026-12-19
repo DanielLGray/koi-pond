@@ -260,3 +260,16 @@ def test_just_switched_model_with_no_pictures_yet(tmp_path):
     assert res["other_models"][0]["pictures"] == 20
     text = (tmp_path / "analysis" / "summary.txt").read_text()
     assert "No pictures from network.rpk (YOLO, trained here) yet" in text and "Also in these logs" in text
+
+
+def test_pictures_from_dark_hours_are_left_out(tmp_path):
+    answers = make_study(tmp_path, n=30)
+    logs = tmp_path / "logs"
+    ev = [json.loads(x) for x in (logs / "events-2026-12-19.jsonl").read_text().splitlines()]
+    snaps = [e for e in ev if e.get("type") == "snapshot"]
+    ev += [{"type": "rest", "state": "night", "ts": snaps[10]["ts"] - 0.5},
+           {"type": "rest", "state": "awake", "ts": snaps[20]["ts"] - 0.5}]
+    (logs / "events-2026-12-19.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
+    res = analyze.analyse(tmp_path, FakeDetector(answers), review=0, log=lambda *a: None)
+    assert res["dark_pictures_left_out"] == 10 and res["pictures"] == 20
+    assert "10 pictures taken while the floor was dark" in (tmp_path / "analysis" / "summary.txt").read_text()

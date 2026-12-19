@@ -398,7 +398,10 @@ def run(args):
             pygame.mouse.set_visible(False)   # we draw our own pointer
         if console is None and should_mute_console(ic, args.windowed, headless, pygame.display.get_driver()):
             console = _mute_console(state)
-        kinds = Kinds(cfg["people"], state, cc["detector"] if worker else "none")
+        # Sizes are learned per detector, and a model trained on the PC (camera.yolo) draws its boxes
+        # differently from the stock one: it keeps its own ("yolo"), so teaching one doesn't skew the other
+        size_key = (lambda k: "yolo" if k == "ai" and cc.get("yolo") else k)
+        kinds = Kinds(cfg["people"], state, size_key(cc["detector"]) if worker else "none")
         lesson = None
         badge = None
         if wc["enabled"]:
@@ -593,7 +596,7 @@ def run(args):
                     running, reason = False, "camera_stalled"   # systemd starts us again
                 if stamp > last_stamp:
                     last_stamp = stamp
-                    kinds.set_detector(kind)
+                    kinds.set_detector(size_key(kind))
                     if kind == "motion":
                         n0 = len(pts)
                         pts = [p for p in pts if not scene.self_motion_near(p[0], p[1])

@@ -1,6 +1,7 @@
 """v2.4.0: study mode, extra measurements, a report that fits a chat upload."""
 import gzip
 import json
+import math
 import os
 import random
 import sys
@@ -348,3 +349,15 @@ def test_study_warns_when_nothing_would_be_logged(tmp_path, monkeypatch, capsys)
     assert cli.main() == 0
     out = capsys.readouterr().out
     assert "Study mode: on" in out and "logging is switched off" in out and "camera is switched off" in out
+
+
+def test_a_trained_model_keeps_its_own_kid_and_grown_up_sizes(tmp_path):
+    """Sizes taught with the stock model mustn't be used for a YOLO model trained on the PC."""
+    from koipond import people
+
+    (tmp_path / "people.json").write_text(json.dumps({"ai": {"adult": 0.5, "kid": 0.3}}))
+    stock = math.sqrt(0.5 * 0.3)
+    k = people.Kinds(config.load("/nonexistent")["people"], tmp_path, "yolo")
+    assert abs(k.threshold - stock) > 0.01, "the stock model's line isn't used for the trained one"
+    k.set_detector("ai")
+    assert abs(k.threshold - stock) < 1e-9

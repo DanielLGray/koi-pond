@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.5.4: more study and GPU fixes
+
+* **Night-time pictures skewed the GPU check.** A study takes a picture every 5 minutes, night
+  included. A dark room's grainy pictures make both detectors guess, and the pond isn't playing
+  then anyway. Pictures from dark hours (night hours, projector off) are now left out of the
+  check and of training, using the pond's own rest records, and the summary says how many.
+* **A model trained on the PC used the stock model's kid/grown-up line.** The two models draw
+  their boxes differently, so the sizes taught with one don't fit the other. A trained model
+  (`camera.yolo = true`) now keeps its own sizes. Teach it once after switching; `export.sh`
+  and the guide say so. `koi-pond teach` lists the sizes per model.
+* **Two analyses of the same folder at once could garble the cache.** The nightly run plus one
+  started by hand would write the same files together. Now the second waits for the first.
+* **`install-timer.sh` now finds problems before the first night does.** It checks rsync on the
+  Pi, and that it can read the pond's logs as that user (is the pond installed, is it the right
+  user?), as well as the SSH key.
+* `koi-pond study off` with no study running no longer restarts the pond for nothing.
+* The PC-side files are read and written as UTF-8 whatever the PC's language settings.
+
 ## 2.5.3: study mode and GPU setup, round three
 
 * **Study pictures could be wiped the day after a study.** The higher picture limit (20,000) only
