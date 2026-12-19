@@ -275,7 +275,7 @@ ${B}Koi Pond is installed.${N}
      Teach it kids vs grown-ups:  koi-pond teach adult   then   koi-pond teach kid
      Weather badge location:      koi-pond weather   (set weather.place in koi-pond config)
   4. It goes dark 7pm-7am (a key or the mouse wakes it):
-        koi-pond night 20:00-06:30      koi-pond night off
+        koi-pond night 8pm-6:30am       koi-pond night off
      After 10 minutes with nobody around it dims:   koi-pond rest 20 | off
   5. Pick a scene (koi, bubbles, race, trains, bowling):
         koi-pond scene bubbles      koi-pond scene next
