@@ -131,6 +131,12 @@ def model_label(start):
     return name + (" (YOLO, trained here)" if cam.get("yolo") is True else "")
 
 
+def current_model(starts, labels=()):
+    """What the camera runs now: the model of the last start-up (else of the last picture)."""
+    timed = [s for s in starts if _num(s.get("ts"))]
+    return model_label(max(timed, key=lambda s: s["ts"])) if timed else (labels[-1] if labels else "unknown")
+
+
 def label_by_time(events, starts):
     """For each event, the detector of the session it happened in (the last start before it)."""
     marks = sorted((s["ts"], model_label(s)) for s in starts if _num(s.get("ts")))
@@ -154,6 +160,8 @@ class YoloDetector:
         self.device = device
         models_dir = Path(models_dir or Path(os.environ.get("KOI_VENV", Path.home() / "koi-gpu")) / "models")
         models_dir.mkdir(parents=True, exist_ok=True)
+        if Path(model).exists():           # a file of your own: keep its path from where you are
+            model = str(Path(model).resolve())
         here = os.getcwd()
         os.chdir(models_dir)              # (Ultralytics downloads the weights into the current folder)
         try:
@@ -199,11 +207,13 @@ def run_detector(detector, pictures, cache_path, batch=16, log=print):
                 answers = list(zip(part, detector(part)))
             except Exception:  # noqa: BLE001 - one bad picture: go one by one
                 answers = []
-                for p in part:
+                for p in (part if len(part) > 1 else []):
                     try:
                         answers += list(zip([p], detector([p])))
                     except Exception:  # noqa: BLE001 - cut short or corrupt: try again next time
                         broken.append(p.name)
+                if len(part) == 1:
+                    broken.append(part[0].name)
             for p, boxes in answers:
                 boxes = _boxes(boxes)
                 cache[p.name] = boxes
@@ -436,10 +446,9 @@ def analyse(data, detector=None, since=None, review=30, log=print):
             break
     # Pictures from different camera models (the stock one, then one trained here) can't share one
     # table: check the latest model's, and give the others one line each to compare against
+    # ("current" = what the camera runs now: the model of the last start-up, pictures or not)
     labels = label_by_time([e for e, _ in pictures], starts)
-    latest = max(range(len(pictures)), key=lambda i: pictures[i][0].get("ts") if _num(pictures[i][0].get("ts")) else 0,
-                 default=None)
-    current = labels[latest] if latest is not None else (model_label(starts[-1]) if starts else "unknown")
+    current = current_model(starts, labels)
     others = defaultdict(list)
     for pic, lab in zip(pictures, labels):
         if lab != current:
@@ -454,13 +463,14 @@ def analyse(data, detector=None, since=None, review=30, log=print):
                  and _num(e["config"]["datalog"].get("detection_floor", 0.15))] or [0.15])
     res["logged_down_to"] = floor
 
-    if pictures and detector is not None:
+    if detector is not None and (pictures or others):
         cache = run_detector(detector, pictures + [p for ps in others.values() for p in ps],
                              out / "cache.jsonl", log=log)
         res["other_models"] = []
         for lab, ps in sorted(others.items()):
             rows = sweep([(e, cache[p.name]) for e, p in ps if p.name in cache], 0)
             res["other_models"].append({"model": lab, "pictures": len(ps), "best": best_threshold(rows, floor)})
+    if pictures and detector is not None:
         trio = [(e, cache[p.name], p) for e, p in pictures if p.name in cache]
         pairs = [(e, ref) for e, ref, _ in trio]
         res["reference_model"] = detector.name
@@ -519,6 +529,9 @@ def analyse(data, detector=None, since=None, review=30, log=print):
                 drawn.append(f)
         if contact_sheet(drawn, rv / "000-overview.jpg"):
             res["review_pictures"] = len(drawn)
+    elif not pictures and others:
+        res["note"] = (f"No pictures from {current} yet (the camera's model changed): the line(s) below are "
+                       "from before. Run a study with pictures to check the new one.")
     elif not pictures:
         res["note"] = ("No camera pictures yet. Run a study with pictures on the Pi: "
                        "koi-pond study 14 --pictures")
@@ -598,10 +611,12 @@ def summary_text(res):
               f"misses {n['fn']} -> {b['fn']}, made-up {n['fp']} -> {b['fp']}).")
         elif b:
             w(f"The current threshold is already the best here (F1 {b['f1']:.2f}).")
-        ms = pe["missed_by_size"]
-        w("Found, by how big people look from the ceiling: " + ", ".join(
-            f"{k} {_f(v['recall'], pct=True)} ({v['found']}/{v['found'] + v['missed']})" for k, v in ms.items()
-            if v["found"] + v["missed"]))
+        ms = [f"{k} {_f(v['recall'], pct=True)} ({v['found']}/{v['found'] + v['missed']})"
+              for k, v in pe["missed_by_size"].items() if v["found"] + v["missed"]]
+        if ms:
+            w("Found, by how big people look from the ceiling: " + ", ".join(ms))
+        else:
+            w("The big detector saw nobody (sure of it) in these pictures, so there's nothing to score yet.")
         tp = res.get("people_on_timer_pictures")
         if tp and tp.get("recall") is not None:
             w(f"On the {tp['pictures']} pictures taken on a timer (not because the camera saw someone): "
@@ -649,6 +664,8 @@ def main(argv=None):
     ap.add_argument("--no-gpu-check", action="store_true", help="skip the pictures, just the log summary")
     ap.add_argument("--quiet", action="store_true", help="don't print the summary (the nightly run)")
     a = ap.parse_args(argv)
+    if a.since and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", a.since):
+        ap.error("--since wants a day like 2026-12-19")
     det = None
     if not a.no_gpu_check and camera_pictures(Path(a.data) / "logs", a.since):
         det = YoloDetector(a.model, a.device)

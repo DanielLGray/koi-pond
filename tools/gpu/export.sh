@@ -46,6 +46,7 @@ cat <<EOF
 Done: $out
 
 To try it on the Pi (keep the stock model's line in the config to go back):
+  ssh <user>@<pi-name>.local rm -rf koi-model        # (a model copied before would get in the way)
   scp -r "$out" <user>@<pi-name>.local:koi-model
   ssh <user>@<pi-name>.local
     sudo apt install imx500-tools

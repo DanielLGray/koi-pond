@@ -127,7 +127,7 @@ def main(argv=None):
     events = list(analyze.read_events(data / "logs"))
     starts = [e for e in events if e.get("type") == "session_start"]
     labels = analyze.label_by_time([e for e, _ in pictures], starts)
-    current = labels[-1] if labels else None
+    current = analyze.current_model(starts, labels)
     root = data / "train" / "dataset"
     yaml, counts = build_dataset(pictures, cache, root)
     print(f"Dataset: {counts.get('train', 0)} training pictures ({counts.get('train_people', 0)} people), "

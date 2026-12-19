@@ -22,9 +22,11 @@ fi
 
 host=${1:?usage: install-timer.sh <user>@<pi-name>.local [HH:MM]   or   --remove}
 at=${2:-03:30}
-pi=${host#*@}
-pi=${pi%%.*}
-[[ "$at" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || { echo "The time should look like 03:30"; exit 1; }
+# shellcheck source=tools/gpu/common.sh
+. "$here/common.sh"
+pi=$(pi_name "$host")
+[[ "$at" =~ ^([01]?[0-9]|2[0-3]):[0-5][0-9]$ ]] || { echo "The time should look like 03:30"; exit 1; }
+[ ${#at} -eq 4 ] && at="0$at"      # 4:30 -> 04:30
 
 echo "Checking that SSH reaches $host without a password..."
 if ! ssh -o BatchMode=yes -o ConnectTimeout=15 "$host" true 2>/dev/null; then
@@ -38,8 +40,6 @@ mkdir -p "$unit_dir"
 cat > "$unit_dir/$name.service" <<UNIT
 [Unit]
 Description=Copy the koi pond's logs from $host and check them on the GPU
-After=network-online.target
-Wants=network-online.target
 
 [Service]
 Type=oneshot
@@ -61,8 +61,9 @@ WantedBy=timers.target
 UNIT
 systemctl --user daemon-reload
 systemctl --user enable --now "$name.timer"
-if ! loginctl show-user "$USER" -p Linger 2>/dev/null | grep -q yes; then
-  loginctl enable-linger "$USER" 2>/dev/null || sudo loginctl enable-linger "$USER"
+me=${USER:-$(id -un)}
+if ! loginctl show-user "$me" -p Linger 2>/dev/null | grep -q yes; then
+  loginctl enable-linger "$me" 2>/dev/null || sudo loginctl enable-linger "$me"
 fi
 echo
 systemctl --user list-timers "$name.timer" --no-pager

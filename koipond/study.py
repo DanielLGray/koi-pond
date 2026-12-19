@@ -90,8 +90,13 @@ def apply(cfg, state, log_dir, now=None):
     if not st:
         return None
     lc = cfg["datalog"]
-    if now < st["until"] + KEEP_AFTER_DAYS * 86400 and float(lc.get("max_mb") or 0) <= 0:
-        lc["max_mb"] = budget_mb(log_dir)
+    if now < st["until"] + KEEP_AFTER_DAYS * 86400:
+        if float(lc.get("max_mb") or 0) <= 0:
+            lc["max_mb"] = budget_mb(log_dir)
+        # and its pictures: otherwise the next snapshot after the study (koi-pond snapshot) would
+        # prune them down to the usual 300 before they're copied or reported
+        if st.get("pictures"):
+            lc["snapshot_keep"] = max(int(lc.get("snapshot_keep", 300)), 20000)
     if not now < st["until"]:
         return None
     lc["detections_hz"] = 10.0

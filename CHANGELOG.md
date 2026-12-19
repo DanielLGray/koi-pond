@@ -1,5 +1,31 @@
 # Changelog
 
+## 2.5.3: study mode and GPU setup, round three
+
+* **Study pictures could be wiped the day after a study.** The higher picture limit (20,000) only
+  lasted while the study ran; afterwards the usual 300 applied, so the next snapshot (even a
+  `koi-pond snapshot`) would prune the study's pictures before they were copied or reported. The
+  limit now stays up for the same 30 days as the extra log space.
+* **The GPU check now follows "the model the camera runs now"** (the last start-up), not the
+  model of the newest picture. Right after switching models it says there are no pictures from
+  the new one yet, and still shows the old model's line to compare against. Training compares
+  against the same model.
+* **A Pi given by its IP address got a data folder called "192"**, the same for every address. The
+  whole address is the folder name now (shared by `pull.sh`, `nightly.sh` and `install-timer.sh`).
+* **`nightly.sh` didn't pass on a custom `KOI_VENV`**, so the check downloaded the big detector a
+  second time into `~/koi-gpu`.
+* **The nightly timer referred to the system's network target**, which a user timer can't see
+  (a warning in the journal every night). It's gone; the timer runs at 03:30 anyway.
+* `koi-pond study` warns when nothing would be recorded (logging or the camera switched off),
+  or when a fixed `datalog.max_mb` will squeeze the study.
+* `analyze.py --model mine.pt` finds a model file given relative to where you are, `--since`
+  checks its date, and the summary says so plainly when the big detector saw nobody.
+* An unreadable picture on its own is tried once a night, not twice. A picture being written is
+  never pruned. `install-timer.sh` takes `4:30` as well as `04:30`, and works without `$USER`.
+* New: the whole GPU kit runs end to end in the tests (the real detector code, `analyze.py` and
+  `train.py` from the command line, and `nightly.sh` copying from a pretend Pi), with a
+  stand-in for Ultralytics.
+
 ## 2.5.2: more fixes
 
 * **The GPU check mixed camera models into one table.** After switching the AI Camera to a model

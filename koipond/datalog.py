@@ -318,7 +318,7 @@ class DataLog:
         budget = self.budget_mb() * 1024 * 1024
         open_now = {self.dir / f"{s}-{d}.jsonl" for s, (d, _) in self._open.items()}
         files = [p for p in self.dir.glob("*-????-??-??.jsonl*") if p not in open_now]
-        files += list((self.dir / "snapshots").glob("*"))
+        files += [p for p in (self.dir / "snapshots").glob("*") if ".part." not in p.name]   # (not one being written)
         found = [(_stat(p), p) for p in files]
         files = sorted((st[0], st[1], p) for st, p in found if st)
         total = sum(s for _, s, _ in files) + sum((_stat(p) or (0, 0))[1] for p in open_now)

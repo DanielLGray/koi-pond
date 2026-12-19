@@ -11,8 +11,9 @@
 set -euo pipefail
 
 host=${1:?usage: pull.sh <user>@<pi-name>.local [destination]}
-name=${host#*@}
-name=${name%%.*}
+# shellcheck source=tools/gpu/common.sh
+. "$(dirname "$0")/common.sh"
+name=$(pi_name "$host")
 dest=${2:-$HOME/koi-pond-data/$name}
 state=${KOI_PI_STATE:-/var/lib/koi-pond}
 config=${KOI_PI_CONFIG:-/etc/koi-pond/config.toml}

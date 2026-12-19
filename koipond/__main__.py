@@ -99,6 +99,16 @@ def main(argv=None):
                 print(f"Not started: {e}")
                 return 1
             print(study.describe(st))
+            cfg = config.load(args.config or config.DEFAULT_PATH)
+            if not cfg["datalog"]["enabled"]:
+                print("But logging is switched off (datalog.enabled = false): nothing will be recorded "
+                      "until it's on again (koi-pond config).")
+            if args.pictures and not cfg["camera"]["enabled"]:
+                print("But the camera is switched off (camera.enabled = false): there will be no pictures.")
+            mb = float(cfg["datalog"].get("max_mb") or 0)
+            if 0 < mb < study.budget_mb(state / "logs"):
+                print(f"Note: your config caps the logs at {mb:.0f} MB (datalog.max_mb), so the oldest logs will be "
+                      "deleted to make room. Set max_mb = 0 to let a study use up to 10% of the SD card.")
             return 0
         if args.cmd == "set-rest":
             from . import config

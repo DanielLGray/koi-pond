@@ -238,3 +238,25 @@ def test_each_camera_model_gets_its_own_numbers(tmp_path):
     assert "Also in these logs: stock.rpk, 20 pictures: best F1" in (tmp_path / "analysis" / "summary.txt").read_text()
     labels = analyze.label_by_time([{"ts": 0}, {"ts": switch + 1}, {}], [ev[0], ev[1]])
     assert labels == ["stock.rpk", "network.rpk (YOLO, trained here)", "stock.rpk"]
+
+
+@pytest.mark.parametrize("host,name", [("pi@koipond.local", "koipond"), ("koipond", "koipond"),
+                                       ("pi@192.168.1.50", "192.168.1.50"), ("me@raspberrypi", "raspberrypi")])
+def test_pi_folder_names(host, name):
+    import subprocess
+    out = subprocess.run(["bash", "-c", f". {ROOT}/tools/gpu/common.sh; pi_name {host}"],
+                         capture_output=True, text=True).stdout.strip()
+    assert out == name
+
+
+def test_just_switched_model_with_no_pictures_yet(tmp_path):
+    answers = make_study(tmp_path, n=20)
+    logs = tmp_path / "logs"
+    with open(logs / "events-2026-12-19.jsonl", "a") as f:
+        f.write(json.dumps({"type": "session_start", "ts": 1.9e9, "config": {
+            "camera": {"model": "/home/pi/koi-model/network.rpk", "yolo": True}}}) + "\n")
+    res = analyze.analyse(tmp_path, FakeDetector(answers), review=0, log=lambda *a: None)
+    assert res["camera_model"] == "network.rpk (YOLO, trained here)" and res["pictures"] == 0
+    assert res["other_models"][0]["pictures"] == 20
+    text = (tmp_path / "analysis" / "summary.txt").read_text()
+    assert "No pictures from network.rpk (YOLO, trained here) yet" in text and "Also in these logs" in text

@@ -325,3 +325,26 @@ def test_visitor_pictures_of_the_floor_are_half_size(tmp_path):
     q = d.pond_snapshot(pygame.Surface((640, 360)), "request")
     d.close()
     assert pygame.image.load(str(p)).get_size() == (320, 180) and pygame.image.load(str(q)).get_size() == (640, 360)
+
+
+def test_study_pictures_outlive_the_study(tmp_path, monkeypatch):
+    fake_disk(monkeypatch, 128)
+    study.start(tmp_path, 2, True, now=1.8e9)
+    cfg = config.load("/nonexistent")
+    study.apply(cfg, tmp_path, tmp_path / "logs", now=1.8e9 + 5 * 86400)     # ended 3 days ago
+    assert cfg["datalog"]["snapshot_keep"] >= 20000 and not cfg["datalog"]["snapshots"]
+    cfg = config.load("/nonexistent")
+    study.apply(cfg, tmp_path, tmp_path / "logs", now=1.8e9 + 40 * 86400)
+    assert cfg["datalog"]["snapshot_keep"] == 300
+
+
+def test_study_warns_when_nothing_would_be_logged(tmp_path, monkeypatch, capsys):
+    from koipond import __main__ as cli
+
+    monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
+    p = tmp_path / "c.toml"
+    p.write_text("[datalog]\nenabled = false\n[camera]\nenabled = false\n")
+    monkeypatch.setattr(sys, "argv", ["koipond", "--config", str(p), "study", "3", "--pictures"])
+    assert cli.main() == 0
+    out = capsys.readouterr().out
+    assert "Study mode: on" in out and "logging is switched off" in out and "camera is switched off" in out

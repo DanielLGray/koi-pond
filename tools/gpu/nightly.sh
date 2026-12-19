@@ -9,10 +9,12 @@ set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 host=${1:?usage: nightly.sh <user>@<pi-name>.local}
-name=${host#*@}
-name=${name%%.*}
+# shellcheck source=tools/gpu/common.sh
+. "$(dirname "$0")/common.sh"
+name=$(pi_name "$host")
 dest=${KOI_DATA:-$HOME/koi-pond-data/$name}
 venv=${KOI_VENV:-$HOME/koi-gpu}
+export KOI_VENV=$venv      # (analyze.py keeps the detector's weights in $KOI_VENV/models)
 mkdir -p "$dest"
 logf="$dest/nightly.log"
 
