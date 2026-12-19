@@ -1,5 +1,45 @@
 # Changelog
 
+## 2.3.0: resting, night hours, log space for a big SD card
+
+* **Resting when nobody's around.** After 10 minutes with nobody seen and no key or mouse touched,
+  the picture slowly dims to 30% and drops to 10 frames a second, so the Pi isn't running flat out
+  for an empty room. It wakes in about a third of a second when the camera sees someone, a key is
+  pressed or the mouse moves. `koi-pond rest 20` / `koi-pond rest off` change it.
+  * A single twitch of a mouse on a shiny floor doesn't wake it; a hand moving it does.
+  * A "person" who hasn't moved at all for the whole rest time (usually a coat on a chair) doesn't
+    keep it awake.
+  * The floor test pattern and `koi-pond teach` never rest, and `koi-pond scene/mode/teach` wake it.
+  * The dimming is slow on purpose: a sudden change of the whole picture could look like movement
+    to the camera's motion fallback and wake it straight back up.
+* **Night hours** (off unless you set them): `koi-pond night 21:30-07:00`. The projector shows
+  black; a grown-up can still wake it with the keyboard or mouse. People walking past don't, unless
+  `rest.night_wakes = true`. Night hours wait until the Pi has set its clock from the internet.
+* **Log space sized to the SD card.** Logs now keep 6 months in up to 2% of the card (about 2.5 GB
+  on a 128 GB card, between 200 MB and 4 GB), instead of 200 MB / 30 days. They also give way if
+  the card ever gets within 1 GB of full. Updating changes configs that still have the old
+  200 MB / 30 day lines (a copy of the old file is kept as `config.toml.before-2.3`) and adds the
+  new `[rest]` section with its notes. `koi-pond doctor` shows the log space, the clock and time zone.
+* `koi-pond stats` shows the hours spent awake, resting, in night hours and with the projector off.
+  Resting frames no longer count towards the frame-rate figures, so they don't look like the Pi
+  struggling.
+
+Bugs found and fixed:
+
+* **Projector off at boot: a restart every 5 seconds, all night.** With no display the pond
+  exited, systemd started it again 5 seconds later, and each try wrote to the journal on the SD
+  card. It now waits quietly for the projector (still checking in with the watchdog) and starts
+  3 seconds after it's switched on.
+* **Projector switched off while running.** The pond kept drawing at full speed into nothing. It
+  now notices within about 4 seconds (two readings in a row, so a projector blinking while it
+  changes inputs doesn't count), stops drawing, and when the projector comes back restarts itself
+  so the projector gets a fresh video mode. Before, some projectors stayed on "no signal".
+* **Losing the screen mid-run crashed with a traceback.** It's now handled like any "no display".
+* **A list where a word belongs crashed the config loader.** `surface = ["hardwood"]` or
+  `profile = ["pi4"]` stopped the pond from starting at all (a restart loop). Now it's reported
+  and the default is used, like any other mistake. Found by fuzzing the config with the new settings.
+* `koi-pond config` listed each mistake twice.
+
 ## 2.2.3: long-running reliability
 
 The focus this time was what goes wrong after days on its own. I simulated:

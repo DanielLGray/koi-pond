@@ -31,7 +31,8 @@ _NUMBERS = {"ts", "runtime_s", "dwell_s", "calm_s", "max_feeding", "max_speed", 
             "target_fps", "window_s", "slow_frames", "seconds", "presses", "size_med", "size_lo", "size_hi",
             "size_n", "rms_error_px", "dots_seen", "contrast", "adult_threshold", "old", "new", "temp", "ms",
             "fails", "samples", "size", "threshold", "r", "cls", "code"}
-_TABLES = {"sys", "camera", "frame_ms", "work_ms", "input", "log", "config", "calibration", "gauges", "counters"}
+_TABLES = {"sys", "camera", "frame_ms", "work_ms", "input", "log", "config", "calibration", "gauges", "counters",
+           "rest"}
 _TEXT = {"type", "level", "msg", "logger", "scene", "reason", "kind", "mode", "what", "place", "error", "status"}
 
 
@@ -49,7 +50,7 @@ def clean(r):
         if (k in _NUMBERS and not _num(v)) or (k in _TABLES and not isinstance(v, dict)) or \
                 (k in _TEXT and not isinstance(v, str)) or (k == "sid" and not isinstance(v, str)):
             del r[k]
-    for k in ("frame_ms", "work_ms", "log", "input", "sys", "camera", "counters"):
+    for k in ("frame_ms", "work_ms", "log", "input", "sys", "camera", "counters", "rest"):
         if k in r:   # tables of numbers (plus the camera's status words and the under-voltage flag)
             r[k] = {kk: vv for kk, vv in r[k].items()
                     if _num(vv) or (kk == "status" and isinstance(vv, str)) or (kk == "undervolt" and isinstance(vv, bool))}
@@ -117,6 +118,7 @@ class _Metrics:
         self.cam_errors = 0
         self.scene_s = Counter()
         self.play = Counter()
+        self.rest = Counter()
 
     def add(self, m):
         self.n += 1
@@ -162,6 +164,7 @@ class _Metrics:
         if _num(m.get("window_s")):
             self.scene_s[m.get("scene", "koi") if isinstance(m.get("scene", "koi"), str) else "?"] += m["window_s"]
         self.play.update(m.get("input") or {})
+        self.rest.update({k: v for k, v in (m.get("rest") or {}).items() if v > 0})
 
 
 def _median(xs):
@@ -214,7 +217,7 @@ def summarise(log_dir, days=7):
                 cam_status[str(r.get("status")).split(":")[0]] += 1
             elif t == "calibration":
                 calibrations.append(r)
-            elif t == "no_display":
+            elif t == "no_display" or (t == "projector" and r.get("on") is False):
                 no_display += 1
             elif t == "snapshot":
                 snapshots += 1
@@ -279,6 +282,7 @@ def summarise(log_dir, days=7):
         "fps_drops": sum(1 for f in fps_changes if f.get("new", 0) < f.get("old", 0)),
         "fps_drops_by_scene": dict(Counter(f.get("scene") for f in fps_changes if f.get("new", 0) < f.get("old", 0))),
     }
+    out["rest"] = {k: round(v / 3600, 1) for k, v in M.rest.most_common()}
     temps = list(M.temps)
     out["health"] = {
         "temp_c_median": _median(temps),
@@ -499,6 +503,10 @@ def format_text(s):
           f"{perf['fps_worst_10pct']}, below 90% of target: {perf['below_90pct_of_target_pct']}% of the time")
         w(f"           frame p95 {perf['frame_p95_ms_median']} ms, max {perf['frame_max_ms']} ms, slow frames "
           f"{perf['slow_frames_pct']}%, work ms {perf['work_ms_median']}")
+    if s.get("rest"):
+        names = {"awake": "awake", "resting": "resting (dimmed)", "night": "night (dark)",
+                 "projector_off": "projector off"}
+        w("Hours      " + ", ".join(f"{names.get(k, k)} {v} h" for k, v in s["rest"].items()))
     w(f"Health     temp median {h['temp_c_median']} C / max {h['temp_c_max']} C, throttling: "
       f"{', '.join(h['throttle_flags']) or 'none'}, min free RAM {h['mem_avail_mb_min']} MB, "
       f"process RSS max {h['rss_mb_max']} MB, CPU {h['cpu_pct_median']}%")

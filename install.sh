@@ -122,6 +122,20 @@ main() {
       $SUDO sed -i.koi-backup -E 's/^(width|height|fps) = /# &/' "$CONF_DIR/config.toml"
       say "Updated it for hardware profiles (old copy: $CONF_DIR/config.toml.koi-backup)"
     fi
+    # Configs from before v2.3 pinned the logs to 200 MB / 30 days: size them to the SD card
+    # instead - unless those lines were changed by hand.
+    if grep -qx 'max_mb = 200            # and keep the whole log folder under this size' "$CONF_DIR/config.toml"; then
+      $SUDO sed -i.before-2.3 -E \
+        -e 's/^keep_days = 30          # delete logs older than this$/keep_days = 180         # delete logs older than this/' \
+        -e 's/^max_mb = 200            # and keep the whole log folder under this size$/max_mb = 0              # keep the whole log folder under this size; 0 = 2% of the SD card/' \
+        "$CONF_DIR/config.toml"
+      say "Log space now sized to your SD card (old copy: $CONF_DIR/config.toml.before-2.3)"
+    fi
+    if ! grep -q '^\[rest\]' "$CONF_DIR/config.toml"; then   # new in v2.3: add it, with its notes
+      { echo; sed -n '/^\[rest\]/,/^\[/{/^\[rest\]/p;/^\[/!p;}' "$PREFIX/config.example.toml"; } |
+        $SUDO tee -a "$CONF_DIR/config.toml" >/dev/null
+      say "Added the [rest] settings (rest when nobody's around, night hours) to your config"
+    fi
   fi
   $SUDO install -d -o "$RUN_USER" -g "$RUN_GROUP" -m 755 "$STATE_DIR"
 

@@ -295,15 +295,26 @@ class DataLog:
         self._prune()
         self._prune_snapshots()
 
+    RESERVE = 1024 ** 3   # always leave this much of the SD card free
+
+    def budget_mb(self):
+        return budget_mb(self.cfg, self.dir)
+
     def _prune(self):
-        keep_days = float(self.cfg.get("keep_days", 30))
-        budget = float(self.cfg.get("max_mb", 200)) * 1024 * 1024
+        keep_days = float(self.cfg.get("keep_days", 180))
+        budget = self.budget_mb() * 1024 * 1024
         open_now = {self.dir / f"{s}-{d}.jsonl" for s, (d, _) in self._open.items()}
         files = [p for p in self.dir.glob("*-????-??-??.jsonl*") if p not in open_now]
         files += list((self.dir / "snapshots").glob("*"))
         found = [(_stat(p), p) for p in files]
         files = sorted((st[0], st[1], p) for st, p in found if st)
         total = sum(s for _, s, _ in files) + sum((_stat(p) or (0, 0))[1] for p in open_now)
+        try:   # the card filling up with other things: give way, so the system always has room
+            free = shutil.disk_usage(self.dir).free
+        except OSError:
+            free = None
+        if free is not None and free < self.RESERVE:
+            budget = min(budget, max(0, total - (self.RESERVE - free)))
         cutoff = time.time() - keep_days * 86400
         for mtime, size, p in files:
             if mtime < cutoff or total > budget:
@@ -344,6 +355,21 @@ class DataLogHandler(logging.Handler):
 
 
 # ---------------------------------------------------------------------------- measurements
+def budget_mb(cfg, log_dir):
+    """datalog.max_mb, or with 0 ("auto") 2% of the SD card: 200 MB to 4 GB (~2.5 GB on 128 GB)."""
+    mb = float(cfg.get("max_mb", 0) or 0)
+    if mb > 0:
+        return mb
+    d = Path(log_dir)
+    while not d.exists() and d != d.parent:   # (before the first run the folder may not exist yet)
+        d = d.parent
+    try:
+        total = shutil.disk_usage(d).total / (1024 * 1024)
+    except OSError:
+        return 200.0
+    return max(200.0, min(4000.0, 0.02 * total))
+
+
 class FrameStats:
     """Frame timings for one metrics window."""
 
@@ -368,9 +394,12 @@ class FrameStats:
         if not n:
             return {"frames": 0, "fps": 0.0}
         pick = lambda q: round(f[min(n - 1, int(q * n))], 1)  # noqa: E731
+        # Over the time actually spent drawing at full speed: resting frames aren't counted, so a
+        # window that was half resting doesn't look like the Pi struggling
+        secs = min(window_s, sum(f) / 1000.0) if sum(f) > 0 else window_s
         return {
             "frames": n,
-            "fps": round(n / max(window_s, 1e-6), 1),
+            "fps": round(n / max(secs, 1e-6), 1),
             "frame_ms": {"p50": pick(0.5), "p95": pick(0.95), "max": round(f[-1], 1)},
             "work_ms": {"update": round(self.work[0] / n, 2), "draw": round(self.work[1] / n, 2),
                         "present": round(self.work[2] / n, 2)},

@@ -115,6 +115,16 @@ units = "auto"            # "auto" (F and mph in the US), "imperial" or "metric"
 refresh_minutes = 15
 size = 1.0
 
+[rest]
+# Nobody around: after this long with nobody seen and no key or mouse touched, the picture dims
+# and the frame rate drops, so the Pi isn't working flat out for an empty room. Anything the
+# camera sees, any key and any mouse movement wakes it in a fraction of a second.
+after_minutes = 10.0      # 0 = never rest
+brightness = 0.3          # how bright while resting (0 = dark)
+fps = 10                  # frame rate while resting
+night = ""                # e.g. "22:30-07:00": dark at night; a key or the mouse still wakes it
+night_wakes = false       # true: people the camera sees wake it at night too
+
 [debug]
 overlay = false         # draw detection circles + fps on the floor
 log_detections = false  # print detections to the log (koi-pond logs)
@@ -129,5 +139,6 @@ detection_floor = 0.15  # also log detections weaker than camera.threshold (show
 snapshots = false       # save a camera image every snapshot_minutes while someone's there (privacy: off)
 snapshot_minutes = 10.0
 snapshot_keep = 300     # keep at most this many images
-keep_days = 30          # delete logs older than this
-max_mb = 200            # and keep the whole log folder under this size
+keep_days = 180         # delete logs older than this
+max_mb = 0              # keep the whole log folder under this size; 0 = 2% of the SD card
+                        # (at least 200 MB, at most 4 GB: about 2.5 GB on a 128 GB card)

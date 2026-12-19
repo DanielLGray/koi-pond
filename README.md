@@ -114,6 +114,40 @@ second. The camera runs in its own process on a separate CPU core. If the camera
 restarted and the scene carries on. The software detects which Pi it's on, so a Pi 3A+ still works
 with lighter settings (960×540, 30 fps).
 
+## Resting and night hours
+
+When nobody has been seen and no key or mouse has been touched for 10 minutes, the pond rests.
+The picture slowly dims to 30% over about 15 seconds and drops to 10 frames a second. The fish
+keep swimming, so it never looks frozen. That keeps a Pi 4 from running hot all day for an empty
+room. It wakes in about a third of a second when the camera sees someone (or a pet it's looking
+for), a key is pressed, or the mouse is moved. A twitch of a mouse on a shiny floor doesn't count.
+Neither does a "person" who hasn't moved at all for the whole 10 minutes, which is usually a coat
+on a chair.
+
+```
+koi-pond rest            # what it's set to, and what it's doing now
+koi-pond rest 20         # rest after 20 minutes instead
+koi-pond rest off        # never rest
+```
+
+**Night hours** are off unless you set them. During them the projector shows black, so a dark
+room stays dark. A grown-up can still wake it with the keyboard or mouse, for as long as the rest
+time. People walking past don't wake it, unless you set `rest.night_wakes = true`.
+
+```
+koi-pond night 21:30-07:00
+koi-pond night off
+```
+
+Night hours use the Pi's clock and time zone. The Pi has no battery clock, so until it has been on
+the internet after a boot it doesn't know the time, and night hours wait until it does. Set the time
+zone with `sudo raspi-config` (Localisation Options). `koi-pond doctor` shows both.
+
+**Switching the projector off** while the pond runs is fine. It notices within a few seconds, stops
+drawing and waits. When the projector comes back, the pond restarts by itself (about 10 seconds) so
+the projector gets a fresh picture. If the projector is off when the Pi boots, the pond waits for
+it quietly instead of restarting over and over.
+
 ## Hardware
 
 | Part | Notes |
@@ -210,6 +244,8 @@ settings too, and only runs apt if a package is missing.
 |---|---|
 | `koi-pond scene [name]` | Show or switch the scene: `koi`, `bubbles`, `race`, `trains`, `bowling`, or `next`. |
 | `koi-pond mode [auto\|kid\|adult]` | Who's playing. `auto` lets the camera tell kids from grown-ups. |
+| `koi-pond rest [minutes\|off]` | Dim and slow down after this long with nobody around (default 10 minutes). |
+| `koi-pond night [21:30-07:00\|off]` | Dark during these hours; a key or the mouse still wakes it. |
 | `koi-pond teach adult\|kid` | Measure how big a grown-up and a kid look from your ceiling (20 s each). |
 | `koi-pond pair-mouse` | Pair a Bluetooth mouse. |
 | `koi-pond weather [place]` | Check the badge's weather, and where it thinks you are. |
@@ -237,6 +273,7 @@ These are the ones you're most likely to change:
 * `floor.surface`: `hardwood` (the default), `dark`, `light` or `white`. It sets the backdrop, rims,
   line thickness and colours for what you project onto (see above).
 * `input.*`: `kid_proof`, `mouse_rotate`, `mouse_speed`, `effects_per_second` (see Mouse and keyboard).
+* `rest.*`: `after_minutes`, `brightness`, `fps`, `night` and `night_wakes` (see Resting and night hours).
 * `people.*` and `weather.*`: the kid/grown-up split, how big the grown-ups' koi get, and the
   weather badge's place, units and size.
 * `display.profile`: `auto` picks settings for your Pi. A Pi 4 gets 1280×720, up to 60 fps,
@@ -269,11 +306,16 @@ The pond keeps its own logs in `/var/lib/koi-pond/logs`. Nothing leaves the Pi.
   mouse sessions, keyboard mashing (how long, how many keys), mode changes, lessons, weather
   fetches, camera status changes, and every warning and error with its traceback.
 * **Metrics every 15 s:** frame rate and frame-time percentiles, CPU temperature, under-voltage and
-  throttling flags, memory, CPU use, camera and detection rates, and keys, clicks and wheel turns.
+  throttling flags, memory, CPU use, camera and detection rates, keys, clicks and wheel turns, and
+  how long it spent awake, resting, in night hours and with the projector off.
 * **Detections:** raw camera detections, including ones just below the threshold, so the threshold
   can be tuned from real data.
 
-The logs rotate daily, are gzipped, and are capped at 200 MB / 30 days. Camera images are off
+The logs rotate daily and are gzipped. They're kept for 6 months (`datalog.keep_days = 180`), in at
+most 2% of the SD card: about 2.5 GB on a 128 GB card, 650 MB on a 32 GB card, never less than
+200 MB or more than 4 GB (`datalog.max_mb = 0` means "size it to the card"; set a number of MB to
+choose yourself). The oldest go first when the space is used up, and the logs also give way if the
+card ever gets within 1 GB of full. `koi-pond doctor` shows how much they use. Camera images are off
 unless you turn on `datalog.snapshots` or run `koi-pond snapshot`. Run `koi-pond stats` for a summary
 with suggestions. If you want help tuning, run `koi-pond report` and share the file it makes.
 [docs/DATA.md](docs/DATA.md) lists every field.
@@ -304,8 +346,9 @@ IMX500 sensor ──boxes──▶ camera process ──pipe──▶ homography
 
 ## Troubleshooting
 
-* **Nothing on the projector.** Check `koi-pond logs`. "No display" means the projector was off or
-  unplugged, and the service retries every 5 s. On a Pi 4, `koi-pond doctor` lists both micro-HDMI
+* **Nothing on the projector.** Check `koi-pond logs`. "No connected projector - waiting" means the
+  projector is off or unplugged; the pond starts as soon as it's on. If it's dark only at certain
+  times, check `koi-pond night`. On a Pi 4, `koi-pond doctor` lists both micro-HDMI
   ports and which one is connected. The app finds the right one by itself. If the picture still never
   appears, reinstall with `KOI_HDMI=1920x1080@60` (add `KOI_HDMI_PORT=HDMI-A-2` if you're on the
   second port) and reboot.

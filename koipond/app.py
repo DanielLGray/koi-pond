@@ -336,9 +336,22 @@ def run(args):
     frame = 0
     visitors = 0
     now = 0.0  # the scenes' own clock (sum of frame steps): consistent in live, demo and test runs
+    notifier = Notifier()
     try:
+        from .display import connected_outputs, will_use_kms
+        from .rest import ProjectorWatch, Rest, wait_for_projector
+
+        if will_use_kms(args.windowed, headless) and not connected_outputs():
+            # Projector off at start-up: wait here instead of exiting and being restarted every
+            # 5 s all night (each restart writing to the journal on the SD card)
+            dlog.event("no_display", error="no connected projector - waiting")
+            if not wait_for_projector(connected_outputs, time.sleep, lambda: not running,
+                                      lambda: notifier.send("WATCHDOG=1", "STATUS=waiting for the projector")):
+                return 0    # stopped while waiting
+            time.sleep(3.0)   # give the projector a moment to settle on a video mode
         display = Display(size, windowed=args.windowed, flip_x=dc["flip_x"], flip_y=dc["flip_y"],
                           headless=headless)
+        watch = ProjectorWatch(*display.output) if display.output else None
         seed = cfg["pond"]["seed"] or None
         scenes = SceneManager(size, cfg, seed, dlog, first)
         unit = min(size) / 540.0      # the tuning below was done on a 960x540 picture
@@ -445,27 +458,42 @@ def run(args):
             elif kind_ == "admin_open":
                 dlog.event("admin_menu")
 
-        notifier = Notifier()
+        from .weather import clock_trusted
+
+        rest = Rest(cfg["rest"], clock_ok=clock_trusted)
+        rest_s = {}
+        inputs = {pygame.KEYDOWN, pygame.MOUSEBUTTONDOWN, pygame.MOUSEWHEEL}
+        moved = 0.0   # recent mouse movement in pixels, fading: a mouse on a shiny floor can twitch
+                      # by itself now and then, but a hand moves it steadily
         notifier.send("READY=1")
         last_ping = -1e9
         while running:
             if time.monotonic() - last_ping >= 5.0:     # systemd's watchdog: "still drawing"
                 last_ping = time.monotonic()
-                notifier.send("WATCHDOG=1", f"STATUS={scenes.scene.name}, {fps} fps, {kinds.mode} mode")
-            frame_ms = (1000.0 / fps) if headless else float(clock.tick(fps))
+                notifier.send("WATCHDOG=1", f"STATUS={scenes.scene.name}, {fps} fps, {kinds.mode} mode, {rest.state}")
+            draw_fps = rest.fps(fps)
+            frame_ms = (1000.0 / draw_fps) if headless else float(clock.tick(draw_fps))
             dt = min(frame_ms / 1000.0, 0.1)
             now += dt
+            rest_s[rest.state] = rest_s.get(rest.state, 0.0) + frame_ms / 1000.0
             scene = scenes.scene
+            touched = False
+            moved *= 0.5 ** (frame_ms / 300.0)
             for ev in pygame.event.get():
                 if ev.type == pygame.QUIT:
                     running, reason = False, "quit"
                 else:
+                    if ev.type == pygame.MOUSEMOTION:
+                        rel = getattr(ev, "rel", (0, 0))
+                        moved += abs(rel[0]) + abs(rel[1])
+                    touched = touched or ev.type in inputs or moved > 12
                     for a in inter.handle(ev, now):
                         act(a)
             for a in inter.tick(dt, now):
                 act(a)
             if flags["scene_file"]:     # koi-pond scene / mode / teach
                 flags["scene_file"] = False
+                touched = True          # someone asked for something: let them see it
                 wanted = read_scene_file(state)
                 if wanted:
                     scenes.switch(wanted, "request")
@@ -540,30 +568,60 @@ def run(args):
             scene.audience = kinds.audience()
             scene.pointer = (pv.x, pv.y) if pv is not None else None
 
+            # Resting, night, projector off
+            mono = time.monotonic() if not headless else now
+            if watch:
+                c = watch.poll(mono)
+                if c is False:
+                    rest.projector_off = True
+                    dlog.event("projector", on=False)
+                    log.info("Projector switched off (or unplugged)")
+                elif c is True:
+                    # Restart for a fresh video mode: some projectors stay blank on the old one
+                    dlog.event("projector", on=True)
+                    log.info("Projector back on - restarting to set the video mode afresh")
+                    running, reason = False, "projector_on"
+            # Someone there - unless they haven't moved at all for longer than the rest time: that's
+            # more likely a coat on a chair the camera takes for a person, or someone asleep
+            seen = any(p.cls != POINTER and (rest.after <= 0 or now - p.still_since < rest.after) for p in people)
+            # (a lesson, or the test pattern while someone up a ladder focuses the projector: stay on)
+            change = rest.update(dt, mono, seen, touched or lesson is not None or scene.name == "test")
+            if change:
+                log.info("Rest: %s -> %s", *change)
+                dlog.event("rest", state=change[1], previous=change[0], scene=scene.name)
+            dark = rest.dark   # night / projector off: nothing to work out or draw
+
             t0 = time.perf_counter()
-            scenes.tick(dt)
-            scene.update(dt, people, now)
-            if scene.toast:
-                inter.toast.show(*scene.toast)
-                scene.toast = None
-            if badge:
-                anchors = [p for p in people if p.kind == "adult" and p.cls != POINTER]
-                badge.update(dt, anchors, wc["show"] == "always" or kinds.mode == "adult")
+            if not dark:
+                scenes.tick(dt)
+                scene.update(dt, people, now)
+                if scene.toast:
+                    inter.toast.show(*scene.toast)
+                    scene.toast = None
+                if badge:
+                    anchors = [p for p in people if p.kind == "adult" and p.cls != POINTER]
+                    badge.update(dt, anchors, wc["show"] == "always" or kinds.mode == "adult")
             t1 = time.perf_counter()
-            scene.draw(display.canvas)
-            if badge:
-                badge.draw(display.canvas, weather.current(), time.time())
-            inter.draw(display.canvas, now, kinds.mode)
-            scenes.draw_fade(display.canvas)
             status = shared.snapshot()[2] if worker else ("demo" if demo else "off")
-            if debug:
-                _overlay(display.canvas, people, status, clock.get_fps(), mapper.calibrated, scene, now)
+            if dark:
+                display.canvas.fill((0, 0, 0))
+            else:
+                scene.draw(display.canvas)
+                if badge:
+                    badge.draw(display.canvas, weather.current(), time.time())
+                rest.dim_canvas(display.canvas)
+                inter.draw(display.canvas, now, kinds.mode)
+                scenes.draw_fade(display.canvas)
+                if debug:
+                    _overlay(display.canvas, people, status, clock.get_fps(), mapper.calibrated, scene, now)
             t2 = time.perf_counter()
             display.present()
             t3 = time.perf_counter()
-            frames.add(frame_ms, (t1 - t0) * 1000, (t2 - t1) * 1000, (t3 - t2) * 1000)
+            full = rest.state == "awake" and rest.level > 0.99
+            if full:   # (resting frames are slow on purpose: they'd look like the Pi struggling)
+                frames.add(frame_ms, (t1 - t0) * 1000, (t2 - t1) * 1000, (t3 - t2) * 1000)
             window.add(people, scene)
-            change = governor.feed(frame_ms, (t2 - t0) * 1000)
+            change = governor.feed(frame_ms, (t2 - t0) * 1000) if full else None
             if change:
                 old, fps, why = change
                 log.info("Frame rate %d -> %d fps (%s)", old, fps, why)
@@ -590,7 +648,7 @@ def run(args):
                     window_s=round(span, 1), target_fps=fps, scene=scene.name,
                     **frames.summary(span), **window.summary(), visitors_total=visitors,
                     counters={k: v - prev_counters.get(k, 0) for k, v in scene.counters.items()},
-                    input=inter.take_stats(), mode=kinds.mode,
+                    input=inter.take_stats(), mode=kinds.mode, rest={k: round(v, 1) for k, v in rest_s.items()},
                     weather=None if weather is None else bool(weather.current()),
                     camera={"status": status, "fps": round(d_cam["frames"] / span, 1),
                             "inference_hz": round(d_cam["inferences"] / span, 1),
@@ -599,6 +657,7 @@ def run(args):
                     log={"dropped": dlog.dropped, "write_errors": dlog.write_errors},
                 )
                 prev_cam, prev_counters = cam, dict(scene.counters)
+                rest_s = {}
                 frames.reset()
                 window = _Window()
                 last_metrics = t_now

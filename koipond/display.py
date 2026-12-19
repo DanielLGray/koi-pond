@@ -12,6 +12,14 @@ class DisplayError(RuntimeError):
     pass
 
 
+def will_use_kms(windowed, headless):
+    """Will Display draw straight to the screen (no desktop)? Only then do connectors matter."""
+    return (not headless and not windowed and not os.environ.get("DISPLAY")
+            and not os.environ.get("WAYLAND_DISPLAY")
+            and os.environ.get("SDL_VIDEODRIVER", "kmsdrm").lower() == "kmsdrm"
+            and os.path.isdir("/sys/class/drm"))
+
+
 def connected_outputs(sys_drm="/sys/class/drm"):
     """[(card index, connector name)] for every connected display, HDMI first.
 
@@ -36,6 +44,7 @@ def connected_outputs(sys_drm="/sys/class/drm"):
 class Display:
     def __init__(self, size, windowed=False, flip_x=False, flip_y=False, headless=False):
         os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
+        self.output = None   # (card, connector) when drawing straight to an HDMI port
         if headless:
             os.environ["SDL_VIDEODRIVER"] = "dummy"
         elif not windowed and not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
@@ -43,6 +52,7 @@ class Display:
             outs = connected_outputs()
             if outs:
                 card, conn = outs[0]
+                self.output = (card, conn)
                 os.environ.setdefault("SDL_KMSDRM_DEVICE_INDEX", str(card))
                 log.info("Display output: %s on /dev/dri/card%d", conn, card)
             else:
@@ -113,7 +123,10 @@ class Display:
                 self.screen.blit(src, (0, 0))
             else:
                 pg.transform.scale(src, self.screen.get_size(), self.screen)
-        pg.display.flip()
+        try:
+            pg.display.flip()
+        except pg.error as e:   # the screen went away under us (projector unplugged, driver reset)
+            raise DisplayError(f"Lost the display ({e})") from e
 
     def close(self):
         self.pg.display.quit()

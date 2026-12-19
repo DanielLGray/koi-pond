@@ -26,7 +26,9 @@ It contains logs, config, calibration, stats and system info, but **no images** 
 * **Never blocks the animation.** Records go into a queue. A background thread writes them in batches
   every 10 s. The events file is fsync'd, because it matters most after a crash.
 * **Bounded disk use.** There is one file per stream per day, gzipped when the day ends. Anything
-  older than `keep_days` is deleted, and the oldest files go first once the folder passes `max_mb`.
+  older than `keep_days` (180) is deleted, and the oldest files go first once the folder passes
+  `max_mb`. With `max_mb = 0` (the default) that's 2% of the SD card, between 200 MB and 4 GB: about
+  2.5 GB on a 128 GB card. If the card ever gets within 1 GB of full, the logs give way too.
   Snapshots are capped at `snapshot_keep`.
 * **Crash detection.** A `.running` marker is written at start and removed at a clean exit. If it's
   still there at the next start, a `previous_session_unclean` event is logged (power cut, kernel
@@ -54,7 +56,7 @@ Older days end in `.jsonl.gz`.
 | type | fields |
 |---|---|
 | `session_start` | `profile` (pi4 / pi3 / …), `ram_mb`, `camera_mode` (process / thread), `version`, `commit`, `python`, `pygame`, `sdl`, `numpy`, `picamera2`, `os`, `kernel`, `model`, `boot_id`, `uptime_s`, `clock_synced`, `config` (full effective config), `display` {driver, output, canvas, mode}, `calibration` {created, rms_error_px, dots_seen}, `camera` ("ai"/"motion"/"off"), `demo`, `headless`, `people_mode` (auto / kid / adult), `adult_threshold`, `console_muted`, `weather` |
-| `session_end` | `reason` (signal / quit / frames / error), `frames`, `runtime_s`, `visitors`, `dropped` |
+| `session_end` | `reason` (signal / quit / frames / error / no_display / camera_stalled / projector_on), `frames`, `runtime_s`, `visitors`, `dropped` |
 | `scene` | `name`, `reason` (start / request / input / playlist), `build_ms` |
 | `previous_session_unclean` | `previous_sid` |
 | `fps_change` | `old`, `new`, `reason` ("too slow" / "headroom"), `scene`. The adaptive frame rate stepping down or back up |
@@ -70,7 +72,9 @@ Older days end in `.jsonl.gz`.
 | `camera_status` | `status` ("starting camera", "ai", "motion", "camera error: …", "fallback to motion: …"), `detector` |
 | `calibration` | `ok`, `ai`, `rms_error_px`, `dots_seen`, `contrast` (projector white vs the unlit floor, as the camera sees it; under 6:1 is too bright a room), `created` or `error` |
 | `snapshot` | `kind` (camera/pond), `file`, `reason`, plus `det` (camera) or `state` (pond: every fish, person, pad) |
-| `no_display` | `error`. The projector was off or unplugged (logged at most every 10 min) |
+| `no_display` | `error`. The projector was off or unplugged at start-up (the pond waits for it), or the screen was lost mid-run |
+| `projector` | `on` (true / false). The projector was switched off or unplugged while running (nothing is drawn), or came back (the pond then restarts for a fresh video mode) |
+| `rest` | `state` (awake / resting / night / projector_off), `previous`, `scene`. Logged on each change |
 | `log` | every WARNING/ERROR message: `level`, `logger`, `msg`, `exc` (traceback), `process` ("camera" if it came from the camera process) |
 
 ## Metrics (`metrics-*`)
@@ -85,8 +89,12 @@ Older days end in `.jsonl.gz`.
  "camera": {"status": "ai", "fps": 15.0, "inference_hz": 14.9, "points": 37, "errors": 0},
  "sys": {"temp_c": 61.2, "throttled": 0, "undervolt": false, "mem_avail_mb": 182,
          "rss_mb": 96.3, "cpu_pct": 71.0, "load1": 1.2},
- "log": {"dropped": 0, "write_errors": 0}}
+ "log": {"dropped": 0, "write_errors": 0}, "rest": {"awake": 9.0, "resting": 6.0}}
 ```
+
+* `rest` is the seconds in the window spent in each state: `awake`, `resting` (dimmed, slower),
+  `night` (dark during `rest.night`) and `projector_off`. Only full-speed frames count towards `fps`,
+  `frame_ms`, `slow_frames` and `work_ms`, so resting doesn't look like the Pi struggling.
 
 * `frame_ms` is the time between frames, and `slow_frames` counts frames over 50 ms. `work_ms` splits
   the time into simulation, drawing and sending the frame to the GPU.

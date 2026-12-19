@@ -141,3 +141,13 @@ def test_a_typo_keeps_the_last_settings_that_worked(tmp_path, monkeypatch):
     q.write_text("[pond]\nfish = 3\n")
     config.load(q)
     assert "fish = 12" in (tmp_path / "state" / config.GOOD).read_text()
+
+
+@pytest.mark.parametrize("body", ['[floor]\nsurface = ["hardwood"]\n', '[floor]\nsurface = { a = 1 }\n',
+                                  '[display]\nprofile = ["pi4"]\n', '[display]\nprofile = 4\n'])
+def test_a_list_where_a_word_belongs_doesnt_crash_loading(tmp_path, body):
+    p = tmp_path / "c.toml"
+    p.write_text(body)
+    c = config.load(p)
+    assert c["floor"]["surface"] == "hardwood" and isinstance(c["display"]["profile"], str)
+    assert config.check(p) == 1

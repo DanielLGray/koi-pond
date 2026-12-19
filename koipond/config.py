@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import copy
+import json
 import logging
 import math
 import os
+import re
 from pathlib import Path
 
 try:
@@ -114,6 +116,13 @@ DEFAULTS = {
         "refresh_minutes": 15,
         "size": 1.0,
     },
+    "rest": {
+        "after_minutes": 10.0,  # dim and slow down after this long with nobody seen (0 = never)
+        "brightness": 0.3,      # how bright while resting
+        "fps": 10,              # frame rate while resting
+        "night": "",            # e.g. "22:30-07:00": dark then (a key or the mouse still wakes it)
+        "night_wakes": False,   # true: people seen by the camera wake it at night too
+    },
     "debug": {
         "overlay": False,      # draw detections + fps on the projection
         "log_detections": False,
@@ -126,8 +135,8 @@ DEFAULTS = {
         "snapshots": False,    # save a camera image now and then (privacy: off by default)
         "snapshot_minutes": 10.0,
         "snapshot_keep": 300,
-        "keep_days": 30,
-        "max_mb": 200,
+        "keep_days": 180,
+        "max_mb": 0,           # 0 = auto: 2% of the SD card (200 MB to 4 GB; ~2.5 GB on a 128 GB card)
     },
 }
 
@@ -148,7 +157,7 @@ RANGES = {
     ("behaviour", "curiosity"): (0.0, 1.0), ("behaviour", "calm_seconds"): (0.0, 60.0),
     ("behaviour", "flock_seconds"): (0.0, 120.0),
     ("datalog", "metrics_seconds"): (2, 3600), ("datalog", "detections_hz"): (0.0, 30.0),
-    ("datalog", "detection_floor"): (0.0, 0.99), ("datalog", "max_mb"): (5, 100000),
+    ("datalog", "detection_floor"): (0.0, 0.99), ("datalog", "max_mb"): (0, 100000),
     ("datalog", "keep_days"): (1, 3650), ("datalog", "snapshot_minutes"): (0.5, 1440),
     ("datalog", "snapshot_keep"): (0, 100000),
     ("scene", "rotate_minutes"): (0.0, 1440.0), ("display", "line_scale"): (0.5, 4.0),
@@ -160,6 +169,7 @@ RANGES = {
     ("people", "adult_fish_size"): (1.0, 3.0), ("people", "kid_calm_seconds"): (0.0, 60.0),
     ("people", "kid_flock_seconds"): (0.0, 120.0), ("weather", "refresh_minutes"): (5, 1440),
     ("weather", "size"): (0.4, 3.0),
+    ("rest", "after_minutes"): (0.0, 1440.0), ("rest", "brightness"): (0.0, 1.0), ("rest", "fps"): (1, 30),
 }
 
 
@@ -214,6 +224,13 @@ def _validate(cfg):
             fixed = type(v)(math.ceil(fixed) if isinstance(v, int) else fixed)
             log.warning("Config %s.%s = %r is outside %s..%s - using %r", sec, key, v, lo, hi, fixed)
             cfg[sec][key] = fixed
+    from .rest import parse_window
+
+    try:
+        parse_window(cfg["rest"]["night"])
+    except ValueError as e:
+        log.warning("Config %s - no night hours", e)
+        cfg["rest"]["night"] = ""
 
 
 def _apply(base, over):
@@ -243,12 +260,15 @@ def load(path=None):
             except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
                 raw = _last_good(p, e)
     cfg = copy.deepcopy(DEFAULTS)
+    # (these two are read before the checks below, so a list or a table here mustn't crash it)
     wanted = (raw.get("display") or {}).get("profile", "auto") if isinstance(raw.get("display"), dict) else "auto"
-    profile = wanted if wanted in hardware.PROFILES else hardware.detect()
+    profile = wanted if isinstance(wanted, str) and wanted in hardware.PROFILES else hardware.detect()
     _apply(cfg, hardware.PROFILES[profile])
     floor = raw.get("floor") if isinstance(raw.get("floor"), dict) else {}
     surface = floor.get("surface", cfg["floor"]["surface"])
-    _apply(cfg, surfaces.SURFACES.get(surface, surfaces.SURFACES[cfg["floor"]["surface"]]))
+    if not isinstance(surface, str) or surface not in surfaces.SURFACES:
+        surface = cfg["floor"]["surface"]
+    _apply(cfg, surfaces.SURFACES[surface])
     _merge(cfg, raw)
     _validate(cfg)
     cfg["display"]["profile"] = profile  # record what was actually used
@@ -311,14 +331,90 @@ def check(path=None):
                 problems.append(record.getMessage())
     h = _Catch()
     log.addHandler(h)
+    log.propagate = False   # (listed once below, not also as a log line)
     try:
         load(path)
     finally:
         log.removeHandler(h)
+        log.propagate = True
     for msg in problems:
         print("  - " + msg)
     print("Config OK." if not problems else f"{len(problems)} setting(s) ignored (using their defaults); the rest is fine.")
     return 1 if problems else 0
+
+
+def _toml_value(v):
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return repr(v)
+    return json.dumps(str(v))   # a TOML basic string
+
+
+def set_value(path, section, key, value):
+    """Change one setting in the config file, keeping everything else (comments too) as it is.
+    For `koi-pond rest` / `koi-pond night`. Raises ValueError if the result wouldn't read back."""
+    path = Path(path)
+    try:
+        text = path.read_text("utf-8")
+    except FileNotFoundError:
+        text = ""
+    lines = text.splitlines(keepends=True)
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n"
+    new = f"{key} = {_toml_value(value)}"
+    header = re.compile(r"^\s*\[\s*" + re.escape(section) + r"\s*\]\s*(#.*)?$")
+    start = next((i for i, ln in enumerate(lines) if header.match(ln)), None)
+    if start is None:
+        if lines and lines[-1].strip():
+            lines.append("\n")
+        lines += [f"[{section}]\n", new + "\n"]
+    else:
+        end = next((i for i in range(start + 1, len(lines)) if re.match(r"^\s*\[", lines[i])), len(lines))
+        line = re.compile(r"^(\s*)" + re.escape(key) + r"\s*=\s*(\"(?:[^\"\\]|\\.)*\"|[^#\n]*?)(\s*#.*)?$")
+        hit = next((i for i in range(start + 1, end) if line.match(lines[i].rstrip("\n"))), None)
+        if hit is not None:
+            m = line.match(lines[hit].rstrip("\n"))
+            lines[hit] = m.group(1) + new + (m.group(3) or "") + "\n"
+        else:
+            at = end
+            while at > start + 1 and not lines[at - 1].strip():
+                at -= 1
+            lines.insert(at, new + "\n")
+    out = "".join(lines)
+    if tomllib is not None:
+        try:
+            got = tomllib.loads(out)[section][key]
+        except (tomllib.TOMLDecodeError, KeyError) as e:
+            raise ValueError(f"couldn't change {section}.{key} safely ({e})") from e
+        if got != value:
+            raise ValueError(f"couldn't change {section}.{key} safely")
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(out, "utf-8")
+    try:
+        os.chmod(tmp, path.stat().st_mode & 0o7777)
+    except OSError:
+        pass
+    tmp.replace(path)
+
+
+def set_rest(path, what, arg):
+    """`koi-pond rest [minutes|off]` and `koi-pond night [22:30-07:00|off]`. Returns a message."""
+    from .rest import parse_window
+
+    if what == "night":
+        arg = "" if arg in ("off", "none", "") else arg.replace(" ", "")
+        parse_window(arg)   # ValueError with a readable message
+        set_value(path, "rest", "night", arg)
+        return f"Night hours: {arg} (dark then; a key or the mouse wakes it)" if arg else "Night hours: off"
+    try:
+        minutes = 0.0 if arg in ("off", "never") else float(arg)
+    except ValueError:
+        minutes = -1.0
+    if not 0 <= minutes <= 1440:
+        raise ValueError("rest wants minutes between 1 and 1440, or off")
+    set_value(path, "rest", "after_minutes", minutes)
+    return f"Rests after {minutes:g} min with nobody around" if minutes else "Never rests"
 
 
 def state_dir():

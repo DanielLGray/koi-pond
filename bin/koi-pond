@@ -14,6 +14,8 @@ Usage: koi-pond <command>
   scene [name]  show or switch the scene: koi, bubbles, race, trains, bowling (or "next");
                 "test" shows a floor test pattern for setting up the projector
   mode [m]      who's playing: auto (the camera tells kids from grown-ups), kid, or adult
+  rest [minutes|off]   dim and slow down after this long with nobody around (default 10)
+  night [22:30-07:00|off]   dark during these hours; a key or the mouse still wakes it
   teach adult|kid   a grown-up (or a kid) walks around under the camera for 20 s, so it learns
                 how big they look from your ceiling.  teach show | teach reset
   pair-mouse    pair a Bluetooth mouse (put it in pairing mode first)
@@ -260,6 +262,19 @@ except (OSError, ValueError, KeyError):
     print("  weather: not fetched yet (check: koi-pond weather)")
 PY
   check "data logs being written" bash -c "ls $STATE/logs/events-*.jsonl*"
+  (cd "$APP" && python3 - "$CONFIG" "$STATE/logs" <<'PY') 2>/dev/null || true
+import shutil, sys
+from pathlib import Path
+from koipond import config, datalog
+lc = config.load(sys.argv[1])["datalog"]
+used = sum(p.stat().st_size for p in Path(sys.argv[2]).rglob("*") if p.is_file()) // 2**20
+free = shutil.disk_usage("/").free // 2**30
+print(f"  logs:  {used} MB of {datalog.budget_mb(lc, sys.argv[2]):.0f} MB allowed, kept {lc['keep_days']} days "
+      f"(SD card: {free} GB free)")
+PY
+  printf '  clock: %s, time zone %s (night hours use this)\n' \
+    "$( [ -e /run/systemd/timesync/synchronized ] && echo 'set from the internet' || echo 'NOT set from the internet yet')" \
+    "$(timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null || echo '?')"
   check "service enabled" systemctl is-enabled --quiet "$SERVICE"
   check "service running" systemctl is-active --quiet "$SERVICE"
   if command -v rpicam-hello >/dev/null; then
@@ -324,6 +339,27 @@ case "$cmd" in
         if nudge; then echo "Mode: $1"; else echo "Mode $1 from the next start."; fi ;;
       *) echo "Usage: koi-pond mode auto | kid | adult"; exit 1 ;;
     esac
+    ;;
+  rest | night)
+    if [ $# -eq 0 ]; then
+      (cd "$APP" && python3 - "$CONFIG" <<'PY') 2>/dev/null || true
+import sys
+from koipond import config
+r = config.load(sys.argv[1])["rest"]
+m = r["after_minutes"]
+print(f"Rest:   after {m:g} min with nobody around (dims to {r['brightness']:.0%}, {r['fps']} fps)" if m
+      else "Rest:   never")
+print(f"Night:  {r['night']} (dark; " + ("people or a key wake it)" if r["night_wakes"] else "a key or the mouse wakes it)")
+      if r["night"] else "Night:  off")
+PY
+      now=$(systemctl show -p StatusText --value "$SERVICE" 2>/dev/null || true)
+      [ -n "$now" ] && echo "Now:    ${now##*, }"
+      echo "Set:    koi-pond rest 15 | koi-pond rest off | koi-pond night 21:30-07:00 | koi-pond night off"
+      exit 0
+    fi
+    cd "$APP"
+    sudo python3 -m koipond --config "$CONFIG" set-rest "$cmd" "$*"
+    if systemctl is-active --quiet "$SERVICE"; then sudo systemctl restart "$SERVICE"; fi
     ;;
   teach) teach "$@" ;;
   pair-mouse) pair_mouse ;;
