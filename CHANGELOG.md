@@ -1,5 +1,33 @@
 # Changelog
 
+## 2.5.2: more fixes
+
+* **The GPU check mixed camera models into one table.** After switching the AI Camera to a model
+  trained with `train.py`, the old model's pictures were scored together with the new one's,
+  so the numbers described neither. Each session's model is now read from its start-up record:
+  the check covers the model the camera runs now, and gives each earlier model one line with
+  its picture count, best F1 and threshold, which is the comparison the guide promises. The kid/grown-up split uses the current model's visitors too.
+* **The check used the config file's threshold**, which can be stale or missing (the default
+  was assumed). It now uses the threshold the pond actually ran with, from its start-up record.
+* **A study could be skipped after a reboot.** A Pi that restarted soon after a study began
+  could wake with a clock from before the start (fake-hwclock), and the study was then off for
+  that whole run. Only the end time matters now. A study is also 1 to 60 days, as the message
+  always said.
+* **Training data:** boxes poking out of the picture are cut to fit (YOLO throws away a whole
+  picture over one), and a study whose pictures all fall in one hour still gets pictures held
+  back for the check. The teacher model is freed from the GPU before training starts.
+* **A child walking in could make the picture stutter during a study.** The full-size JPEG of
+  the projected frame took long enough on a Pi to drop a frame at exactly that moment. Those
+  pictures are now saved at half size.
+* `koi-pond stats` and `koi-pond report` run at low priority: a study's weeks of logs take a
+  while to read, and the pond shouldn't stutter meanwhile.
+* The installer's closing tips mention `koi-pond study`.
+
+Also checked, no problems: a chaos test of the whole program (random keys, mouse, scene / mode /
+night-skip / teach requests, snapshots, the projector going off and on, night hours, studies) over
+thousands of frames, odd arguments to every new command, a fresh install and an update, and
+fuzzing of the GPU check, settings, stats and scenes.
+
 ## 2.5.1: fixes from a bug hunt
 
 GPU check (tools/gpu):

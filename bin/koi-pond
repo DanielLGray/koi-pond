@@ -47,10 +47,12 @@ as_pond_user() {
   local u
   u=$(svc_user)
   cd "$APP"
+  local nice=()
+  [ -n "${KOI_NICE:-}" ] && nice=(nice -n 15 ionice -c3)
   if [ -z "$u" ] || [ "$u" = "$(id -un)" ]; then
-    env STATE_DIRECTORY="$STATE" KOI_CONFIG="$CONFIG" python3 -m koipond "$@"
+    env STATE_DIRECTORY="$STATE" KOI_CONFIG="$CONFIG" "${nice[@]}" python3 -m koipond "$@"
   else
-    sudo -u "$u" env STATE_DIRECTORY="$STATE" KOI_CONFIG="$CONFIG" python3 -m koipond "$@"
+    sudo -u "$u" env STATE_DIRECTORY="$STATE" KOI_CONFIG="$CONFIG" "${nice[@]}" python3 -m koipond "$@"
   fi
 }
 
@@ -412,8 +414,9 @@ PY
   pair-mouse) pair_mouse ;;
   weather)
     if [ $# -gt 0 ]; then as_pond_user weather --place "$*"; else as_pond_user weather; fi ;;
-  stats) as_pond_user stats "$@" ;;
-  report) as_pond_user report "$@" ;;
+  # (low priority: a study's weeks of logs take a while to read, and the pond mustn't stutter)
+  stats) KOI_NICE=1 as_pond_user stats "$@" ;;
+  report) KOI_NICE=1 as_pond_user report "$@" ;;
   snapshot)
     systemctl is-active --quiet "$SERVICE" || { echo "The pond isn't running."; exit 1; }
     sudo systemctl kill -s USR1 "$SERVICE"

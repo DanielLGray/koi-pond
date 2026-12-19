@@ -284,6 +284,7 @@ ${B}Koi Pond is installed.${N}
 
   How it's doing (logs are kept in /var/lib/koi-pond/logs):
         koi-pond stats       koi-pond report      koi-pond snapshot
+     Lots of logs for a couple of weeks, to tune it:   koi-pond study 14
 
   Other commands: koi-pond mode | rest | night | preview | demo | test-camera | update | uninstall
 

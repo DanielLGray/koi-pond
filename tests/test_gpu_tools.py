@@ -156,6 +156,14 @@ def test_training_set_keeps_the_pond_class_numbers(tmp_path):
     assert all(0 <= v <= 1 for v in vals)
     img = next((tmp_path / "ds" / "images").rglob(first))
     assert img.is_symlink()
+    # A box sticking out of the picture is cut to fit; one hour of pictures still gets a check set
+    first_hour = pics[0][1].name.split("-")[2][:2]
+    one = [(e, p) for e, p in pics if p.name.split("-")[2][:2] == first_hour]
+    hour = {p.name: [[-30, 400, 90, 520, 0, 0.9]] for _, p in one}
+    yaml2, c2 = train.build_dataset(one, hour, tmp_path / "ds2")
+    assert c2["val"] > 0 and c2["train"] > 0
+    lab = next((tmp_path / "ds2" / "labels").rglob("*.txt")).read_text().split()
+    assert all(0 <= float(v) <= 1 for v in lab[1:])
 
 
 def test_the_pond_reads_a_yolo_models_labels(tmp_path):
@@ -179,10 +187,10 @@ def test_analysis_edge_cases(tmp_path):
     picture, and logs from before a study (a higher logging floor)."""
     answers = make_study(tmp_path, n=30)
     logs = tmp_path / "logs"
-    (tmp_path / "config.toml").write_text("[camera]\nthreshold = 0.42\n")
+    (tmp_path / "config.toml").write_text("[camera]\nthreshold = 0.3\n")     # (stale: the pond ran 0.42)
     ev = [json.loads(x) for x in (logs / "events-2026-12-19.jsonl").read_text().splitlines()]
     ev.insert(0, {"type": "session_start", "ts": 1.7e9, "adult_threshold": 0.31,
-                  "config": {"datalog": {"detection_floor": 0.15}}})
+                  "config": {"datalog": {"detection_floor": 0.15}, "camera": {"threshold": 0.42}}})
     for e in ev:
         if e.get("type") == "snapshot" and e["file"].endswith("005-005.jpg") or e.get("file", "").endswith("-006.jpg"):
             for d in e["det"]:

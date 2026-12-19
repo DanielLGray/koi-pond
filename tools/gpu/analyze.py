@@ -425,6 +425,15 @@ def analyse(data, detector=None, since=None, review=30, log=print):
     pictures = camera_pictures(logs, since)
     events = list(read_events(logs, since))
     starts = [e for e in events if e.get("type") == "session_start"]
+    # The threshold the pond really ran with last (its start-up record has the whole effective
+    # config), rather than the config file, which may be older or leave it at the default
+    for e in reversed(starts):
+        c = e.get("config") if isinstance(e.get("config"), dict) else {}
+        t = (c.get("camera") or {}).get("threshold") if isinstance(c.get("camera"), dict) else None
+        if _num(t) and 0 < t < 1:
+            thr = float(t)
+            res["camera_threshold"] = thr
+            break
     # Pictures from different camera models (the stock one, then one trained here) can't share one
     # table: check the latest model's, and give the others one line each to compare against
     labels = label_by_time([e for e, _ in pictures], starts)

@@ -46,6 +46,11 @@ def build_dataset(pictures, cache, root, seed=1):
             groups[p.name.split("-")[1] + p.name.split("-")[2][:2]].append((e, p))   # date + hour
     keys = sorted(groups)
     rnd = random.Random(seed)
+    if len(keys) < 2:     # (all within one hour: split the pictures themselves instead)
+        only = groups.pop(keys[0]) if keys else []
+        for i, item in enumerate(only):
+            groups[f"{keys[0]}-{i % 6}"].append(item)
+        keys = sorted(groups)
     val = set(rnd.sample(keys, max(1, len(keys) // 6))) if len(keys) > 1 else set()
     counts = defaultdict(int)
     for split in ("train", "val"):
@@ -64,6 +69,11 @@ def build_dataset(pictures, cache, root, seed=1):
             lines = []
             for x1, y1, x2, y2, cls, conf in boxes:
                 if conf >= SURE and 0 <= cls < len(NAMES) and NAMES[cls] != "-":
+                    # (inside the picture: YOLO drops a whole picture over a box that sticks out)
+                    x1, x2 = max(0.0, x1), min(float(analyze.CAM_W), x2)
+                    y1, y2 = max(0.0, y1), min(float(analyze.CAM_H), y2)
+                    if x2 - x1 < 2 or y2 - y1 < 2:
+                        continue
                     cx, cy = (x1 + x2) / 2 / analyze.CAM_W, (y1 + y2) / 2 / analyze.CAM_H
                     w, h = (x2 - x1) / analyze.CAM_W, (y2 - y1) / analyze.CAM_H
                     lines.append(f"{cls} {cx:.5f} {cy:.5f} {w:.5f} {h:.5f}")
