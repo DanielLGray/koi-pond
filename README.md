@@ -188,7 +188,7 @@ it quietly instead of restarting over and over.
 
 Hardwood is a hard surface for a projector. It's mid-brown, so it soaks up most blue light and a
 lot of green. Whites come out tan, blues and purples go dark, thin lines vanish into the grain, and
-any projected "background" only makes the wood look greyer. The default, `floor.surface = "hardwood"`,
+any projected "background" only makes the wood look greyer. The default, `floor.surface = "carpet"`,
 is set up for this:
 
 * **Black surround.** The floor shows through and only the moving things are lit.
@@ -283,7 +283,7 @@ projector is switched on after the Pi.
 All settings are in `/etc/koi-pond/config.toml` (see [`config.example.toml`](config.example.toml)).
 These are the ones you're most likely to change:
 
-* `floor.surface`: `hardwood` (the default), `dark`, `light`, `white` or `carpet`. It sets the backdrop, rims,
+* `floor.surface`: `carpet` (the default), `hardwood`, `dark`, `light` or `white`. It sets the backdrop, rims,
   line thickness and colours for what you project onto (see above).
 * `input.*`: `kid_proof`, `mouse_rotate`, `mouse_speed`, `effects_per_second` (see Mouse and keyboard).
 * `rest.*`: `after_minutes`, `brightness`, `fps`, `night` and `night_wakes` (see Resting and night hours).

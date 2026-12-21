@@ -22,7 +22,7 @@ DEFAULTS = {
     "audio": {"enabled": True, "microphone": False},
     "sensors": {"enabled": False},
     "floor": {
-        "surface": "hardwood",  # hardwood | dark | light | white | carpet
+        "surface": "carpet",  # carpet (default) | hardwood | dark | light | white
     },
     "scene": {
         "name": "koi",         # koi | bubbles | race | trains | bowling   (koi-pond scene <name> overrides)
@@ -153,7 +153,7 @@ CHOICES = {("pond", "style"): ("water", "dark"), ("camera", "detector"): ("ai", 
            ("display", "profile"): ("auto", "pi4", "pi5", "pi3", "desktop"),
            ("scene", "name"): ("koi", "bubbles", "race", "trains", "bowling", "space", "piano"),
            ("bowling", "mode"): ("game", "spots"), ("bowling", "lane"): ("wood", "lines"),
-           ("floor", "surface"): ("hardwood", "dark", "light", "white", "carpet"),
+           ("floor", "surface"): ("carpet", "hardwood", "dark", "light", "white"),
            ("display", "backdrop"): ("full", "minimal"), ("input", "mouse_rotate"): (0, 90, 180, 270),
            ("people", "mode"): ("auto", "kid", "adult"), ("weather", "show"): ("adults", "always"),
            ("weather", "units"): ("auto", "imperial", "metric")}

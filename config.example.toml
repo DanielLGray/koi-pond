@@ -2,7 +2,7 @@
 # Anything you delete falls back to the default shown here.
 
 [floor]
-surface = "hardwood"  # hardwood, dark, light, white or carpet
+surface = "carpet"  # carpet (default), hardwood, dark, light or white
                       #   hardwood / dark: black surround (the floor shows through), light rims on fish,
                       #                    cars and trains, lines twice as thick, a lit road and track bed,
                       #                    bowling as markings only (your floor is the lane)
