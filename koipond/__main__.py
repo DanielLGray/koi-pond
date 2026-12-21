@@ -33,6 +33,8 @@ def main(argv=None):
     c.add_argument("--focus", action="store_true")
     c.add_argument("--color", action="store_true")
 
+    sub.add_parser("setup", help="run guided focus, calibration and color setup")
+
     t = sub.add_parser("test-camera", help="print detections in the terminal")
     t.add_argument("--seconds", type=int, default=30)
 
@@ -82,6 +84,8 @@ def main(argv=None):
     try:
         if args.cmd == "calibrate":
             return app.calibrate(args)
+        if args.cmd == "setup":
+            return app.setup(args)
         if args.cmd == "test-camera":
             return app.test_camera(args)
         if args.cmd == "stats":

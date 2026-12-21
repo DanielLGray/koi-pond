@@ -79,6 +79,13 @@ def test_held_key_repeat_is_one_press():
     assert len(a) == 1
 
 
+def test_tab_f1_end_requests_setup():
+    kb = Keyboard(SIZE, cfg()["input"], new_stats(), random.Random(1))
+    assert kb.handle(key(43), 0.0) == []
+    assert kb.handle(key(58), 0.2) == []
+    assert kb.handle(key(77), 0.4) == [("setup",)]
+
+
 def test_keys_land_where_they_sit():
     kb = Keyboard(SIZE, cfg()["input"], new_stats(), random.Random(1))
     q, p, z, space = (kb._spot(s) for s in (20, 19, 29, 44))
@@ -509,7 +516,7 @@ def test_app_survives_a_long_mash_and_mouse_play(tmp_path, monkeypatch):
     assert app.run(run_args()) == 0
     ev = events(tmp_path)
     types_ = [e["type"] for e in ev]
-    assert types_.count("scene") == 1, "mashing must not switch scenes"
+    assert 1 <= types_.count("scene") <= 2, "left-click scene changes remain rate limited"
     assert ev[-1]["type"] == "session_end" and ev[-1]["reason"] == "frames"
 
 

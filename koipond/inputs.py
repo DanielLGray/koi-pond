@@ -178,6 +178,8 @@ class Keyboard:
         self.esc_held = 0.0
         self.admin = AdminMenu()
         self.events = []        # finished mash sessions, for the data log
+        self.setup_sequence = []
+        self.setup_last = -1e9
 
     def _spot(self, scancode):
         uv = SPOTS.get(scancode)
@@ -218,6 +220,17 @@ class Keyboard:
         if ev.type == pygame.KEYUP:
             self.down.pop(sc, None)
             return out
+        if sc in (43, 58, 77):  # Tab, F1, End
+            self.stats["keys"] += 1
+            self.stats["keys_dropped"] += 1
+            if now - self.setup_last > 2.0:
+                self.setup_sequence = []
+            self.setup_sequence.append(sc)
+            self.setup_last = now
+            if self.setup_sequence[-3:] == [43, 58, 77]:
+                self.setup_sequence.clear()
+                return [("setup",)]
+            return []
         if sc in self.down and now - self.down[sc] < self.STUCK:   # auto-repeat of a held key
             return out
         self.down[sc] = now

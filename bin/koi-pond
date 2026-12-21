@@ -32,6 +32,8 @@ Usage: koi-pond <command>
   audio on|off  turn sound output on or off
   controls      local adult controls on port 8765
   calibrate     line up the camera with the projection (floor clear, projector on)
+  setup         first-run focus, alignment and color setup
+  ssh HOST CMD  run an allowlisted maintenance command on a remote pond host
   preview       run in the foreground with detections + fps drawn on the floor
   demo [scene]  run with pretend visitors (no camera) to check the projector
   test-camera   print what the camera detects, in the terminal
@@ -340,6 +342,12 @@ PYTHON
     sudo -u "$(svc_user)" env STATE_DIRECTORY="$STATE" python3 -m koipond.profiles "$@"
     case "$1" in restore|shift) sudo systemctl try-restart "$SERVICE" ;; esac ;;
   calibrate) pause_service; as_pond_user calibrate "$@" ;;
+  setup) pause_service; as_pond_user setup "$@" ;;
+  ssh)
+    host=${1:?usage: koi-pond ssh HOST COMMAND}; shift
+    cmd=${1:?usage: koi-pond ssh HOST COMMAND}
+    case "$cmd" in status|diagnostics|stats|test-camera|snapshot|calibrate|setup|scene|mode|night|study) ;; *) echo "Command is not allowlisted: $cmd"; exit 2 ;; esac
+    exec ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "koi-pond $*" ;;
   preview)
     mapfile -t extra < <(scene_args "$@"); [ ${#extra[@]} -gt 0 ] && shift
     pause_service; echo "Ctrl+C to stop"; as_pond_user run --debug "${extra[@]}" "$@" ;;

@@ -127,7 +127,7 @@ def write_scene_file(state, name):
 class SceneManager:
     """Owns the current scene: switching (with a short fade), the playlist and logging."""
 
-    FADE = 0.6
+    FADE = 5.0
 
     def __init__(self, size, cfg, seed, dlog, first):
         import pygame
@@ -387,6 +387,13 @@ def run(args):
             time.sleep(3.0)   # give the projector a moment to settle on a video mode
         display = Display(size, windowed=args.windowed, flip_x=dc["flip_x"], flip_y=dc["flip_y"],
                           headless=headless)
+        if not headless and not args.demo and not (state / "setup-complete.json").is_file():
+            # First boot is deliberately explicit. The guided routine owns the camera and
+            # projector for focus, homography and color checks, then the normal loop resumes.
+            display.close()
+            setup(args)
+            display = Display(size, windowed=args.windowed, flip_x=dc["flip_x"], flip_y=dc["flip_y"],
+                              headless=headless)
         watch = ProjectorWatch(*display.output) if display.output else None
         seed = cfg["pond"]["seed"] or None
         from .effects import Effects
@@ -489,10 +496,20 @@ def run(args):
             sc = scenes.scene
             if kind_ == "splash":
                 sc.splash(a[1], a[2], a[3])
+                if sound:
+                    sound.effect("splash")
             elif kind_ == "mash":
                 sc.mash()
             elif kind_ == "press":
-                sc.press(a[1], a[2], a[3])
+                if a[3] == 1 and scenes.next("left_click"):
+                    write_scene_file(state, scenes.scene.name)
+                    inter.toast.show(scenes.scene.title, 2.0)
+                    if sound:
+                        sound.effect("scene")
+                else:
+                    sc.press(a[1], a[2], a[3])
+                    if sound:
+                        sound.effect("click")
             elif kind_ == "release":
                 sc.release(*a[1:])
             elif kind_ == "scroll":
@@ -504,6 +521,8 @@ def run(args):
                     scenes.switch(a[1] if kind_ == "scene" else SCENES[a[1]], "input")
                 write_scene_file(state, scenes.scene.name)
                 inter.toast.show(scenes.scene.title, 2.0)
+                if sound:
+                    sound.effect("scene")
             elif kind_ == "debug":
                 debug = not debug
             elif kind_ == "snapshot":
@@ -515,6 +534,10 @@ def run(args):
                 set_mode(modes[(modes.index(kinds.mode) + 1) % len(modes)], "menu")
             elif kind_ == "admin_open":
                 dlog.event("admin_menu")
+            elif kind_ == "setup":
+                running, reason = False, "setup_requested"
+                write_scene_file(state, scenes.scene.name)
+                inter.toast.show("Setup requested", 2.0)
             elif kind_ == "night_skip":
                 if not rest.night:
                     inter.toast.show("No night hours are set", 3.0)
@@ -910,6 +933,27 @@ def calibrate(args):
     print(f"Calibration saved to {out}: {n}/12 dots, rms error {rms:.1f} px")
     print(f"Projector contrast on this floor: {f'{c:.0f}:1' if c else '?'} - {cal.contrast_verdict(c)}")
     return 0
+
+
+def setup(args):
+    """Run the guided first-run setup from the terminal or SSH backend."""
+    cfg = config_mod.load(args.config)
+    size = (int(cfg["display"]["width"]), int(cfg["display"]["height"]))
+    state = config_mod.state_dir()
+    from . import calibrate as cal
+    from .camera import open_rig
+    from .display import Display
+    rig, _ = open_rig(cfg["camera"])
+    display = Display(size, windowed=getattr(args, "windowed", False),
+                      flip_x=cfg["display"]["flip_x"], flip_y=cfg["display"]["flip_y"])
+    try:
+        from . import setup as guided
+        rms, dots = guided.run(display, rig, state, cal, text)
+        print(f"Setup complete: {dots}/12 dots, RMS error {rms:.1f}px")
+        return 0
+    finally:
+        display.close()
+        rig.close()
 
 
 def weather_check(args):

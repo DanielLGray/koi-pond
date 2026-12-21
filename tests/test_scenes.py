@@ -199,3 +199,13 @@ def test_scene_manager_playlist(monkeypatch):
     monkeypatch.setattr(app.time, "monotonic", lambda: m.unlock + .1)
     assert m.next("test") and m.scene.name == "bubbles"
     assert not m.switch("nope", "test")
+
+
+def test_scene_transition_fades_for_five_seconds(monkeypatch):
+    from koipond import datalog
+    c = cfg()
+    dl = datalog.DataLog(c["datalog"], "/tmp/unused", enabled=False)
+    m = app.SceneManager(SIZE, c, 1, dl, "koi")
+    monkeypatch.setattr(app.time, "monotonic", lambda: 100.0)
+    assert m.next("test")
+    assert m.FADE == 5.0 and m.fade == 5.0
