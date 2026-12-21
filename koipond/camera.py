@@ -20,6 +20,8 @@ import numpy as np
 log = logging.getLogger("koipond.camera")
 
 CAM_SIZE = (640, 480)
+ROOM_LABELS = ["kid", "adult", "hand", "foot", "toy"]
+KID, ADULT, HAND, FOOT, TOY = range(101, 106)
 # Class ids for the stock MobileNet-SSD model (COCO, 91-id layout) if the model has no labels.
 COCO_IDS = {"person": 0, "bicycle": 1, "car": 2, "bird": 15, "cat": 16, "dog": 17, "horse": 18,
             "sports ball": 36, "frisbee": 33, "teddy bear": 87}
@@ -91,6 +93,14 @@ class CameraRig:
     def gray(self):
         w, h = self.size
         return self.picam2.capture_array("main")[:h, :w]
+
+    def rgb_sample(self):
+        """One RGB sample per chroma cell of the YUV420 preview."""
+        w, h = self.size
+        buf = self.picam2.capture_array("main")
+        y = buf[:h:2, :w:2].astype(float)
+        u, v = buf[h:].reshape(2, h//2, -1)[:, :, :w//2].astype(float) - 128
+        return np.stack([y+1.402*v, y-.344*u-.714*v, y+1.772*u], axis=2)
 
     def metadata(self):
         return self.picam2.capture_metadata()
@@ -334,7 +344,10 @@ class CameraWorker(threading.Thread):
             rig.close()
 
     def _loop(self, rig, use_ai):
-        wanted = class_ids(rig.intrinsics, self.cfg["classes"]) if use_ai else None
+        reviewed = use_ai and self.cfg.get("yolo") and rig.intrinsics.labels == ROOM_LABELS
+        wanted = class_ids(rig.intrinsics, self.cfg["classes"]) if use_ai and not reviewed else None
+        if reviewed:
+            wanted = set(range(KID, TOY+1))
         motion = None if use_ai else MotionDetector(self.cfg["motion_threshold"], self.cfg["motion_min_cells"])
         thr = float(self.cfg["threshold"])
         floor = min(thr, float(self.dcfg.get("detection_floor", thr)))
@@ -347,6 +360,7 @@ class CameraWorker(threading.Thread):
         last_log = last_det = 0.0
         last_snap = time.monotonic()
         last_light = 0.0
+        last_sensor = None
         while not self._halt.is_set():
             now = time.monotonic()
             want_img = self.snapshot_request.is_set() or (
@@ -358,6 +372,11 @@ class CameraWorker(threading.Thread):
                 else:
                     md = rig.metadata()
                 counters["frames"] += 1
+                stamp = md.get("SensorTimestamp")
+                if stamp is not None and last_sensor is not None:
+                    elapsed = (stamp-last_sensor) / 1e9
+                    counters["dropped_estimate"] += max(0, round(elapsed*self.cfg["fps"])-1)
+                last_sensor = stamp
                 raw = ai_points(rig, md, floor)
                 if raw is None:
                     continue
@@ -369,6 +388,8 @@ class CameraWorker(threading.Thread):
 
             pts, logged = [], []
             for cx, cy, r, cls, score, size in raw:
+                if reviewed:
+                    cls += KID
                 x, y = self.mapper.to_pond(cx, cy)
                 use = usable(cls, score, thr, wanted) and -0.15 * pw < x < 1.15 * pw and -0.15 * ph < y < 1.15 * ph
                 k = self.mapper.scale_at(cx, cy)
@@ -450,7 +471,7 @@ class _ToParent:
         self.conn = conn
         self.lock = threading.Lock()   # several child threads may send
         self.broken = False
-        self.counters = {"frames": 0, "inferences": 0, "points": 0, "errors": 0}
+        self.counters = {"frames": 0, "dropped_estimate": 0, "inferences": 0, "points": 0, "errors": 0}
 
     def _put(self, msg):
         if self.broken:

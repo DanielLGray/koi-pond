@@ -41,9 +41,9 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent))     # the koi-pond repo, for koipond.stats
 
 # The pond's class ids (the AI Camera's COCO layout) -> the big model's (YOLO, 80 classes)
-POND_TO_YOLO = {0: 0, 16: 15, 17: 16, 36: 32}
+POND_TO_YOLO = {0: 0, 16: 15, 17: 16, 36: 32, 33: 29, 87: 77}
 YOLO_TO_POND = {v: k for k, v in POND_TO_YOLO.items()}
-NAMES = {0: "person", 16: "cat", 17: "dog", 36: "sports ball"}
+NAMES = {0: "person", 16: "cat", 17: "dog", 36: "sports ball", 33: "frisbee", 87: "teddy bear"}
 THRESHOLDS = [round(0.10 + 0.05 * i, 2) for i in range(15)]      # 0.10 .. 0.80
 CAM_W, CAM_H = 640, 480
 
@@ -62,6 +62,7 @@ def _det(d):
     if not all(_num(v) for v in d["cam"]) or not _num(d.get("s")) or not 0 <= d["s"] <= 1:
         return None
     c = d.get("c")
+    c = 0 if c in (101, 102) else c
     c = c if isinstance(c, int) and not isinstance(c, bool) else -3
     r = d["r"] if _num(d.get("r")) and d["r"] > 0 else 30.0
     return {**d, "c": 0 if c == -1 else c, "motion": c == -1 or bool(d.get("motion")),
@@ -199,7 +200,7 @@ class YoloDetector:
 def load_cache(path, model):
     cache = {}
     for r in _lines(path) if path.exists() else []:
-        if r.get("model") == model and isinstance(r.get("file"), str) and isinstance(r.get("boxes"), list):
+        if r.get("classes") == 2 and r.get("model") == model and isinstance(r.get("file"), str) and isinstance(r.get("boxes"), list):
             cache[r["file"]] = _boxes(r["boxes"])
     return cache
 
@@ -230,7 +231,7 @@ def run_detector(detector, pictures, cache_path, batch=16, log=print):
             for p, boxes in answers:
                 boxes = _boxes(boxes)
                 cache[p.name] = boxes
-                f.write(json.dumps({"file": p.name, "model": detector.name, "boxes": boxes}) + "\n")
+                f.write(json.dumps({"classes": 2, "file": p.name, "model": detector.name, "boxes": boxes}) + "\n")
             f.flush()
     if todo:
         log(f"  done in {time.monotonic() - t0:.0f} s"

@@ -404,6 +404,16 @@ class Pond(Scene):
     # -- simulation ---------------------------------------------------------------
     def update(self, dt, people, now):
         self.now = now
+        if not hasattr(self, "base_count"):
+            self.base_count = len(self.fish)
+            self.extra_until = now
+        target = self.base_count + int(6 * getattr(self, "level", 0))
+        if len(self.fish) < target:
+            self.fish.append(Koi(-20, self.rng.uniform(0, self.h), 100*self.unit, self.rng))
+            self.extra_until = now + 4
+        elif len(self.fish) > target and now > self.extra_until:
+            self.fish.pop()
+            self.extra_until = now + .5
         threats, calm, calm_people = [], [], []
         u = self.unit
         for p in people:

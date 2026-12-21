@@ -24,7 +24,6 @@ MODE_FILE = "mode"            # in the state folder; written by `koi-pond mode <
 TEACH_FILE = "teach"          # written by `koi-pond teach adult|kid`, removed once read
 LEARNED_FILE = "people.json"  # what teaching learned, per detector
 POINTER = -2                  # the "class" of the mouse when it takes part as a visitor
-NOT_PEOPLE = {16, 17, 36}     # cats, dogs and balls are never kids or adults
 TITLES = {"auto": "Auto: the camera tells kids from grown-ups", "kid": "Kid mode", "adult": "Grown-up mode"}
 
 
@@ -117,7 +116,9 @@ class Kinds:
     def classify(self, people):
         thr = self.threshold
         for p in people:
-            if p.cls in NOT_PEOPLE:
+            if p.cls in (101, 102):
+                p.kind = self.mode if self.mode != "auto" else ("kid" if p.cls == 101 else "adult")
+            elif p.cls > 0:
                 p.kind = None
             elif self.mode != "auto":
                 p.kind = self.mode
@@ -155,7 +156,7 @@ class Lesson:
 
     def feed(self, points):
         for pt in points:
-            if len(pt) > 4 and pt[4] and pt[3] not in NOT_PEOPLE and pt[3] != POINTER:
+            if len(pt) > 4 and pt[4] and pt[3] in (0, -1):
                 self.samples.append(float(pt[4]))
 
     def tick(self, dt):

@@ -104,7 +104,7 @@ def _calibration_info(path):
     try:
         with open(path) as f:
             d = json.load(f)
-        return {k: d.get(k) for k in ("created", "rms_error_px", "dots_seen", "contrast", "camera_size", "pond_size")}
+        return {k: d.get(k) for k in ("created", "rgb_gain", "rms_error_px", "dots_seen", "contrast", "camera_size", "pond_size")}
     except (OSError, ValueError):
         return None
 
@@ -137,6 +137,8 @@ class SceneManager:
         self.playlist = [n for n in sc["playlist"] if n in SCENES]
         self.rotate_s = float(sc["rotate_minutes"]) * 60.0
         self.since = 0.0
+        self.unlock = 0
+        self.previous = self.canvas = None
         self.fade = 0.0
         self.black = pygame.Surface(size)
         self.black.fill((0, 0, 0))
@@ -153,7 +155,11 @@ class SceneManager:
     def switch(self, name, reason):
         if name not in SCENES + EXTRA or name == self.scene.name:
             return False
+        if time.monotonic() < self.unlock:
+            return False
+        self.previous = self.canvas.copy() if self.canvas is not None else None
         self.scene = self._build(name, reason)
+        self.unlock = time.monotonic() + 15
         self.since = 0.0
         self.fade = self.FADE
         return True
@@ -167,13 +173,21 @@ class SceneManager:
         self.since += dt
         self.fade = max(0.0, self.fade - dt)
         if self.rotate_s > 0 and self.since >= self.rotate_s:
-            self.since = 0.0
             self.next("playlist")
 
     def draw_fade(self, surf):
+        self.canvas = surf
         if self.fade > 0:
-            self.black.set_alpha(int(255 * self.fade / self.FADE))
+            progress = self.fade / self.FADE
+            if progress > .5 and self.previous is not None:
+                surf.blit(self.previous, (0, 0))
+            self.black.set_alpha(int(255 * (1 - abs(2*progress - 1))))
             surf.blit(self.black, (0, 0))
+        else:
+            self.previous = None
+        remaining = self.unlock - time.monotonic()
+        if remaining > 0:
+            surf.fill((102, 228, 214), (0, self.size[1]-5, int(self.size[0]*remaining/15), 5))
 
 
 class FpsGovernor:
@@ -349,6 +363,7 @@ def run(args):
     display = None
     console = None
     weather = None
+    sound = sensors = None
     started = False
     frame = 0
     visitors = 0
@@ -374,6 +389,14 @@ def run(args):
                           headless=headless)
         watch = ProjectorWatch(*display.output) if display.output else None
         seed = cfg["pond"]["seed"] or None
+        from .effects import Effects
+        from .sound import Sound
+        effects = Effects()
+        if not headless:
+            sound = Sound(cfg["audio"])
+            if cfg["sensors"]["enabled"]:
+                from .sensors import Sensors
+                sensors = Sensors()
         scenes = SceneManager(size, cfg, seed, dlog, first)
         unit = min(size) / 540.0      # the tuning below was done on a 960x540 picture
         tracker = PeopleTracker(match_dist=170.0 * unit, still_speed=40.0 * unit,
@@ -382,6 +405,9 @@ def run(args):
         shared = SharedDetections()
         cal_path = state / CALIBRATION_FILE
         mapper = Mapper.load(cal_path, CAM_SIZE, size)
+        gain = (_calibration_info(cal_path) or {}).get("rgb_gain") if mapper.calibrated else None
+        if not (isinstance(gain, list) and len(gain) == 3 and all(type(v) is int and 190 <= v <= 255 for v in gain)):
+            gain = None
 
         if cc["enabled"] and not args.no_camera and not args.demo and not headless:
             from .camera import CameraProcess, CameraWorker
@@ -432,6 +458,7 @@ def run(args):
         clock = pygame.time.Clock()
         governor = FpsGovernor(int(dc["fps"]), bool(dc["adaptive_fps"]) and not headless)
         fps = governor.fps
+        body_points = {}
         last_stamp = 0.0
         frames = datalog.FrameStats()
         health = datalog.Health()
@@ -565,7 +592,8 @@ def run(args):
                 touched = True          # someone asked for something: let them see it
                 wanted = read_scene_file(state)
                 if wanted:
-                    scenes.switch(wanted, "request")
+                    if not scenes.switch(wanted, "request") and wanted != scenes.scene.name:
+                        write_scene_file(state, scenes.scene.name)
                 mode = people_mod.read_mode(state)
                 if mode:
                     set_mode(mode, "request")
@@ -602,6 +630,8 @@ def run(args):
                         pts = [p for p in pts if not scene.self_motion_near(p[0], p[1])
                                and not (badge and badge.covers(p[0], p[1])) and not inter.covers(p[0], p[1])]
                         window.motion_rejected += n0 - len(pts)
+                    body_points = {cls: [(p[0], p[1]) for p in pts if p[3] == cls] for cls in (103, 104)}
+                    pts = [p for p in pts if p[3] not in (103, 104)]
                     if lesson:
                         lesson.feed(pts)
                     people = tracker.update(pts, now)
@@ -667,7 +697,14 @@ def run(args):
 
             t0 = time.perf_counter()
             if not dark:
-                scenes.tick(dt)
+                if sensors:
+                    sensors.poll(scene)
+                if not sensors:
+                    scene.hands, scene.feet = [], []
+                if time.monotonic() - last_stamp < .3:
+                    scene.hands = scene.hands + body_points.get(103, [])
+                    scene.feet = scene.feet + body_points.get(104, [])
+                scene.level = sound.update(scene.name) if sound else 0
                 scene.update(dt, people, now)
                 if scene.toast:
                     inter.toast.show(*scene.toast)
@@ -678,12 +715,23 @@ def run(args):
             t1 = time.perf_counter()
             status = shared.snapshot()[2] if worker else ("demo" if demo else "off")
             if dark:
+                if sound:
+                    sound.update(None)
                 display.canvas.fill((0, 0, 0))
                 inter.toast.draw(display.canvas, inter.unit)
             else:
                 scene.draw(display.canvas)
+                if (sensors or any(body_points.values())) and scene.name == "test":
+                    part = "hands" if int(now / 5) % 2 == 0 else "feet"
+                    text(display.canvas, "Show me your " + part, (size[0]//2, size[1]//2), 36)
+                    for point in getattr(scene, part, []):
+                        pygame.draw.circle(display.canvas, (255, 90, 173), point, 22, 4)
+                if scene.name != "test":
+                    effects.draw(display.canvas, people, now, scene.level)
                 if badge:
                     badge.draw(display.canvas, weather.current(), time.time())
+                if gain:
+                    display.canvas.fill(gain, special_flags=pygame.BLEND_RGB_MULT)
                 rest.dim_canvas(display.canvas)
                 inter.draw(display.canvas, now, kinds.mode)
                 scenes.draw_fade(display.canvas)
@@ -691,10 +739,14 @@ def run(args):
                     _overlay(display.canvas, people, status, clock.get_fps(), mapper.calibrated, scene, now)
             t2 = time.perf_counter()
             display.present()
+            if sensors:
+                sensors.presented()
             t3 = time.perf_counter()
             full = rest.state == "awake" and rest.level > 0.99
             if full:   # (resting frames are slow on purpose: they'd look like the Pi struggling)
                 frames.add(frame_ms, (t1 - t0) * 1000, (t2 - t1) * 1000, (t3 - t2) * 1000)
+            if not dark:
+                scenes.tick(dt)
             window.add(people, scene)
             change = governor.feed(frame_ms, (t2 - t0) * 1000) if full else None
             if change:
@@ -744,6 +796,8 @@ def run(args):
                 cam = dict(shared.counters)
                 d_cam = {k: cam[k] - prev_cam.get(k, 0) for k in cam}
                 dlog.metric(
+                    microphone_clips=sound.clips if sound else 0,
+                    sensors=sensors.health() if sensors else {},
                     window_s=round(span, 1), target_fps=fps, scene=scene.name,
                     **frames.summary(span), **window.summary(), visitors_total=visitors,
                     counters={k: v - prev_counters.get(k, 0) for k, v in scene.counters.items()},
@@ -751,6 +805,7 @@ def run(args):
                     rest={k: round(v, 1) for k, v in rest_s.items() if v >= 0.05},
                     weather=None if weather is None else bool(weather.current()),
                     camera={"status": status, "fps": round(d_cam["frames"] / span, 1),
+                            "dropped_estimate": d_cam["dropped_estimate"],
                             "inference_hz": round(d_cam["inferences"] / span, 1),
                             "points": d_cam["points"], "errors": d_cam["errors"]},
                     sys=health.sample(),
@@ -791,6 +846,10 @@ def run(args):
         log.exception("Crashed")
         raise
     finally:
+        if sensors:
+            sensors.sock.close()
+        if sound:
+            sound.close()
         if console:
             console.restore()
         if weather:
@@ -825,7 +884,9 @@ def calibrate(args):
     try:
         display = Display(size, windowed=args.windowed, flip_x=dc["flip_x"], flip_y=dc["flip_y"])
         try:
-            rms, n = cal.run(display, rig, out, text=text)
+            if args.focus:
+                cal.focus(display, rig, text)
+            rms, n = cal.run(display, rig, out, text=text, color=args.color)
         except cal.CalibrationError as e:
             dlog.event("calibration", ok=False, error=str(e), ai=use_ai)
             raise

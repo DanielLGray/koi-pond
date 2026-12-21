@@ -22,7 +22,7 @@ def main(argv=None):
     r.add_argument("--no-camera", action="store_true", help="don't use the camera")
     r.add_argument("--demo", action="store_true", help="simulated visitors instead of the camera")
     r.add_argument("--debug", action="store_true", help="draw detections and fps")
-    r.add_argument("--scene", help="koi, bubbles, race, trains or bowling (default: last chosen / config)")
+    r.add_argument("--scene", help="koi, bubbles, race, trains, bowling, space or piano (default: last chosen / config)")
     r.add_argument("--no-log", action="store_true", help="don't write data logs")
     r.add_argument("--fps", type=int)
     r.add_argument("--frames", type=int, default=0, help="render N frames off-screen then exit (testing)")
@@ -30,6 +30,8 @@ def main(argv=None):
 
     c = sub.add_parser("calibrate", help="line up the camera with the projection")
     c.add_argument("--windowed", action="store_true")
+    c.add_argument("--focus", action="store_true")
+    c.add_argument("--color", action="store_true")
 
     t = sub.add_parser("test-camera", help="print detections in the terminal")
     t.add_argument("--seconds", type=int, default=30)

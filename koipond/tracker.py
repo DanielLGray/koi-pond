@@ -16,7 +16,7 @@ class SharedDetections:
         self._status = "camera off"
         self.kind = "none"
         # Counters bumped by the camera thread, read by the metrics logger
-        self.counters = {"frames": 0, "inferences": 0, "points": 0, "errors": 0}
+        self.counters = {"frames": 0, "dropped_estimate": 0, "inferences": 0, "points": 0, "errors": 0}
 
     def publish(self, points, kind):
         with self._lock:

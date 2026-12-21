@@ -22,6 +22,12 @@ fi
 
 host=${1:?usage: install-timer.sh <user>@<pi-name>.local [HH:MM]   or   --remove}
 at=${2:-03:30}
+[[ "$host" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_@.:-]*$ ]] || exit 1
+mode=nightly
+if [[ "$at" == auto ]]; then
+  mode=auto
+  at=03:30
+fi
 # shellcheck source=tools/gpu/common.sh
 . "$here/common.sh"
 pi=$(pi_name "$host")
@@ -46,6 +52,14 @@ if ! ssh -o BatchMode=yes "$host" "test -r $state/logs" 2>/dev/null; then
   exit 1
 fi
 
+schedule="OnCalendar=*-*-* $at:00
+RandomizedDelaySec=10min
+Persistent=true"
+if [[ "$mode" == auto ]]; then
+  schedule="OnActiveSec=2s
+OnUnitInactiveSec=60s
+AccuracySec=1s"
+fi
 mkdir -p "$unit_dir"
 cat > "$unit_dir/$name.service" <<UNIT
 [Unit]
@@ -53,7 +67,7 @@ Description=Copy the koi pond's logs from $host and check them on the GPU
 
 [Service]
 Type=oneshot
-ExecStart="$here/nightly.sh" "$host"
+ExecStart="$here/nightly.sh" "$host" $mode
 Nice=10
 TimeoutStartSec=6h
 UNIT
@@ -62,15 +76,14 @@ cat > "$unit_dir/$name.timer" <<UNIT
 Description=Nightly koi pond copy and GPU check
 
 [Timer]
-OnCalendar=*-*-* $at:00
-RandomizedDelaySec=10min
-Persistent=true
+$schedule
 
 [Install]
 WantedBy=timers.target
 UNIT
 systemctl --user daemon-reload
 systemctl --user enable --now "$name.timer"
+systemctl --user restart "$name.timer"
 me=${USER:-$(id -un)}
 if ! loginctl show-user "$me" -p Linger 2>/dev/null | grep -q yes; then
   loginctl enable-linger "$me" 2>/dev/null || sudo loginctl enable-linger "$me"
@@ -79,7 +92,8 @@ echo
 systemctl --user list-timers "$name.timer" --no-pager
 cat <<MSG
 
-Every night at $at: copy from $host, then the GPU check.
+Schedule ($mode) $schedule
+ copy from $host, then the GPU check.
   Run it now:       systemctl --user start $name.service
   What happened:    tail -n 30 ~/koi-pond-data/$pi/nightly.log
   The results:      ~/koi-pond-data/$pi/analysis/summary.txt

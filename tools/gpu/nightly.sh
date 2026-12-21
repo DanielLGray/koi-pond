@@ -17,12 +17,16 @@ venv=${KOI_VENV:-$HOME/koi-gpu}
 export KOI_VENV=$venv      # (analyze.py keeps the detector's weights in $KOI_VENV/models)
 mkdir -p "$dest"
 logf="$dest/nightly.log"
+exec 8>"$dest/.cycle.lock"
+flock -n 8 || exit 0
 
 # (each step checked by hand: `set -e` does nothing inside a function called with `||` below,
 # so a failed copy would otherwise go on to the analysis and the night would count as a success)
 run() {
   "$here/pull.sh" "$host" "$dest" || return $?
-  if [ -x "$venv/bin/python" ]; then
+  if [[ "${mode}" == auto ]]; then
+    "$venv/bin/python" "$here/auto.py" "$dest" || return $?
+  elif [ -x "$venv/bin/python" ]; then
     nice -n 10 "$venv/bin/python" "$here/analyze.py" "$dest" --quiet || return $?
     echo "$(date '+%F %T') analysis written to $dest/analysis/summary.txt"
   else
@@ -30,6 +34,7 @@ run() {
   fi
 }
 
+mode=${2:-nightly}
 status=0
 run >> "$logf" 2>&1 || status=$?
 [ "$status" -eq 0 ] || echo "$(date '+%F %T') FAILED (exit $status) - see above" >> "$logf"

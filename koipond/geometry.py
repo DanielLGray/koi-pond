@@ -142,6 +142,11 @@ class Mapper:
             "homography": self.H,
         }
         data.update(extra or {})
+        if os.path.isfile(path):
+            from pathlib import Path
+            folder = Path(path).parent / "profiles"
+            folder.mkdir(exist_ok=True)
+            os.link(path, folder / f"before-{time.time_ns()}.json")
         tmp = f"{path}.tmp"
         with open(tmp, "w") as f:     # write-then-rename: a power cut can't leave half a file
             json.dump(data, f, indent=2)

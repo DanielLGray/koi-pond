@@ -1,5 +1,7 @@
 # Checking the camera on your own GPU
 
+For automatic one-minute checks and short candidate runs, follow [Room setup](ROOM.md) after steps 1–3.
+
 A PC with an NVIDIA card can double-check the AI Camera's work. Every night it copies the study
 pictures from the Pi over SSH, runs a much larger detector over them, and writes a one-page
 summary of numbers (`summary.txt`) you can paste into a chat. Pictures stay on the Pi and the PC.

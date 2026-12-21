@@ -57,7 +57,7 @@ def test_analyze_command_with_the_real_detector_code(tmp_path, monkeypatch, fake
     dl = [x for x in c if x["what"] == "download"]
     assert dl and Path(dl[0]["folder"]) == tmp_path / "venv" / "models", "weights go to the models folder"
     pr = [x for x in c if x["what"] == "predict"]
-    assert pr[0]["classes"] == [0, 15, 16, 32] and sum(x["n"] for x in pr) >= 40
+    assert pr[0]["classes"] == [0, 15, 16, 29, 32, 77] and sum(x["n"] for x in pr) >= 40
     s = json.loads((data / "analysis" / "summary.json").read_text())
     assert s["pictures"] == 41 and s["reference_model"] == "yolo11x.pt"
     cached = analyze.load_cache(data / "analysis" / "cache.jsonl", "yolo11x.pt")
@@ -135,3 +135,50 @@ def test_nobody_in_the_pictures(tmp_path, monkeypatch, fake_yolo):
     (data / "answers.json").write_text("{}")
     assert analyze.main([str(data), "--quiet"]) == 0
     assert "saw nobody" in (data / "analysis" / "summary.txt").read_text()
+
+
+def test_auto_training(tmp_path, monkeypatch, fake_yolo):
+    import auto
+    data = tmp_path / "data"
+    study(data, 220, monkeypatch)
+    monkeypatch.setenv("PYTHONPATH", str(FAKES) + os.pathsep + os.getenv("PYTHONPATH", ""))
+    auto.cycle(data)
+    auto.cycle(data)
+    trained = [x for x in calls(fake_yolo) if x["what"] == "train"]
+    assert len(trained) == 1 and trained[0]["epochs"] == 10
+    assert len(list(data.glob("candidates/*/result.json"))) == 1
+    assert not (data / "train").exists()
+
+
+def test_failed_cycle_retries_training_only(tmp_path, monkeypatch):
+    import auto
+    monkeypatch.setattr(analyze, "camera_pictures", lambda logs: [({"ts": i}, Path(str(i))) for i in range(210)])
+    ran = []
+
+    def fail(cmd, check):
+        ran.append(Path(cmd[1]).name)
+        if len(ran) == 2:
+            raise subprocess.CalledProcessError(1, cmd)
+
+    monkeypatch.setattr(subprocess, "run", fail)
+    with pytest.raises(subprocess.CalledProcessError):
+        auto.cycle(tmp_path)
+    auto.cycle(tmp_path)
+    assert ran == ["analyze.py", "train.py", "train.py"]
+
+
+def test_reviewed_masks_and_hard_negatives(tmp_path):
+    import reviewed
+    snaps = tmp_path / "logs" / "snapshots"
+    snaps.mkdir(parents=True)
+    rows = []
+    for hour, split in enumerate(("train", "val", "train")):
+        file = f"camera-20261219-{hour:02d}0000-000.jpg"
+        (snaps / file).touch()
+        boxes = [[label, 1, 2, 80, 90] for label in reviewed.CLASSES] if hour < 2 else []
+        rows.append(dict(file=file, split=split, reviewed=True, reason="spotlight", boxes=boxes))
+    path = tmp_path / "reviews.jsonl"
+    path.write_text("".join(json.dumps(r)+"\n" for r in rows))
+    out = tmp_path / "out"
+    assert reviewed.prepare(tmp_path, out).is_file()
+    assert (out / "labels/train/camera-20261219-020000-000.txt").read_text() == ""

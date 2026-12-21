@@ -141,7 +141,7 @@ main() {
 
   # ------------------------------------------------------------------ permissions
   local groups="" g
-  for g in video render input; do
+  for g in video render input audio; do
     if getent group "$g" >/dev/null; then
       groups="$groups $g"
       $SUDO usermod -aG "$g" "$RUN_USER"

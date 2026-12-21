@@ -49,7 +49,7 @@ detector = "ai"      # "ai" = IMX500 on-sensor detection (ignores the projected 
 model = "/usr/share/imx500-models/imx500_network_ssd_mobilenetv2_fpnlite_320x320_pp.rpk"
 yolo = false         # true for a model trained on your floor with tools/gpu (train.py, export.sh)
 labels = ""          # that model's labels.txt ("" = the labels.txt next to the model)
-classes = ["person", "cat", "dog", "sports ball"]   # what the scenes react to ("any" = everything)
+classes = ["person", "cat", "dog", "sports ball", "frisbee", "teddy bear"]   # what the scenes react to ("any" = everything)
 threshold = 0.40     # lower = more sensitive (0.25 helps for top-down views), higher = fewer false alarms
 # fps = 30           # camera frames per second (profile default: 30 on a Pi 4, 15 on a Pi 3)
 # process = true     # camera in its own process (profile default: on for a Pi 4)
@@ -144,3 +144,10 @@ snapshot_keep = 300     # keep at most this many images
 keep_days = 180         # delete logs older than this
 max_mb = 0              # keep the whole log folder under this size; 0 = 2% of the SD card
                         # (at least 200 MB, at most 4 GB: about 2.5 GB on a 128 GB card)
+
+[audio]
+enabled = true
+microphone = false
+
+[sensors]
+enabled = false  # loopback sensor events (see docs/ROOM.md)

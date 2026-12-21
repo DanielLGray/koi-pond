@@ -9,9 +9,10 @@
 """
 from __future__ import annotations
 
-SCENES = ("koi", "bubbles", "race", "trains", "bowling")   # the rotation (keys 1-5, "next")
+SCENES = ("koi", "bubbles", "race", "trains", "bowling", "space", "piano")   # the rotation (keys 1-7, "next")
 EXTRA = ("test",)                                           # can be chosen, but not in the rotation
 TITLES = {"koi": "Koi pond", "bubbles": "Bubbles", "race": "Race track", "trains": "Trains", "bowling": "Bowling",
+          "space": "Space", "piano": "Piano",
           "test": "Floor test"}
 
 
@@ -26,6 +27,10 @@ def make_scene(name, size, cfg, seed=None):
         from .trains import Trains as cls
     elif name == "bowling":
         from .bowling import Bowling as cls
+    elif name == "space":
+        from .space import Space as cls
+    elif name == "piano":
+        from .piano import Piano as cls
     elif name == "test":
         from .test import TestPattern as cls
     else:

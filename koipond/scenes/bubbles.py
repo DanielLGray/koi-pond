@@ -229,6 +229,9 @@ class Bubbles(Scene):
 
     # ------------------------------------------------------------------ simulation
     def update(self, dt, people, now):
+        level = getattr(self, "level", 0)
+        if level and len(self.bubbles) < 90 and self.rng.random() < level * dt * 12:
+            self._spawn_from_edge()
         self.now = now
         rng = self.rng
         t = now

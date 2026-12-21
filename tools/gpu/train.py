@@ -29,8 +29,9 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import analyze  # noqa: E402
 
-NAMES = ["-"] * 37
+NAMES = ["-"] * 88
 NAMES[0], NAMES[16], NAMES[17], NAMES[36] = "person", "cat", "dog", "sports ball"
+NAMES[33], NAMES[87] = "frisbee", "teddy bear"
 SURE, UNSURE = 0.5, 0.25     # teacher confidence: a label / too unsure to call either way
 
 
@@ -104,6 +105,7 @@ def predictions_as_camera(model, paths, device=None):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("data", help="the folder pull.sh copies into, e.g. ~/koi-pond-data/koipond")
+    ap.add_argument("--output", type=Path)
     ap.add_argument("--epochs", type=int, default=60)
     ap.add_argument("--batch", type=int, default=16)
     ap.add_argument("--teacher", default="yolo11x.pt")
@@ -131,11 +133,16 @@ def main(argv=None):
     starts = [e for e in events if e.get("type") == "session_start"]
     labels = analyze.label_by_time([e for e, _ in pictures], starts)
     current = analyze.current_model(starts, labels)
-    root = data / "train" / "dataset"
+    output = a.output.resolve() if a.output else data / "train"
+    root = output / "dataset"
     yaml, counts = build_dataset(pictures, cache, root)
     print(f"Dataset: {counts.get('train', 0)} training pictures ({counts.get('train_people', 0)} people), "
           f"{counts.get('val', 0)} held back to check ({counts.get('val_people', 0)} people), "
           f"{counts.get('left_out_unsure', 0)} left out (teacher unsure)")
+
+    if not all(counts.get(k) for k in ("train", "val", "train_people", "val_people")):
+        print("Need confident person labels in both training and validation. Collect more examples.")
+        return 1
 
     from ultralytics import YOLO
 
@@ -146,8 +153,8 @@ def main(argv=None):
     finally:
         os.chdir(here)
     student.train(data=str(yaml), epochs=a.epochs, imgsz=640, batch=a.batch, device=a.device,
-                  project=str(data / "train"), name="run", exist_ok=True, plots=False, verbose=False)
-    best = data / "train" / "run" / "weights" / "best.pt"
+                  project=str(output), name="run", exist_ok=True, plots=False, verbose=False)
+    best = output / "run" / "weights" / "best.pt"
     model = YOLO(str(best))
 
     # Would it beat the camera? Both against the big detector, on the held-back pictures only
@@ -161,7 +168,7 @@ def main(argv=None):
     new_best = analyze.best_threshold(new_rows, 0.05)
     report = {"pictures_held_back": len(held), "camera_now": cam_best, "new_model": new_best,
               "weights": str(best), "data_yaml": str(yaml), "teacher_models": str(teacher_models), **counts}
-    (data / "train" / "result.json").write_text(json.dumps(report, indent=2))
+    (output / "result.json").write_text(json.dumps(report, indent=2))
     print()
     if cam_best and new_best:
         print(f"On {len(held)} pictures it never trained on, against the big detector:")

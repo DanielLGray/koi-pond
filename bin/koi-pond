@@ -11,7 +11,7 @@ usage() {
   cat <<EOF
 Usage: koi-pond <command>
 
-  scene [name]  show or switch the scene: koi, bubbles, race, trains, bowling (or "next");
+  scene [name]  show or switch the scene: koi, bubbles, race, trains, bowling, space, piano (or "next");
                 "test" shows a floor test pattern for setting up the projector
   mode [m]      who's playing: auto (the camera tells kids from grown-ups), kid, or adult
   rest [minutes|off]   dim and slow down after this long with nobody around (default 10)
@@ -26,6 +26,11 @@ Usage: koi-pond <command>
   status        is it running?
   logs          follow the log (Ctrl+C to stop)
   start | stop | restart
+  projector [command]   SSH to projector.pi
+  profile list | save NAME | compare NAME | restore NAME | shift DX DY
+  orientation normal|inverted   rotate projection and recalibrate afterwards
+  audio on|off  turn sound output on or off
+  controls      local adult controls on port 8765
   calibrate     line up the camera with the projection (floor clear, projector on)
   preview       run in the foreground with detections + fps drawn on the floor
   demo [scene]  run with pretend visitors (no camera) to check the projector
@@ -56,7 +61,7 @@ as_pond_user() {
   fi
 }
 
-SCENES="koi bubbles race trains bowling"
+SCENES="koi bubbles race trains bowling space piano"
 
 # demo/preview accept a scene name as the first argument
 scene_args() {
@@ -311,6 +316,28 @@ case "$cmd" in
     fi
     ;;
   start | stop | restart) sudo systemctl "$cmd" "$SERVICE" ;;
+  projector) exec ssh "${KOI_PROJECTOR:-projector.pi}" "$@" ;;
+  audio|orientation)
+    cd "$APP"
+    sudo python3 - "$CONFIG" "$cmd" "${1:-}" <<'PYTHON'
+import sys
+from koipond.config import set_value
+path, cmd, arg = sys.argv[1:]
+if cmd == "orientation" and arg in ("normal", "inverted"):
+    for axis in ("flip_x", "flip_y"):
+        set_value(path, "display", axis, arg == "inverted")
+    print("Recalibrate with the floor clear after changing orientation.")
+elif cmd == "audio" and arg in ("on", "off"):
+    set_value(path, "audio", "enabled", arg == "on")
+else:
+    raise SystemExit("Use orientation normal|inverted or audio on|off")
+PYTHON
+    sudo systemctl try-restart "$SERVICE" ;;
+  controls) cd "$APP"; exec python3 -m koipond.controls ;;
+  profile)
+    cd "$APP"
+    sudo -u "$(svc_user)" env STATE_DIRECTORY="$STATE" python3 -m koipond.profiles "$@"
+    case "$1" in restore|shift) sudo systemctl try-restart "$SERVICE" ;; esac ;;
   calibrate) pause_service; as_pond_user calibrate "$@" ;;
   preview)
     mapfile -t extra < <(scene_args "$@"); [ ${#extra[@]} -gt 0 ] && shift

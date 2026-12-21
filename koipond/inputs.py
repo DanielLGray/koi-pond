@@ -118,7 +118,7 @@ class Toast:
 
 
 class AdminMenu:
-    LINES = ("1-5  koi / bubbles / race / trains / bowling", "T  floor test     N  next scene",
+    LINES = ("1-7  koi bubbles race trains bowling space piano", "T  floor test     N  next scene",
              "M  mode: auto / kid / grown-up", "L  lights: no night hours tonight / back on",
              "D  debug overlay     S  snapshot",
              "Q  quit (the service restarts it)", "Esc  close")
@@ -206,7 +206,7 @@ class Keyboard:
             return ("cycle_mode",)
         if k == pygame.K_l:
             return ("night_skip",)
-        if ch and ch in "12345":
+        if ch and ch in "1234567":
             return ("scene_index", int(ch) - 1)
         return None
 

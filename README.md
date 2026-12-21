@@ -1,5 +1,7 @@
 # Koi Pond
 
+[Room setup, controls and live GPU training](docs/ROOM.md)
+
 Interactive scenes projected onto the floor that react to the people walking on them. The main one
 is a koi pond. Koi swim, dive under lily pads and leave ripples. Walk through and they scatter, with
 ripples at your feet. Stand still and they gather round you: the boldest arrive after 2.5 seconds,
@@ -15,6 +17,8 @@ and every koi in the pond has joined them about 6 seconds later.
 | `bubbles` | Iridescent soap bubbles drift around. Step on them to pop them; big ones burst into little ones. A bubble machine sends in new streams now and then. |
 | `race` | Race cars lap a circuit with kerbs, start lights and a lap board. Stand on one side of the track and cars steer around you. Block it and they queue up. Stomp on a car and it spins out. |
 | `trains` | Two railway lines cross the floor. Steam, freight and express trains come through. Stand on the line and the train brakes, sounds its horn and waits. The lines cross at a diamond with signals, and a road has a level crossing with flashing lights and gates. |
+| `space` | Orbiting planets and meteoroids with shooting stars, a synthesized soundtrack and optional microphone reactivity. |
+| `piano` | Eight playable keys. Click a key or move a tracked hand into it. |
 | `test` | A floor test pattern for setting up the projector (not in the rotation). |
 | `bowling` | A bowling lane with the ten pin-spot dots. **Game mode:** stand on the approach and a ball appears at your feet; walk toward the pins and it rolls at your pace (or wait at the foul line and it bowls itself). Kicking pins, or rolling a real ball the camera can see, counts too. Full 10-frame scoring is kept. **Spots mode** (`bowling.mode = "spots"`): just the lane and numbered pin rings, for standing real toy pins on. |
 
@@ -22,7 +26,7 @@ and every koi in the pond has joined them about 6 seconds later.
 |---|---|
 | ![trains](docs/scene-trains.png) | ![bowling](docs/scene-bowling.png) |
 
-Switch scenes with `koi-pond scene trains` (or `koi-pond scene next`). The change is instant and is
+Switch scenes with `koi-pond scene trains` (or `koi-pond scene next`). The picture fades through black. Changes are limited to one every 15 seconds. A shrinking bar shows the wait. The choice is
 remembered after a reboot. To rotate automatically, set `scene.playlist` and `scene.rotate_minutes`.
 With a mouse, hold the wheel down for a second to move to the next scene.
 
@@ -59,7 +63,7 @@ when you update.
 
 **Grown-ups:** hold **Esc on its own for 3 seconds** for a menu:
 
-* 1–5: pick a scene
+* 1–7: pick a scene
 * T: floor test
 * N: next scene
 * M: mode

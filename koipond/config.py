@@ -19,6 +19,8 @@ log = logging.getLogger("koipond.config")
 DEFAULT_PATH = "/etc/koi-pond/config.toml"
 
 DEFAULTS = {
+    "audio": {"enabled": True, "microphone": False},
+    "sensors": {"enabled": False},
     "floor": {
         "surface": "hardwood",  # hardwood | dark | light | white: what you project onto (see surfaces.py)
     },
@@ -56,7 +58,7 @@ DEFAULTS = {
         "model": "/usr/share/imx500-models/imx500_network_ssd_mobilenetv2_fpnlite_320x320_pp.rpk",
         "yolo": False,         # the model is a YOLO export (tools/gpu/train.py + export.sh)
         "labels": "",          # its labels.txt ("" = labels.txt next to the model)
-        "classes": ["person", "cat", "dog", "sports ball"],
+        "classes": ["person", "cat", "dog", "sports ball", "frisbee", "teddy bear"],
         "threshold": 0.40,
         "fps": 15,
         "process": False,      # run the camera in its own process (another CPU core; crash-proof)
@@ -145,7 +147,7 @@ DEFAULTS = {
 # Allowed values / ranges, checked after loading. Bad values fall back to the default.
 CHOICES = {("pond", "style"): ("water", "dark"), ("camera", "detector"): ("ai", "motion"),
            ("display", "profile"): ("auto", "pi4", "pi5", "pi3", "desktop"),
-           ("scene", "name"): ("koi", "bubbles", "race", "trains", "bowling"),
+           ("scene", "name"): ("koi", "bubbles", "race", "trains", "bowling", "space", "piano"),
            ("bowling", "mode"): ("game", "spots"), ("bowling", "lane"): ("wood", "lines"),
            ("floor", "surface"): ("hardwood", "dark", "light", "white"),
            ("display", "backdrop"): ("full", "minimal"), ("input", "mouse_rotate"): (0, 90, 180, 270),

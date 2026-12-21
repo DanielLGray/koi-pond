@@ -185,7 +185,7 @@ def test_scene_switching_in_the_app(tmp_path, monkeypatch):
     assert next(e for e in ev if e["type"] == "session_start")["scene"] == "trains"
 
 
-def test_scene_manager_playlist():
+def test_scene_manager_playlist(monkeypatch):
     from koipond import datalog
 
     c = cfg(scene__playlist=["bubbles", "bowling"], scene__rotate_minutes=0.01)
@@ -194,5 +194,8 @@ def test_scene_manager_playlist():
     for _ in range(int(1.0 / DT)):
         m.tick(DT)
     assert m.scene.name == "bowling"
+    assert not m.next("test")
+    m.rotate_s = 0
+    monkeypatch.setattr(app.time, "monotonic", lambda: m.unlock + .1)
     assert m.next("test") and m.scene.name == "bubbles"
     assert not m.switch("nope", "test")

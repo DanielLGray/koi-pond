@@ -78,7 +78,7 @@ def contrast_verdict(c):
     return "LOW - the room is too bright for this floor: dim the lights, shrink the image, or add a mat"
 
 
-def run(display, rig, out_path, text=None):
+def run(display, rig, out_path, text=None, color=False):
     pg = display.pg
     canvas = display.canvas
     W, H = display.size
@@ -98,9 +98,11 @@ def run(display, rig, out_path, text=None):
         show(bg=(GREY, GREY, GREY))
         _wait(display, rig, 0.6)
         grey = _grab(rig, 3)
+        lit = rig.rgb_sample() if color else None
         show()
         _wait(display, rig, 1.0)
         ref = _grab(rig, 3)
+        gain = neutral_gain(lit, rig.rgb_sample()) if color else None
         contrast = estimate_contrast(grey, ref)
         log.info("Projector contrast on this floor: %s (%s)",
                  f"{contrast:.0f}:1" if contrast else "?", contrast_verdict(contrast))
@@ -169,8 +171,10 @@ def run(display, rig, out_path, text=None):
     if why:
         fail(why)
     rms = float(np.sqrt((errs ** 2).mean()))
+    if rms > .025 * min(W, H):
+        fail(f"the remaining error is {rms:.1f}px")
     mapper = Mapper(rig.size, (W, H), Hm)
-    mapper.save(out_path, {"rms_error_px": round(rms, 2), "dots_seen": len(found), "dots": dots,
+    mapper.save(out_path, {"rgb_gain": gain, "rms_error_px": round(rms, 2), "dots_seen": len(found), "dots": dots,
                            "contrast": round(contrast, 1) if contrast else None})
     log.info("Saved %s (%d dots, rms error %.1f px)", out_path, len(found), rms)
 
@@ -195,3 +199,37 @@ def run(display, rig, out_path, text=None):
         time.sleep(0.05)
     run.contrast = contrast
     return rms, len(found)
+
+
+def focus(display, rig, say, seconds=30):
+    """A relative edge score from the same projected checkerboard at each lens setting."""
+    width, height = display.size
+    canvas = display.canvas
+    start = time.monotonic()
+    best = 0
+    while time.monotonic() - start < seconds:
+        display.pg.event.pump()
+        canvas.fill((12, 12, 12))
+        for i in range(14):
+            for j in range(8):
+                if (i+j) % 2:
+                    canvas.fill((235, 235, 235), (width*(i+1)//16, height*(j+2)//11, width//16, height//11))
+        say(canvas, f"Turn camera focus ring slowly. Keep highest score {best:.1f}", (width//2, 30), 24)
+        display.present()
+        frame = _grab(rig, 3)
+        edges = np.diff(frame, axis=1)
+        score = float(np.percentile(abs(edges), 99))
+        best = max(best, score)
+        print(f"Focus {score:.1f}  best {best:.1f}", flush=True)
+
+
+def neutral_gain(lit, dark):
+    """Conservative projector white balance from an ambient-subtracted grey patch."""
+    delta = lit - dark
+    valid = delta.mean(axis=2) > 15
+    if valid.mean() < .05:
+        return [255]*3
+    rgb = np.median(delta[valid], axis=0)
+    if min(rgb) < 8:
+        return [255]*3
+    return np.rint(255*np.clip(min(rgb)/rgb, .75, 1)).astype(int).tolist()
