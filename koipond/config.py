@@ -22,7 +22,7 @@ DEFAULTS = {
     "audio": {"enabled": True, "microphone": False},
     "sensors": {"enabled": False},
     "floor": {
-        "surface": "hardwood",  # hardwood | dark | light | white: what you project onto (see surfaces.py)
+        "surface": "hardwood",  # hardwood | dark | light | white | carpet
     },
     "scene": {
         "name": "koi",         # koi | bubbles | race | trains | bowling   (koi-pond scene <name> overrides)
@@ -39,6 +39,9 @@ DEFAULTS = {
         "outline": False,      # light rims round fish, cars, trains, balls (reads well on dark floors)
         "line_scale": 1.0,     # thicker ripples, rails and markings (2 for wood floors)
         "backdrop": "full",    # "full" scenery, or "minimal": black surround, lit road/track bed only
+        "edge_fade": 0.0,       # soften the outer projected rectangle, useful on textured carpet
+        "font_bold": False,    # use a heavy sans-serif face for low-contrast floors
+        "photometric_compensation": False,  # adapt brightness from the camera's measured light
         # The default ceiling mount is upside down. Set both false for a normal mount.
         "flip_x": True,
         "flip_y": True,
@@ -150,7 +153,7 @@ CHOICES = {("pond", "style"): ("water", "dark"), ("camera", "detector"): ("ai", 
            ("display", "profile"): ("auto", "pi4", "pi5", "pi3", "desktop"),
            ("scene", "name"): ("koi", "bubbles", "race", "trains", "bowling", "space", "piano"),
            ("bowling", "mode"): ("game", "spots"), ("bowling", "lane"): ("wood", "lines"),
-           ("floor", "surface"): ("hardwood", "dark", "light", "white"),
+           ("floor", "surface"): ("hardwood", "dark", "light", "white", "carpet"),
            ("display", "backdrop"): ("full", "minimal"), ("input", "mouse_rotate"): (0, 90, 180, 270),
            ("people", "mode"): ("auto", "kid", "adult"), ("weather", "show"): ("adults", "always"),
            ("weather", "units"): ("auto", "imperial", "metric")}

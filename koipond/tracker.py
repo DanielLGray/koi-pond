@@ -15,6 +15,7 @@ class SharedDetections:
         self._stamp = 0.0
         self._status = "camera off"
         self.kind = "none"
+        self.photometric = 1.0
         # Counters bumped by the camera thread, read by the metrics logger
         self.counters = {"frames": 0, "dropped_estimate": 0, "inferences": 0, "points": 0, "errors": 0}
 
@@ -27,6 +28,10 @@ class SharedDetections:
     def set_status(self, status):
         with self._lock:
             self._status = status
+
+    def set_photometric(self, value):
+        with self._lock:
+            self.photometric = max(0.85, min(1.0, float(value)))
 
     def snapshot(self):
         with self._lock:

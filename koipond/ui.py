@@ -6,22 +6,30 @@ from collections import OrderedDict
 _fonts = {}
 _cache = OrderedDict()
 _CACHE_MAX = 256
+_BOLD = False
 
 
-def font(size):
+def set_font_bold(enabled):
+    global _BOLD
+    _BOLD = bool(enabled)
+
+
+def font(size, bold=False):
     import pygame
 
-    if size not in _fonts:
+    key = (size, bool(bold))
+    if key not in _fonts:
         pygame.font.init()
-        _fonts[size] = pygame.font.Font(None, size)
-    return _fonts[size]
+        _fonts[key] = pygame.font.SysFont("DejaVu Sans", size, bold=bool(bold))
+    return _fonts[key]
 
 
-def render(msg, size=22, color=(230, 240, 240)):
-    key = (msg, size, color)
+def render(msg, size=22, color=(230, 240, 240), bold=None):
+    bold = _BOLD if bold is None else bool(bold)
+    key = (msg, size, color, bold)
     img = _cache.get(key)
     if img is None:
-        img = font(size).render(msg, True, color)
+        img = font(size, bold).render(msg, True, color)
         _cache[key] = img
         if len(_cache) > _CACHE_MAX:
             _cache.popitem(last=False)
@@ -30,10 +38,10 @@ def render(msg, size=22, color=(230, 240, 240)):
     return img
 
 
-def text(surf, msg, centre, size=22, color=(230, 240, 240), anchor="center"):
+def text(surf, msg, centre, size=22, color=(230, 240, 240), anchor="center", bold=None):
     """Draw text; silently skipped if no font is available. Returns the rect drawn (or None)."""
     try:
-        img = render(msg, size, color)
+        img = render(msg, size, color, bold=bold)
         r = img.get_rect(**{anchor: (int(centre[0]), int(centre[1]))})
         surf.blit(img, r)
         return r

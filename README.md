@@ -283,7 +283,7 @@ projector is switched on after the Pi.
 All settings are in `/etc/koi-pond/config.toml` (see [`config.example.toml`](config.example.toml)).
 These are the ones you're most likely to change:
 
-* `floor.surface`: `hardwood` (the default), `dark`, `light` or `white`. It sets the backdrop, rims,
+* `floor.surface`: `hardwood` (the default), `dark`, `light`, `white` or `carpet`. It sets the backdrop, rims,
   line thickness and colours for what you project onto (see above).
 * `input.*`: `kid_proof`, `mouse_rotate`, `mouse_speed`, `effects_per_second` (see Mouse and keyboard).
 * `rest.*`: `after_minutes`, `brightness`, `fps`, `night` and `night_wakes` (see Resting and night hours).

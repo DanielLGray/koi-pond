@@ -26,4 +26,10 @@ SURFACES = {
     "white": {"display": {"outline": False, "line_scale": 1.0, "backdrop": "full"},
               "pond": {"background_brightness": 0.55, "fish_brightness": 1.2, "fish_size": 1.0},
               "bowling": {"lane": "wood"}},
+    # Carpet absorbs contrast and has a textured edge. Keep the scene subdued, use heavy lines,
+    # and fade the projected rectangle so the carpet texture does not make a hard frame.
+    "carpet": {"display": {"outline": True, "line_scale": 2.4, "backdrop": "minimal",
+                              "edge_fade": 0.09, "font_bold": True, "photometric_compensation": True},
+               "pond": {"background_brightness": 0.045, "fish_brightness": 1.12, "fish_size": 1.1},
+               "bubbles": {"size": 1.05}, "bowling": {"lane": "lines"}},
 }

@@ -2,7 +2,7 @@
 # Anything you delete falls back to the default shown here.
 
 [floor]
-surface = "hardwood"  # what you project onto. It sets good defaults for that floor:
+surface = "hardwood"  # hardwood, dark, light, white or carpet
                       #   hardwood / dark: black surround (the floor shows through), light rims on fish,
                       #                    cars and trains, lines twice as thick, a lit road and track bed,
                       #                    bowling as markings only (your floor is the lane)
@@ -29,6 +29,9 @@ adaptive_fps = true  # drop to 30 (then 20) fps if the Pi can't keep up, and try
 # outline = true       # light rims round fish/cars/trains/balls (floor default: on for wood)
 # line_scale = 2.0     # thicker lines (floor default: hardwood 2, light 1.5, white 1)
 # backdrop = "minimal" # "minimal" = black surround + lit road/track; "full" = all the scenery
+# edge_fade = 0.09      # carpet preset softens the outer projected rectangle
+# font_bold = true      # heavy sans-serif text for low-contrast floors
+# photometric_compensation = true  # adapt brightness from the camera light measurement
 flip_x = true        # default ceiling mount: mirror left/right
 flip_y = true        # default ceiling mount: mirror top/bottom
 

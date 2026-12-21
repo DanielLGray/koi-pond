@@ -391,6 +391,13 @@ class CameraWorker(threading.Thread):
                 counters["frames"] += 1
                 raw = motion.points(gray)
             counters["inferences"] += 1
+            if gray is not None and self.dcfg.get("photometric_compensation"):
+                try:
+                    mean = float(gray.mean())
+                    if mean > 1:
+                        self.shared.set_photometric(128.0 / mean)
+                except (AttributeError, TypeError, ValueError):
+                    pass
 
             pts, logged = [], []
             for cx, cy, r, cls, score, size in raw:
@@ -492,6 +499,9 @@ class _ToParent:
 
     def set_status(self, status):
         self._put(("status", status))
+
+    def set_photometric(self, value):
+        self._put(("photometric", float(value)))
 
     # DataLog
     def event(self, rtype, **fields):
@@ -606,6 +616,8 @@ class CameraProcess:
                 self.shared.counters[key] = self._base.get(key, 0) + v
         elif kind == "status":
             self.shared.set_status(msg[1])
+        elif kind == "photometric":
+            self.shared.set_photometric(msg[1])
         elif self.dlog is None:
             return
         elif kind == "event":

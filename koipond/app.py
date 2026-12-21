@@ -26,6 +26,29 @@ SCENE_FILE = "scene"  # in the state folder; written by `koi-pond scene <name>`
 
 
 CAMERA_STALL = 90.0
+_EDGE_CACHE = {}
+
+
+def apply_edge_fade(surface, fraction):
+    """Soften the projection perimeter for carpet spill and hard room edges."""
+    fraction = max(0.0, min(0.25, float(fraction or 0)))
+    if not fraction:
+        return
+    import pygame
+    size = surface.get_size()
+    key = (size, round(fraction, 3))
+    overlay = _EDGE_CACHE.get(key)
+    if overlay is None:
+        overlay = pygame.Surface(size, pygame.SRCALPHA)
+        bands = max(4, min(12, int(fraction * 80)))
+        w, h = size
+        for i in range(bands):
+            alpha = int(115 * (bands - i) / bands)
+            inset = int(min(w, h) * fraction * i / bands)
+            pygame.draw.rect(overlay, (0, 0, 0, alpha), (inset, inset, w - 2 * inset, h - 2 * inset),
+                             max(1, int(min(w, h) * fraction / bands)))
+        _EDGE_CACHE[key] = overlay
+    surface.blit(overlay, (0, 0))
 
 
 def camera_stalled(worker, cc, stamp, status, now=None):
@@ -97,7 +120,8 @@ def _overlay(surf, people, status, fps, calibrated, scene, now):
         text(surf, f"#{p.pid}" + (f" c{p.cls}" if p.cls else "") + (f" {p.kind}" if p.kind else "") + size,
              (p.x, p.y - p.r - 10), 20)
     text(surf, f"{scene.name} | {fps:4.1f} fps | camera: {status} | "
-               f"{'calibrated' if calibrated else 'NOT calibrated'}", (scene.w // 2, 16), 22)
+               f"{'calibrated' if calibrated else 'NOT calibrated'}", (scene.w // 2, 16), 22,
+         bold=bool(scene.cfg["display"].get("font_bold")))
 
 
 def _calibration_info(path):
@@ -301,6 +325,8 @@ def run(args):
     finally:
         logging.getLogger().removeHandler(early)
     dc, cc, lc, ic, wc = cfg["display"], cfg["camera"], cfg["datalog"], cfg["input"], cfg["weather"]
+    from .ui import set_font_bold
+    set_font_bold(dc.get("font_bold", False))
     if args.fps:
         dc["fps"] = args.fps
     size = (int(dc["width"]), int(dc["height"]))
@@ -758,6 +784,12 @@ def run(args):
                     badge.draw(display.canvas, weather.current(), time.time())
                 if gain:
                     display.canvas.fill(gain, special_flags=pygame.BLEND_RGB_MULT)
+                if dc.get("photometric_compensation"):
+                    factor = max(0.85, min(1.0, float(getattr(shared, "photometric", 1.0))))
+                    if factor < 0.999:
+                        level = int(255 * factor)
+                        display.canvas.fill((level, level, level), special_flags=pygame.BLEND_RGB_MULT)
+                apply_edge_fade(display.canvas, dc.get("edge_fade", 0.0))
                 rest.dim_canvas(display.canvas)
                 inter.draw(display.canvas, now, kinds.mode)
                 scenes.draw_fade(display.canvas)
@@ -901,6 +933,8 @@ def run(args):
 
 def calibrate(args):
     cfg = config_mod.load(args.config)
+    from .ui import set_font_bold
+    set_font_bold(cfg["display"].get("font_bold", False))
     dc, cc = cfg["display"], cfg["camera"]
     size = (int(dc["width"]), int(dc["height"]))
     from . import calibrate as cal
@@ -938,6 +972,8 @@ def calibrate(args):
 def setup(args):
     """Run the guided first-run setup from the terminal or SSH backend."""
     cfg = config_mod.load(args.config)
+    from .ui import set_font_bold
+    set_font_bold(cfg["display"].get("font_bold", False))
     size = (int(cfg["display"]["width"]), int(cfg["display"]["height"]))
     state = config_mod.state_dir()
     from . import calibrate as cal
