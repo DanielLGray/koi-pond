@@ -35,15 +35,17 @@ NAMES[33], NAMES[87] = "frisbee", "teddy bear"
 SURE, UNSURE = 0.5, 0.25     # teacher confidence: a label / too unsure to call either way
 
 
-def build_dataset(pictures, cache, root, seed=1):
+def build_dataset(pictures, cache, root, seed=1, require_people=False):
     """images/{train,val} (links to the pictures) + labels/{train,val} in YOLO format.
     Validation = whole hours of pictures held back (neighbouring pictures look alike, so a random
     split would flatter the model). Pictures with a box the teacher isn't sure about are left out:
     labelling them "nobody" would teach the model to ignore exactly the hard cases."""
     root = Path(root)
     groups = defaultdict(list)
+    seen = set()
     for e, p in pictures:
-        if p.name in cache:
+        if p.name in cache and p.name not in seen:
+            seen.add(p.name)
             groups[p.name.split("-")[1] + p.name.split("-")[2][:2]].append((e, p))   # date + hour
     keys = sorted(groups)
     rnd = random.Random(seed)
@@ -54,12 +56,7 @@ def build_dataset(pictures, cache, root, seed=1):
         keys = sorted(groups)
     val = set(rnd.sample(keys, max(1, len(keys) // 6))) if len(keys) > 1 else set()
     counts = defaultdict(int)
-    for split in ("train", "val"):
-        for sub in ("images", "labels"):
-            d = root / sub / split
-            d.mkdir(parents=True, exist_ok=True)
-            for f in d.iterdir():
-                f.unlink()
+    planned = []
     for k in keys:
         split = "val" if k in val else "train"
         for e, p in groups[k]:
@@ -78,11 +75,21 @@ def build_dataset(pictures, cache, root, seed=1):
                     cx, cy = (x1 + x2) / 2 / analyze.CAM_W, (y1 + y2) / 2 / analyze.CAM_H
                     w, h = (x2 - x1) / analyze.CAM_W, (y2 - y1) / analyze.CAM_H
                     lines.append(f"{cls} {cx:.5f} {cy:.5f} {w:.5f} {h:.5f}")
-            img = root / "images" / split / p.name
-            img.symlink_to(p.resolve())
-            (root / "labels" / split / (p.stem + ".txt")).write_text("\n".join(lines) + ("\n" if lines else ""))
+            planned.append((split, p, lines))
             counts[split] += 1
             counts[f"{split}_people"] += sum(1 for ln in lines if ln.startswith("0 "))
+    if require_people and not (counts["train_people"] and counts["val_people"]):
+        return None, dict(counts)
+    for split in ("train", "val"):
+        for sub in ("images", "labels"):
+            d = root / sub / split
+            d.mkdir(parents=True, exist_ok=True)
+            for f in d.iterdir():
+                f.unlink()
+    for split, p, lines in planned:
+        img = root / "images" / split / p.name
+        img.symlink_to(p.resolve())
+        (root / "labels" / split / (p.stem + ".txt")).write_text("\n".join(lines) + ("\n" if lines else ""))
     yaml = root / "data.yaml"
     yaml.write_text("path: " + str(root.resolve()) + "\ntrain: images/train\nval: images/val\nnames:\n"
                     + "".join(f"  {i}: '{n}'\n" for i, n in enumerate(NAMES)))
@@ -92,13 +99,16 @@ def build_dataset(pictures, cache, root, seed=1):
 def predictions_as_camera(model, paths, device=None):
     """The new model's detections, in the same shape the camera logs ({c, s, cam, r})."""
     out = []
-    for r in model.predict([str(p) for p in paths], conf=0.05, device=device, imgsz=640, verbose=False, stream=True):
-        det = []
-        for b in r.boxes:
-            x1, y1, x2, y2 = (float(v) for v in b.xyxy[0].tolist())
-            det.append({"c": int(b.cls), "s": round(float(b.conf), 3), "cam": [(x1 + x2) / 2, (y1 + y2) / 2],
-                        "r": ((x2 - x1) + (y2 - y1)) / 4})
-        out.append(det)
+    # Ultralytics can load an entire list of paths as a single GPU batch.
+    for start in range(0, len(paths), 4):
+        batch = paths[start:start+4]
+        for r in model.predict([str(p) for p in batch], conf=0.05, device=device, imgsz=640, verbose=False, stream=True):
+            det = []
+            for b in r.boxes:
+                x1, y1, x2, y2 = (float(v) for v in b.xyxy[0].tolist())
+                det.append({"c": int(b.cls), "s": round(float(b.conf), 3), "cam": [(x1 + x2) / 2, (y1 + y2) / 2],
+                            "r": ((x2 - x1) + (y2 - y1)) / 4})
+            out.append(det)
     return out
 
 
@@ -111,7 +121,7 @@ def main(argv=None):
     ap.add_argument("--teacher", default="yolo11x.pt")
     ap.add_argument("--device", default=None)
     a = ap.parse_args(argv)
-    data = Path(a.data).expanduser()
+    data = Path(a.data).expanduser().resolve()
     pictures = analyze.camera_pictures(data / "logs")
     # (not the ones from dark hours: a dark room's grainy pictures make poor labels)
     dark = analyze.dark_at([e for e, _ in pictures], list(analyze.read_events(data / "logs")))
@@ -134,15 +144,15 @@ def main(argv=None):
     labels = analyze.label_by_time([e for e, _ in pictures], starts)
     current = analyze.current_model(starts, labels)
     output = a.output.resolve() if a.output else data / "train"
+    # Validate before publishing any candidate or replacing the previous manual dataset.
     root = output / "dataset"
-    yaml, counts = build_dataset(pictures, cache, root)
+    yaml, counts = build_dataset(pictures, cache, root, require_people=True)
+    if yaml is None:
+        print("Need confident person labels in both training and validation. Collect more examples.")
+        return 3
     print(f"Dataset: {counts.get('train', 0)} training pictures ({counts.get('train_people', 0)} people), "
           f"{counts.get('val', 0)} held back to check ({counts.get('val_people', 0)} people), "
           f"{counts.get('left_out_unsure', 0)} left out (teacher unsure)")
-
-    if not all(counts.get(k) for k in ("train", "val", "train_people", "val_people")):
-        print("Need confident person labels in both training and validation. Collect more examples.")
-        return 1
 
     from ultralytics import YOLO
 
@@ -159,18 +169,21 @@ def main(argv=None):
 
     # Would it beat the camera? Both against the big detector, on the held-back pictures only
     val_names = {p.name for p in (root / "images" / "val").iterdir()}
-    held = [(e, p) for e, p in pictures if p.name in val_names]
-    cam_held = [(e, p) for (e, p), lab in zip(pictures, labels) if p.name in val_names and lab == current]
-    cam_rows = analyze.sweep([(e, cache[p.name]) for e, p in cam_held], 0)
-    new_det = predictions_as_camera(model, [p for _, p in held], a.device)
+    held = [(e, p) for (e, p), lab in zip(pictures, labels) if p.name in val_names and lab == current]
+    cam_rows = analyze.sweep([(e, cache[p.name]) for e, p in held], 0)
+    new_det = predictions_as_camera(model, [p for _, p in held], a.device) if held else []
+    if len(new_det) != len(held):
+        raise RuntimeError("Incomplete validation predictions")
     new_rows = analyze.sweep([({"det": d}, cache[p.name]) for d, (_, p) in zip(new_det, held)], 0)
     cam_best = analyze.best_threshold(cam_rows, 0.10)
     new_best = analyze.best_threshold(new_rows, 0.05)
-    report = {"pictures_held_back": len(held), "camera_now": cam_best, "new_model": new_best,
+    report = {"pictures_held_back": len(val_names), "pictures_compared": len(held), "camera_now": cam_best, "new_model": new_best,
               "weights": str(best), "data_yaml": str(yaml), "teacher_models": str(teacher_models), **counts}
     (output / "result.json").write_text(json.dumps(report, indent=2))
     print()
-    if cam_best and new_best:
+    if not held:
+        print("No validation pictures from the current camera model. Cannot compare models yet.")
+    elif cam_best and new_best:
         print(f"On {len(held)} pictures it never trained on, against the big detector:")
         print(f"  the AI Camera now:  F1 {cam_best['f1']:.2f} (found {cam_best['tp']}, missed {cam_best['fn']}, "
               f"made up {cam_best['fp']}) at threshold {cam_best['threshold']}")

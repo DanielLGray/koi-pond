@@ -2,6 +2,7 @@
 import json
 import os
 import random
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -273,3 +274,58 @@ def test_pictures_from_dark_hours_are_left_out(tmp_path):
     res = analyze.analyse(tmp_path, FakeDetector(answers), review=0, log=lambda *a: None)
     assert res["dark_pictures_left_out"] == 10 and res["pictures"] == 20
     assert "10 pictures taken while the floor was dark" in (tmp_path / "analysis" / "summary.txt").read_text()
+
+
+def test_duplicate_snapshot_cannot_cross_splits(tmp_path):
+    answers = make_study(tmp_path, 2)
+    logs = tmp_path / "logs"
+    events = next(logs.glob("events-*.jsonl"))
+    events.write_bytes(events.read_bytes() * 2)
+    pictures = analyze.camera_pictures(logs)
+    assert len(pictures) == 2
+    root = tmp_path / "dataset"
+    train.build_dataset(pictures * 2, answers, root)
+    splits = [{p.name for p in (root / "images" / part).iterdir()} for part in ("train", "val")]
+    assert splits[0].isdisjoint(splits[1])
+    assert splits[0] | splits[1] == set(answers)
+
+
+def test_cuda_failure_is_not_a_corrupt_picture(tmp_path):
+    class Broken:
+        name = "broken"
+
+        def __call__(self, paths):
+            raise RuntimeError("CUDA out of memory")
+
+    with pytest.raises(RuntimeError, match="GPU inference"):
+        analyze.run_detector(Broken(), [({}, tmp_path / "pic.jpg")], tmp_path / "cache")
+
+
+def test_busy_pull_stops_cycle(tmp_path):
+    import fcntl
+    with (tmp_path / ".pull.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        r = subprocess.run([str(ROOT / "tools/gpu/nightly.sh"), "unused", "auto"],
+                                         env=dict(os.environ, KOI_DATA=str(tmp_path)), timeout=4)
+    assert r.returncode == 75
+    lines = (tmp_path / "gpu-health.log").read_text()
+    assert "pull failed" in lines and "training" not in lines
+
+
+def test_gpu_retries_smaller_batches_and_keeps_order():
+    def limited(paths):
+        if len(paths) > 2:
+            raise RuntimeError("CUDA out of memory")
+        return [str(p) for p in paths]
+
+    paths = [Path(str(i)) for i in range(9)]
+    assert analyze._detect_batch(limited, paths) == [(p, str(p)) for p in paths]
+
+
+def test_validation_limits_batch_size():
+    class Model:
+        def predict(self, paths, **kwargs):
+            assert len(paths) <= 4
+            return [types.SimpleNamespace(boxes=[]) for _ in paths]
+
+    assert train.predictions_as_camera(Model(), list(range(11))) == [[]]*11

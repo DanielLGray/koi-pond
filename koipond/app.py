@@ -396,7 +396,10 @@ def run(args):
             sound = Sound(cfg["audio"])
             if cfg["sensors"]["enabled"]:
                 from .sensors import Sensors
-                sensors = Sensors()
+                try:
+                    sensors = Sensors()
+                except OSError as exc:
+                    log.warning("Optional sensors unavailable: %s", exc)
         scenes = SceneManager(size, cfg, seed, dlog, first)
         unit = min(size) / 540.0      # the tuning below was done on a 960x540 picture
         tracker = PeopleTracker(match_dist=170.0 * unit, still_speed=40.0 * unit,
@@ -745,8 +748,6 @@ def run(args):
             full = rest.state == "awake" and rest.level > 0.99
             if full:   # (resting frames are slow on purpose: they'd look like the Pi struggling)
                 frames.add(frame_ms, (t1 - t0) * 1000, (t2 - t1) * 1000, (t3 - t2) * 1000)
-            if not dark:
-                scenes.tick(dt)
             window.add(people, scene)
             change = governor.feed(frame_ms, (t2 - t0) * 1000) if full else None
             if change:
@@ -819,6 +820,11 @@ def run(args):
                 window = _Window()
                 last_metrics = t_now
 
+            if not dark:
+                scenes.tick(dt)
+                if scenes.scene is not scene:
+                    prev_counters = {}
+                    write_scene_file(state, scenes.scene.name)
             frame += 1
             if headless and frame >= args.frames:
                 reason = "frames"
@@ -931,12 +937,12 @@ def test_camera(args):
     """Print what the camera detects, without touching the display."""
     cfg = config_mod.load(args.config)
     cc = cfg["camera"]
-    from .camera import MotionDetector, ai_points, class_ids, open_rig, usable
+    from .camera import MotionDetector, ai_points, open_rig, usable, wanted_classes
 
     rig, use_ai = open_rig(cc)
     mapper = Mapper.load(config_mod.state_dir() / CALIBRATION_FILE, rig.size,
                          (cfg["display"]["width"], cfg["display"]["height"]))
-    wanted = class_ids(rig.intrinsics, cc["classes"]) if use_ai else None
+    wanted = wanted_classes(rig, cc, use_ai)
     motion = MotionDetector(cc["motion_threshold"], cc["motion_min_cells"])
     thr = float(cc["threshold"])
     floor = min(thr, float(cfg["datalog"]["detection_floor"]))

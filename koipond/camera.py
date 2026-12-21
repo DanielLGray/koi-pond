@@ -165,6 +165,14 @@ def class_ids(intrinsics, names):
     return ids
 
 
+def wanted_classes(rig, cfg, use_ai):
+    if not use_ai:
+        return None
+    if getattr(rig.intrinsics, "labels", None) == ROOM_LABELS:
+        return set(range(KID, TOY + 1))
+    return class_ids(rig.intrinsics, cfg["classes"])
+
+
 def ai_points(rig, md, threshold):
     """All detections scoring >= threshold, any class, as (cx, cy, radius, class, score, size)
     in camera pixels (size = sqrt(box area): how big they look from the ceiling). None if this
@@ -187,6 +195,7 @@ def ai_points(rig, md, threshold):
             boxes = boxes / rig.imx500.get_input_size()[1]
         if intr.bbox_order == "xy":
             boxes = boxes[:, [1, 0, 3, 2]]
+    reviewed = getattr(intr, "labels", None) == ROOM_LABELS
     pts = []
     for box, score, cls in zip(boxes, scores, classes):
         if score < threshold:
@@ -194,7 +203,7 @@ def ai_points(rig, md, threshold):
         x, y, w, h = rig.imx500.convert_inference_coords(box, md, rig.picam2)
         if w <= 0 or h <= 0:
             continue
-        pts.append((x + w / 2.0, y + h / 2.0, (w + h) / 4.0, int(cls), float(score), math.sqrt(w * h)))
+        pts.append((x + w / 2.0, y + h / 2.0, (w + h) / 4.0, int(cls) + (KID if reviewed else 0), float(score), math.sqrt(w * h)))
     return pts
 
 
@@ -344,10 +353,7 @@ class CameraWorker(threading.Thread):
             rig.close()
 
     def _loop(self, rig, use_ai):
-        reviewed = use_ai and self.cfg.get("yolo") and rig.intrinsics.labels == ROOM_LABELS
-        wanted = class_ids(rig.intrinsics, self.cfg["classes"]) if use_ai and not reviewed else None
-        if reviewed:
-            wanted = set(range(KID, TOY+1))
+        wanted = wanted_classes(rig, self.cfg, use_ai)
         motion = None if use_ai else MotionDetector(self.cfg["motion_threshold"], self.cfg["motion_min_cells"])
         thr = float(self.cfg["threshold"])
         floor = min(thr, float(self.dcfg.get("detection_floor", thr)))
@@ -388,8 +394,6 @@ class CameraWorker(threading.Thread):
 
             pts, logged = [], []
             for cx, cy, r, cls, score, size in raw:
-                if reviewed:
-                    cls += KID
                 x, y = self.mapper.to_pond(cx, cy)
                 use = usable(cls, score, thr, wanted) and -0.15 * pw < x < 1.15 * pw and -0.15 * ph < y < 1.15 * ph
                 k = self.mapper.scale_at(cx, cy)

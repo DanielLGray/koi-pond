@@ -15,6 +15,7 @@ class Space(Scene):
                       for _ in range(160)]
         self.trails = []
         self.wait = 0
+        self.present = set()
 
     def poke(self, x, y):
         self.trails.append((x, y, self.now))
@@ -28,8 +29,9 @@ class Space(Scene):
             self.wait = 2 / (1 + 6 * getattr(self, "level", 0))
             self.poke(self.rng.random()*self.w, self.rng.random()*self.h*.5)
         for p in people:
-            if p.is_new:
+            if p.pid not in self.present:
                 self.poke(p.x, p.y)
+        self.present = {p.pid for p in people}
         self.trails = [t for t in self.trails if now - t[2] < 1.4]
 
     def draw(self, surf):

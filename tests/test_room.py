@@ -63,3 +63,37 @@ def test_sensors_ignore_stale_and_map_hands(monkeypatch):
     reader.presented()
     assert scene.hands == [(480, 135)]
     assert "present_ms" in reader.health()["hand"] and "touch" not in reader.health()
+
+
+def test_space_one_star_per_arrival():
+    from koipond.config import load
+    from koipond.scenes.space import Space
+    from koipond.tracker import Person
+    space = Space((960, 540), load("/nonexistent"), seed=5)
+    space.wait = 10
+    visitor = Person(1, 100, 100, 32, 0)
+    for i in range(30):
+        space.update(1/30, [visitor], i/30)
+    assert space.counters["shooting_stars"] == 1
+    assert visitor.is_new  # Space must not consume the pond's splash flag.
+    space.update(.03, [], 1.1)
+    space.update(.03, [visitor], 1.2)
+    assert space.counters["shooting_stars"] == 2
+
+
+def test_empty_heartbeat_does_not_replace_touch_latency(monkeypatch):
+    from unittest.mock import Mock
+    from koipond import sensors
+    sock = Mock()
+    monkeypatch.setattr(sensors.socket, "socket", lambda *args: sock)
+    monkeypatch.setattr(sensors.time, "time", lambda: 10.)
+    touch = dict(kind="touch", time=9.85, points=[[.5, .5]])
+    empty = dict(kind="touch", time=9.99, points=[])
+    sock.recv.side_effect = [json.dumps(x).encode() for x in (touch, empty)] + [BlockingIOError()]
+    reader = sensors.Sensors()
+    scene = Mock(w=960, h=540)
+    reader.poll(scene)
+    reader.presented()
+    scene.poke.assert_called_once_with(480, 270)
+    assert reader.health()["touch"]["present_ms"] == 150
+    assert "present_ms" not in reader.health()["touch"]

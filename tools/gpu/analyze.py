@@ -109,11 +109,17 @@ def camera_pictures(logs, since=None):
     """[(event, path)] for each camera picture that still exists, with the detections the
     camera reported in that same frame."""
     out = []
+    seen = set()
     snaps = Path(logs) / "snapshots"
     for e in read_events(logs, since):
         if e.get("type") == "snapshot" and e.get("kind") == "camera" and isinstance(e.get("file"), str):
             p = snaps / Path(e["file"]).name
-            if p.is_file():
+            # A rotated log can temporarily exist as both .jsonl and .jsonl.gz.
+            # Only the pond's snapshot files belong in a dataset.
+            if not re.fullmatch(r"camera-\d{8}-\d{6}-\d{3}(?:-\d+)?\.(?:jpg|bmp)", p.name):
+                continue
+            if p.name not in seen and p.is_file():
+                seen.add(p.name)
                 # (motion mode marks whatever moves as class -1: _det compares it as a person)
                 det = [x for x in (_det(d) for d in (e.get("det") if isinstance(e.get("det"), list) else []))
                        if x]
@@ -205,6 +211,22 @@ def load_cache(path, model):
     return cache
 
 
+def _detect_batch(detector, paths):
+    try:
+        return list(zip(paths, detector(paths), strict=True))
+    except Exception as exc:
+        # CUDA/driver failures are not corrupt images. Do not mark the cycle complete.
+        message = str(exc).lower()
+        gpu = any(word in message for word in ("cuda", "cudnn", "cublas"))
+        if isinstance(exc, MemoryError) or (gpu and (len(paths) == 1 or "out of memory" not in message)):
+            raise RuntimeError("GPU inference failed") from exc
+        if len(paths) == 1:
+            return []
+    # Release the failed call's traceback before retrying with smaller batches.
+    mid = len(paths) // 2
+    return _detect_batch(detector, paths[:mid]) + _detect_batch(detector, paths[mid:])
+
+
 def run_detector(detector, pictures, cache_path, batch=16, log=print):
     """Look at every picture not in the cache yet; append each answer to the cache as it comes."""
     cache = load_cache(cache_path, detector.name)
@@ -217,17 +239,9 @@ def run_detector(detector, pictures, cache_path, batch=16, log=print):
     with open(cache_path, "a", encoding="utf-8") as f:
         for i in range(0, len(todo), batch):
             part = todo[i:i + batch]
-            try:
-                answers = list(zip(part, detector(part)))
-            except Exception:  # noqa: BLE001 - one bad picture: go one by one
-                answers = []
-                for p in (part if len(part) > 1 else []):
-                    try:
-                        answers += list(zip([p], detector([p])))
-                    except Exception:  # noqa: BLE001 - cut short or corrupt: try again next time
-                        broken.append(p.name)
-                if len(part) == 1:
-                    broken.append(part[0].name)
+            answers = _detect_batch(detector, part)
+            completed = {p for p, _ in answers}
+            broken.extend(p.name for p in part if p not in completed)
             for p, boxes in answers:
                 boxes = _boxes(boxes)
                 cache[p.name] = boxes

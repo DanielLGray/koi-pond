@@ -187,3 +187,29 @@ def test_reviewed_masks_and_hard_negatives(tmp_path):
     out = tmp_path / "out"
     assert reviewed.prepare(tmp_path, out).is_file()
     assert (out / "labels/train/camera-20261219-020000-000.txt").read_text() == ""
+
+
+def test_auto_waits_for_changed_data_when_labels_insufficient(tmp_path, monkeypatch, fake_yolo):
+    import auto
+    data = tmp_path / "data"
+    study(data, 220, monkeypatch)
+    (data / "answers.json").write_text("{}")
+    monkeypatch.setenv("PYTHONPATH", str(FAKES) + os.pathsep + os.getenv("PYTHONPATH", ""))
+    auto.cycle(data)
+    before = calls(fake_yolo)
+    auto.cycle(data)
+    assert before == calls(fake_yolo)
+    assert not (data / "candidates").exists()
+    assert "waiting_for_labels" in (data / "gpu-health.log").read_text()
+    assert "train.py" not in json.loads((data / "auto.json").read_text())
+
+
+def test_no_comparison_when_camera_just_changed(tmp_path, monkeypatch, fake_yolo):
+    data = tmp_path / "data"
+    study(data, 220, monkeypatch)
+    with next((data / "logs").glob("events-*.jsonl")).open("a") as f:
+        print(json.dumps({"type": "session_start", "ts": 2e9, "camera": "motion"}), file=f)
+    assert train.main([str(data), "--epochs", "1"]) == 0
+    report = json.loads((data / "train/result.json").read_text())
+    assert report["pictures_compared"] == 0 < report["pictures_held_back"]
+    assert report["camera_now"] is None and report["new_model"] is None

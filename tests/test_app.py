@@ -96,3 +96,11 @@ def test_config_warnings_reach_the_event_log(tmp_path, monkeypatch):
     assert app.run(run_args(config=str(bad), frames=30)) == 0
     msgs = [e.get("msg", "") for e in events(tmp_path) if e["type"] == "log"]
     assert any("pond.fish" in m for m in msgs)
+
+
+def test_playlist_persists_actual_scene_for_cli(tmp_path, monkeypatch):
+    monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
+    path = tmp_path / "config.toml"
+    path.write_text('[scene]\nname="space"\nplaylist=["space","piano"]\nrotate_minutes=0.001\n')
+    assert app.run(run_args(config=str(path), frames=8, fps=30)) == 0
+    assert app.read_scene_file(tmp_path) == "piano"

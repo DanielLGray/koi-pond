@@ -178,3 +178,14 @@ def test_ai_worker_logs_detections_and_snapshot(monkeypatch, tmp_path):
     snaps = [e for e in events if e["type"] == "snapshot"]
     assert snaps and snaps[0]["kind"] == "camera" and (tmp_path / "snapshots" / snaps[0]["file"]).exists()
     assert any(e["type"] == "camera_status" and e["status"] == "ai" for e in events)
+
+
+def test_reviewed_model_uses_room_ids_in_live_and_camera_test():
+    from koipond import camera
+    imx = FakeIMX500("test")
+    imx.network_intrinsics.labels = camera.ROOM_LABELS
+    rig = types.SimpleNamespace(imx500=imx, intrinsics=imx.network_intrinsics, picam2=None)
+    raw = camera.ai_points(rig, {}, .4)
+    assert raw[0][3] == camera.KID
+    assert camera.wanted_classes(rig, {"classes": ["person"]}, True) == {
+        camera.KID, camera.ADULT, camera.HAND, camera.FOOT, camera.TOY}

@@ -13,7 +13,7 @@ from . import __version__, stats
 EVENTS = ("camera_stall", "camera_process_exit", "no_display", "previous_session_unclean")
 SENSORS = ("touch", "hand", "foot", "shake", "noir")
 GPU_STAGES = ("pull", "analysis", "training", "cycle")
-GPU_STATES = ("waiting_for_dataset", "waiting_for_batch", "missing_environment")
+GPU_STATES = ("waiting_for_labels", "waiting_for_dataset", "waiting_for_batch", "missing_environment")
 
 
 def number(value, ceiling=1000000):
@@ -79,9 +79,11 @@ def summarize(records):
             sample("inference_hz", cam.get("inference_hz"), 240)
         for name in SENSORS:
             info = table(table(row.get("sensors")).get(name))
-            if not number(info.get("silent_s"), 86400) or info["silent_s"] > 3:
-                continue  # sparse triggers aren't disconnects, and old readings repeat
-            sample(name + "_to_present_ms", info.get("present_ms"), 5000)
+            recent = number(info.get("silent_s"), 86400) and info["silent_s"] <= 3
+            if info.get("timed") is True or recent:
+                sample(name + "_to_present_ms", info.get("present_ms"), 5000)
+            if not recent:
+                continue
             for key in ("drift", "throttled"):
                 if info.get(key) is True:
                     flags[name + "_" + key] += 1
@@ -191,6 +193,8 @@ def gpu_health(folder):
         checks.append("Run GPU setup and check the Python environment used by the timer.")
     if "gpu0_now" not in result:
         checks.append("GPU telemetry unavailable. Verify nvidia-smi and driver access on the Linux PC.")
+    if last.get("training") == "waiting_for_labels":
+        checks.append("Training needs confident person labels in both splits. Collect examples across hours.")
     if last.get("training") == "failed":
         checks.append("Check for confident labels in both splits, then GPU memory and CUDA support.")
     if last.get("training") in ("waiting_for_dataset", "waiting_for_batch"):

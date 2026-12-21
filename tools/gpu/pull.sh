@@ -22,7 +22,7 @@ mkdir -p "$dest/logs"
 exec 9>"$dest/.pull.lock"
 if ! flock -n 9; then
   echo "Another copy from $host is still running - skipping this one."
-  exit 0
+  exit 75  # temporary contention: the caller must not process an incomplete copy
 fi
 
 ssh_cmd="ssh -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"

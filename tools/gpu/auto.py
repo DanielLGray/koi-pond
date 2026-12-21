@@ -11,7 +11,7 @@ import analyze
 def cycle(data):
     logs = data / "logs"
     pictures = analyze.camera_pictures(logs)
-    dark = analyze.dark_at([e for e, _ in pictures], list(analyze.read_events(logs)))
+    dark = analyze.dark_at([e for e, _ in pictures], analyze.read_events(logs))
     names = sorted({p.name for (_, p), off in zip(pictures, dark) if not off})
     state = data / "auto.json"
     done = json.loads(state.read_text()) if state.exists() else {}
@@ -24,25 +24,36 @@ def cycle(data):
         except OSError:
             pass  # diagnostics must not interrupt training
 
+    def save():
+        tmp.write_text(json.dumps(done))
+        tmp.replace(state)
+
     def run(script, *args):
         stage = "training" if script == "train.py" else "analysis"
         start = time.monotonic()
         try:
             subprocess.run([sys.executable, str(Path(__file__).with_name(script)), str(data),
                             "--device", "0", *args], check=True)
-        except (subprocess.CalledProcessError, OSError):
+        except (subprocess.CalledProcessError, OSError) as exc:
+            if stage == "training" and isinstance(exc, subprocess.CalledProcessError) and exc.returncode == 3:
+                done["waiting_for_labels"] = names
+                save()
+                record(stage, "waiting_for_labels")
+                return
             record(stage, "failed", round(time.monotonic()-start))
             raise
         record(stage, "ok", round(time.monotonic()-start))
         done[script] = names
-        tmp.write_text(json.dumps(done))
-        tmp.replace(state)
+        done.pop("waiting_for_labels", None)
+        save()
 
     if names and names != done.get("analyze.py"):
         run("analyze.py", "--quiet")
     fresh = len(set(names).difference(done.get("train.py", [])))
     print(f"{len(names)} lit pictures, {fresh} new since training", flush=True)
-    if len(names) >= 200 and fresh >= 50:
+    if names == done.get("waiting_for_labels"):
+        record("training", "waiting_for_labels")
+    elif len(names) >= 200 and fresh >= 50:
         output = data / "candidates" / str(time.time_ns())
         run("train.py", "--epochs", "10", "--batch", "4", "--output", str(output))
     else:
