@@ -17,9 +17,23 @@ def cycle(data):
     done = json.loads(state.read_text()) if state.exists() else {}
     tmp = state.with_suffix(".tmp")
 
+    def record(stage, status, duration=0):
+        try:
+            with (data / "gpu-health.log").open("a") as out:
+                print(stage, status, duration, file=out)
+        except OSError:
+            pass  # diagnostics must not interrupt training
+
     def run(script, *args):
-        subprocess.run([sys.executable, str(Path(__file__).with_name(script)), str(data),
-                        "--device", "0", *args], check=True)
+        stage = "training" if script == "train.py" else "analysis"
+        start = time.monotonic()
+        try:
+            subprocess.run([sys.executable, str(Path(__file__).with_name(script)), str(data),
+                            "--device", "0", *args], check=True)
+        except (subprocess.CalledProcessError, OSError):
+            record(stage, "failed", round(time.monotonic()-start))
+            raise
+        record(stage, "ok", round(time.monotonic()-start))
         done[script] = names
         tmp.write_text(json.dumps(done))
         tmp.replace(state)
@@ -31,6 +45,8 @@ def cycle(data):
     if len(names) >= 200 and fresh >= 50:
         output = data / "candidates" / str(time.time_ns())
         run("train.py", "--epochs", "10", "--batch", "4", "--output", str(output))
+    else:
+        record("training", "waiting_for_dataset" if len(names) < 200 else "waiting_for_batch")
 
 
 if __name__ == "__main__":

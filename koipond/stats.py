@@ -68,13 +68,16 @@ def clean(r):
     return r
 
 
-def iter_records(log_dir, days):
+def iter_records(log_dir, days, streams=None):
     """Yield (stream, record) from the last `days` days of logs, oldest file first."""
     since = (date.today() - timedelta(days=max(1, days) - 1)).isoformat()
     bad = 0
     for p in sorted(Path(log_dir).glob("*-????-??-??.jsonl*")):
         stream, rest = p.name.split("-", 1)
-        if rest[:10] < since:
+        if streams is not None and (stream not in streams or p.is_symlink() or not p.is_file() or
+                                    rest[10:] not in (".jsonl", ".jsonl.gz")):
+            continue
+        if rest[:10] < since or (streams is not None and rest[:10] > date.today().isoformat()):
             continue
         opener = gzip.open if p.name.endswith(".gz") else open
         try:
@@ -82,7 +85,7 @@ def iter_records(log_dir, days):
                 for line in f:
                     try:
                         r = clean(json.loads(line))
-                    except ValueError:
+                    except (ValueError, RecursionError):
                         r = None  # a half-written last line after a power cut
                     if r is None:
                         bad += 1

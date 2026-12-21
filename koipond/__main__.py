@@ -38,6 +38,8 @@ def main(argv=None):
 
     sub.add_parser("console-restore", help="give the keyboard back to the text console (service stop)")
     sub.add_parser("check-config", help="check the config file for mistakes")
+    diag = sub.add_parser("diagnostics", help="print aggregate hardware and performance JSON")
+    diag.add_argument("--days", type=int, default=7)
     st = sub.add_parser("study", help="log much more for a while, to tune the pond (see study.py)")
     st.add_argument("what", nargs="?", default="status", help="days (1-60), off, or status")
     st.add_argument("--pictures", action="store_true", help="also save small grey camera pictures")
@@ -59,6 +61,12 @@ def main(argv=None):
     rp.add_argument("--out", help="output file (default ~/koi-pond-report-<host>-<time>.tar.gz)")
 
     args = ap.parse_args(argv)
+    if args.cmd == "diagnostics":
+        from . import config, diagnostics
+        if not 1 <= args.days <= 30:
+            ap.error("--days must be between 1 and 30")
+        print(diagnostics.export(config.state_dir() / "logs", args.days))
+        return 0
     if args.cmd is None:
         args = ap.parse_args(list(argv if argv is not None else sys.argv[1:]) + ["run"])
     _setup_logging(args.verbose, quiet=args.cmd in ("weather", "stats", "report", "console-restore", "check-config",

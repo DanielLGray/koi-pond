@@ -20,17 +20,40 @@ logf="$dest/nightly.log"
 exec 8>"$dest/.cycle.lock"
 flock -n 8 || exit 0
 
+# Only fixed stage names, outcomes and elapsed seconds. Never copy command output.
+health="$dest/gpu-health.log"
+record_stage() {
+  printf '%s %s %d\n' "$1" "$2" "$((SECONDS - $3))" >> "$health" || true
+}
+cycle_start=$SECONDS
+
 # (each step checked by hand: `set -e` does nothing inside a function called with `||` below,
 # so a failed copy would otherwise go on to the analysis and the night would count as a success)
 run() {
-  "$here/pull.sh" "$host" "$dest" || return $?
+  local rc start
+  "$here/pull.sh" "$host" "$dest" || {
+    rc=$?
+    record_stage pull failed "$cycle_start"
+    return "$rc"
+  }
+  record_stage pull ok "$cycle_start"
+  start=$SECONDS
+  if [ ! -x "$venv/bin/python" ]; then
+    record_stage analysis missing_environment "$start"
+    echo "No $venv yet (run tools/gpu/setup.sh): copied, but not analysed."
+    [[ "$mode" != auto ]]
+    return $?
+  fi
   if [[ "${mode}" == auto ]]; then
     "$venv/bin/python" "$here/auto.py" "$dest" || return $?
-  elif [ -x "$venv/bin/python" ]; then
-    nice -n 10 "$venv/bin/python" "$here/analyze.py" "$dest" --quiet || return $?
-    echo "$(date '+%F %T') analysis written to $dest/analysis/summary.txt"
   else
-    echo "No $venv yet (run tools/gpu/setup.sh): copied, but not analysed."
+    nice -n 10 "$venv/bin/python" "$here/analyze.py" "$dest" --quiet || {
+      rc=$?
+      record_stage analysis failed "$start"
+      return "$rc"
+    }
+    record_stage analysis ok "$start"
+    echo "$(date '+%F %T') analysis written to $dest/analysis/summary.txt"
   fi
 }
 
@@ -38,5 +61,11 @@ mode=${2:-nightly}
 status=0
 run >> "$logf" 2>&1 || status=$?
 [ "$status" -eq 0 ] || echo "$(date '+%F %T') FAILED (exit $status) - see above" >> "$logf"
+if [ "$status" -eq 0 ]; then
+  record_stage cycle ok "$cycle_start"
+else
+  record_stage cycle failed "$cycle_start"
+fi
+tail -n 2048 "$health" > "$health.tmp" && mv "$health.tmp" "$health" || true
 tail -n 5000 "$logf" > "$logf.tmp" && mv "$logf.tmp" "$logf"
 exit "$status"

@@ -796,6 +796,7 @@ def run(args):
                 cam = dict(shared.counters)
                 d_cam = {k: cam[k] - prev_cam.get(k, 0) for k in cam}
                 dlog.metric(
+                    mapping_loaded=mapper.calibrated,
                     microphone_clips=sound.clips if sound else 0,
                     sensors=sensors.health() if sensors else {},
                     window_s=round(span, 1), target_fps=fps, scene=scene.name,
@@ -804,7 +805,8 @@ def run(args):
                     input=inter.take_stats(), mode=kinds.mode,
                     rest={k: round(v, 1) for k, v in rest_s.items() if v >= 0.05},
                     weather=None if weather is None else bool(weather.current()),
-                    camera={"status": status, "fps": round(d_cam["frames"] / span, 1),
+                    camera={"status": status, "requested_fps": cc["fps"],
+                            "fps": round(d_cam["frames"] / span, 1),
                             "dropped_estimate": d_cam["dropped_estimate"],
                             "inference_hz": round(d_cam["inferences"] / span, 1),
                             "points": d_cam["points"], "errors": d_cam["errors"]},

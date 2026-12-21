@@ -3,6 +3,7 @@ import html
 import secrets
 import subprocess
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs
 
 from .scenes import SCENES
@@ -15,6 +16,7 @@ GROUPS = {
     "Scene": ["scene " + name for name in (*SCENES, "test")],
     "Audience": ["mode auto", "mode adult", "mode kid"],
     "Night hours": ["night skip", "night resume"],
+    "Troubleshooting": ["diagnostics"],
     "Data collection": ["study off"],
 }
 ACTIONS = {action for group in GROUPS.values() for action in group}
@@ -34,7 +36,8 @@ class Controls(BaseHTTPRequestHandler):
         for title, actions in GROUPS.items():
             body += f"<h2>{title}</h2>"
             for action in actions:
-                body += f'<button name=action value="{action}">{action.split()[-1].title()}</button>'
+                label = "Download diagnostics JSON" if action == "diagnostics" else action.split()[-1].title()
+                body += f'<button name=action value="{action}">{label}</button>'
         self.send_response(200)
         self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
@@ -56,6 +59,16 @@ class Controls(BaseHTTPRequestHandler):
         if form.get("key") != [TOKEN] or action not in ACTIONS:
             return self.send_error(403)
         try:
+            if action == "diagnostics":
+                from .diagnostics import export
+                data = export(Path("/var/lib/koi-pond/logs"), 7).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Disposition", 'attachment; filename="koi-diagnostics.json"')
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
+                return
             result = subprocess.run(["koi-pond", *action.split()], stdin=subprocess.DEVNULL,
                                     capture_output=True, text=True, timeout=20)
             self.page((result.stderr or "Command failed") if result.returncode else result.stdout or action)

@@ -35,6 +35,7 @@ Usage: koi-pond <command>
   preview       run in the foreground with detections + fps drawn on the floor
   demo [scene]  run with pretend visitors (no camera) to check the projector
   test-camera   print what the camera detects, in the terminal
+  diagnostics [--days N]  local AI troubleshooting JSON without personal records
   stats [--days N]   summary of the data logs: performance, health, visitors, detections, tips
   report        bundle logs + system info into ~/koi-pond-report-*.tar.gz to share (--with-images)
   snapshot      save what the projector and camera see right now (to $STATE/logs/snapshots)
@@ -449,6 +450,7 @@ PY
   weather)
     if [ $# -gt 0 ]; then as_pond_user weather --place "$*"; else as_pond_user weather; fi ;;
   # (low priority: a study's weeks of logs take a while to read, and the pond mustn't stutter)
+  diagnostics) KOI_NICE=1 as_pond_user diagnostics "$@" ;;
   stats) KOI_NICE=1 as_pond_user stats "$@" ;;
   report) KOI_NICE=1 as_pond_user report "$@" ;;
   snapshot)

@@ -1,0 +1,51 @@
+# Troubleshooting with an AI agent
+
+Use the diagnostics JSON when you want help with performance, alignment or the GPU workflow. It is a local summary. Creating it does not start a picture study, open a camera, train a model or send data anywhere.
+
+## Get the summary
+
+On the Pi, open [adult controls](ROOM.md) and select **Troubleshooting → Download diagnostics JSON**. This covers seven calendar days. Or run the following from the Pi shell to select a period between 1 and 30 days including today.
+
+```sh
+koi-pond diagnostics --days 7 > koi-diagnostics.json
+```
+
+For the GTX 1070 Ti workflow, run the following from the **Linux PC** after updating the checkout. Replace the last directory component with the name used by your existing GPU job.
+
+```sh
+cd ~/koi-pond
+python3 -m koipond.diagnostics ~/koi-pond-data/koipond --days 7 > koi-diagnostics.json
+```
+
+The Linux version adds a local GPU 0 sample and recent job outcomes to the Pi data already copied there. It does not initiate a transfer. A failed pull can leave the PC with an older view of the Pi. Use the Pi command for fresh readings. Both commands work with existing metrics. New GPU stage records require the updated timer scripts to have run.
+
+Review the JSON before sharing. Only attach **koi-diagnostics.json**. The older `koi-pond report`, `stats`, `nightly.log`, training results, review folders and raw logs may include personal details even if images are excluded. Existing logging and retention settings are unchanged.
+
+## Ask for a diagnosis
+
+> My Pi 4 runs the projector and IMX500 camera. A separate Linux GTX 1070 Ti runs training. No NoIR camera is installed. Use the attached diagnostics to rank likely causes. Cite the measurements, distinguish missing evidence from failures, and suggest one reversible test per cause. Say what should improve after each test. Avoid requesting personal information or raw captures.
+
+Include the symptom in words, such as “touches land to the left” or “training never starts.” For comparisons, collect summaries over separate periods with the same settings. Overlapping windows include some of the same measurements.
+
+## Read the measurements
+
+| Signal | Interpretation |
+|---|---|
+| Render FPS, target, update, draw and present | Full-speed windows only. Low FPS with high draw cost suggests rendering pressure. A long present can also mean normal refresh synchronization. The 85% flag is a troubleshooting threshold. |
+| Frame p95 | The app measures the 95th percentile frame time inside each window. The export summarizes those window values. It does not compute one percentile across every frame. |
+| Requested and observed camera FPS, inference rate, dropped estimate, errors, stalls | A low inference rate with normal capture can indicate a detector bottleneck. Estimated missing frames use sensor timestamp gaps and configured FPS. |
+| Pi power, temperature, available memory and CPU | Check power and cooling before changing model settings. A firmware history flag can persist from an earlier event. |
+| Mapping loaded, dot count, RMS error and contrast | The calibration section reads the saved file. A good fit at setup cannot prove the camera has stayed aligned. Test the center and corners after a bump. A manual shift invalidates the old RMS. |
+| Sensor latency and drift | Delay ends at software display presentation, not light reaching the floor. Only recent, nonnegative readings are included. Check clock sync. Missing optional devices are expected. |
+| Linux outcomes and durations | Transfer, analysis, training and full cycle are distinct. A successful cycle can mean no training was due. Waiting for the dataset means fewer than 200 lit pictures. Waiting for a batch means fewer than 50 new ones. Training failures can include quality checks. |
+| GPU memory, temperature and utilization | A single live reading from nvidia-smi. Take it while a job runs to check pressure. Idle readings cannot rule out an earlier out-of-memory failure. |
+
+`flagged_windows` counts affected sampling windows, **not individual incidents**. Microphone clipping and logging errors come from cumulative counters, so a single incident can flag later windows in the same session. Events count matching records. Missing readings mean unavailable evidence. The reporter version identifies the code generating the summary.
+
+The Linux timer keeps the last 2,048 stage entries in `gpu-health.log` after each completed cycle. This is a rolling history independent of `--days`, which filters Pi log files. Each entry has a fixed stage, outcome and whole elapsed seconds. Durations are summarized for successful stages. No shell output is copied into that log.
+
+## Privacy boundary
+
+The exporter constructs a new JSON object from approved numerical measurements and fixed categories. It excludes pictures, recordings, transcripts, coordinates, body measurements, visitor counts and paths, scene history, keystrokes, configuration text, room names, network addresses, machine identifiers, session IDs, exact timestamps, raw errors and filenames. It skips detection and snapshot files. The source event logs can contain private records and are processed locally.
+
+Aggregate diagnostics still reveal equipment capabilities, approximate operating volume, which sensors reported, and whether data collection or training is waiting. This is data minimization, not a formal anonymity guarantee. Share only what you are comfortable disclosing.

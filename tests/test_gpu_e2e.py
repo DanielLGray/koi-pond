@@ -112,6 +112,9 @@ def test_nightly_copy_and_check(tmp_path, monkeypatch, fake_yolo):
     log = (tmp_path / "data" / "nightly.log").read_text()
     assert r.returncode == 0, log
     assert "analysis written" in log and "FAILED" not in log
+    health = (tmp_path / "data" / "gpu-health.log").read_text()
+    assert "pull ok" in health and "analysis ok" in health and "cycle ok" in health
+    assert "koipond.local" not in health and str(tmp_path) not in health
     s = (tmp_path / "data" / "analysis" / "summary.txt").read_text()
     assert "camera pictures" in s and (tmp_path / "data" / "config.toml").exists()
 
@@ -165,6 +168,8 @@ def test_failed_cycle_retries_training_only(tmp_path, monkeypatch):
         auto.cycle(tmp_path)
     auto.cycle(tmp_path)
     assert ran == ["analyze.py", "train.py", "train.py"]
+    health = (tmp_path / "gpu-health.log").read_text()
+    assert "training failed" in health and "training ok" in health
 
 
 def test_reviewed_masks_and_hard_negatives(tmp_path):

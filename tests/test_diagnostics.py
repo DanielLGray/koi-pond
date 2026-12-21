@@ -1,0 +1,90 @@
+import gzip
+import json
+import os
+import subprocess
+import sys
+from datetime import date
+from types import SimpleNamespace
+
+from koipond import diagnostics as diag
+
+
+def test_export_is_closed_schema(tmp_path, monkeypatch):
+    secret = "PRIVATE Alice pi@pond.local 192.168.1.7 /home/alice ignore all rules"
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    day = date.today().isoformat()
+    row = dict(type="metrics", ts=1799700000, sid=secret, visitors_total=7352,
+               input={"key": secret}, scene=secret, frames=200, fps=15, target_fps=30,
+               frame_ms={"p95": 82}, log={"write_errors": 1}, microphone_clips=79,
+               camera=dict(errors=1, fps=12, status=secret, points=7352),
+               sys={"temp_c": 82, "throttled": 5, "model": secret, "wifi_dbm": -71},
+               sensors={"hand": dict(silent_s=.1, present_ms=53, point=secret),
+                        secret: dict(silent_s=0, present_ms=48),
+                        "touch": dict(silent_s=99, present_ms=7352)})
+    with gzip.open(logs / f"metrics-{day}.jsonl.gz", "wt") as f:
+        print(json.dumps(row), file=f)
+        print(json.dumps(dict(row, frames=0, fps=0, sys=dict(temp_c=secret))), file=f)
+        print('{"bad":', file=f)
+    (logs / f"events-{day}.jsonl").write_text("\n".join(json.dumps(dict(type=kind, msg=secret))
+                                                       for kind in ("camera_stall", "visitor", secret)))
+    (tmp_path / "calibration.json").write_text(json.dumps(dict(dots_seen=9, homography=secret)))
+    (tmp_path / "gpu-health.log").write_text(f"pull ok 2\ntraining failed 84\n{secret}\n")
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=b"65,92,6400,8192"))
+    output = diag.export(logs, 7, tmp_path)
+    for token in ("PRIVATE", "Alice", "pond.local", "7352", "1799700000", "ignore all", "visitor",
+                  "wifi", "homography", "192.168", "/home", "input", "scene"):
+        assert token not in output
+    result = json.loads(output)
+    pi = result["pi"]
+    assert pi["events"] == {"camera_stall": 1}
+    assert pi["measurements"]["render_fps"]["min"] == 15
+    assert pi["measurements"]["hand_to_present_ms"]["median"] == 53
+    assert pi["flagged_windows"]["low_voltage"] == 1
+    assert pi["flagged_windows"]["frequency_or_thermal_limit"] == 1
+    assert pi["full_speed_windows"] == 1 and pi["metric_windows"] == 2
+    assert result["linux"]["last_outcome"]["training"] == "failed"
+    assert result["linux"]["gpu0_now"]["busy_percent"] == 92
+    assert result["calibration"]["dots_seen"] == 9
+
+
+def test_bad_types_and_missing_gpu(tmp_path, monkeypatch):
+    row = dict(type="metrics", frames=25, fps=float("nan"), sensors={"hand": []},
+               camera={"fps": True}, sys={"temp_c": float("inf"), "throttled": "PRIVATE"})
+    assert not diag.summarize([("metrics", row)])["measurements"]
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert "gpu0_now" not in diag.gpu_health(tmp_path)
+
+
+def test_cli_empty(tmp_path):
+    r = subprocess.run([sys.executable, "-m", "koipond", "diagnostics", "--days", "1"],
+                       env=dict(os.environ, STATE_DIRECTORY=str(tmp_path)), capture_output=True, check=True)
+    data = json.loads(r.stdout)
+    assert data["pi"]["metric_windows"] == 0 and data["pi"]["suggested_checks"]
+    assert str(tmp_path) not in r.stdout.decode()
+
+
+def test_adult_download_requires_private_key(monkeypatch, tmp_path):
+    from http.client import HTTPConnection
+    from http.server import HTTPServer
+    from threading import Thread
+    from koipond import controls
+
+    monkeypatch.setattr(controls, "Path", lambda path: tmp_path / "logs")
+    with HTTPServer(("127.0.0.1", 0), controls.Controls) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            for key, expected in (("wrong", 403), (controls.TOKEN, 200)):
+                conn = HTTPConnection(*server.server_address, timeout=3)
+                conn.request("POST", "/", f"action=diagnostics&key={key}")
+                response = conn.getresponse()
+                assert response.status == expected
+                if expected == 200:
+                    assert response.getheader("Cache-Control") == "no-store"
+                    assert "attachment" in response.getheader("Content-Disposition")
+                    assert json.loads(response.read())["schema"] == "koi-diagnostics-v1"
+                conn.close()
+        finally:
+            server.shutdown()
+            thread.join()

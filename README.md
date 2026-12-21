@@ -265,6 +265,7 @@ settings too, and only runs apt if a package is missing.
 | `koi-pond preview` | Run in the foreground with detection circles and fps drawn on the floor. |
 | `koi-pond demo [scene]` | Pretend visitors, no camera. Good for checking the projector. |
 | `koi-pond test-camera` | Print detections in the terminal while you walk under the camera. |
+| `koi-pond diagnostics` | [AI troubleshooting JSON](docs/DIAGNOSTICS.md) with aggregate measurements and suggested checks. |
 | `koi-pond stats` | Summary of the data logs (frame rate, temperature, visitors, detections), with tuning suggestions. |
 | `koi-pond study [days\|off] [--pictures]` | Log much more for a while (default 14 days), to share with `koi-pond report`. |
 | `koi-pond snapshot` | Save what the projector shows and what the camera sees, right now. |
@@ -311,7 +312,7 @@ These are the ones you're most likely to change:
 
 ## Logs and data
 
-The pond keeps its own logs in `/var/lib/koi-pond/logs`. Nothing leaves the Pi.
+The pond keeps logs in `/var/lib/koi-pond/logs`. The optional GPU workflow copies them to your Linux PC.
 
 * **Events:** sessions (with version, config and calibration), each visitor (how long they stayed,
   whether they stood still, how many koi came to them, kid or grown-up and how big they looked),
@@ -329,7 +330,8 @@ most 2% of the SD card: about 2.5 GB on a 128 GB card, 650 MB on a 32 GB card, n
 choose yourself). The oldest go first when the space is used up, and the logs also give way if the
 card ever gets within 1 GB of full. `koi-pond doctor` shows how much they use. Camera images are off
 unless you turn on `datalog.snapshots` or run `koi-pond snapshot`. Run `koi-pond stats` for a summary
-with suggestions. If you want help tuning, run `koi-pond report` and share the file it makes.
+with suggestions. For AI troubleshooting, use [the diagnostics summary](docs/DIAGNOSTICS.md).
+The fuller `koi-pond report` archive can include private activity records and device details.
 [docs/DATA.md](docs/DATA.md) lists every field.
 
 Always logged as well: the room's light as the camera measures it (once a minute), the whole Pi's
@@ -354,7 +356,7 @@ ones it ignores, so the "how sure before it's a person" setting can be tuned. It
 performance every 5 seconds and each visitor's path across the floor. With `--pictures` it saves a
 camera picture and the projected frame when someone arrives (at most every 2 minutes), and one
 every 5 minutes whether or not it sees anyone (that's how a check finds people it missed). Pictures are the most useful thing for tuning detection, but
-they show your room and whoever is in it. They stay on the Pi, and go into the report only with
+they show your room and whoever is in it. The GPU workflow copies them to the PC. The report archive includes them only with
 `--with-images`.
 
 It switches itself off at the end. A study may use up to 10% of the SD card (about 12 GB on a

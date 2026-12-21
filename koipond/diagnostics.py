@@ -1,0 +1,216 @@
+"""Build a new, closed-schema troubleshooting summary. Never serialize input records."""
+import argparse
+import json
+import math
+import statistics
+import subprocess
+from array import array
+from collections import Counter, defaultdict
+from pathlib import Path
+
+from . import __version__, stats
+
+EVENTS = ("camera_stall", "camera_process_exit", "no_display", "previous_session_unclean")
+SENSORS = ("touch", "hand", "foot", "shake", "noir")
+GPU_STAGES = ("pull", "analysis", "training", "cycle")
+GPU_STATES = ("waiting_for_dataset", "waiting_for_batch", "missing_environment")
+
+
+def number(value, ceiling=1000000):
+    return type(value) in (int, float) and 0 <= value <= ceiling
+
+
+def table(value):
+    return value if isinstance(value, dict) else {}
+
+
+def summarize(records):
+    readings = defaultdict(lambda: array("d"))
+    flags = Counter()
+    windows = active = 0
+    mapping = None
+
+    def sample(key, value, limit):
+        if number(value, limit):
+            readings[key].append(value)
+
+    for stream, row in records:
+        kind = row.get("type")
+        if stream == "events":
+            if kind in EVENTS:
+                flags[kind] += 1
+            if kind == "calibration" and row.get("ok") is False:
+                flags["calibration_failed"] += 1
+            if kind == "session_start" and row.get("clock_synced") is False:
+                flags["clock_sync_unconfirmed"] += 1
+            continue
+        if stream != "metrics" or kind != "metrics":
+            continue
+        windows += 1
+        if type(row.get("mapping_loaded")) is bool:
+            mapping = row["mapping_loaded"]
+        sys = table(row.get("sys"))
+        sample("temperature_c", sys.get("temp_c"), 130)
+        sample("cpu_percent", sys.get("sys_cpu_pct"), 100)
+        sample("available_ram_mb", sys.get("mem_avail_mb"), 1048576)
+        bits = sys.get("throttled")
+        bits = bits if type(bits) is int and 0 <= bits < 2**32 else 0
+        if sys.get("undervolt") is True or bits & 1:
+            flags["low_voltage"] += 1
+        if bits & 14:
+            flags["frequency_or_thermal_limit"] += 1
+        if bits & 0xf0000:
+            flags["firmware_history_flag"] += 1
+        for field in ("dropped", "write_errors"):
+            value = table(row.get("log")).get(field)
+            if number(value) and value:
+                flags["log_" + field] += 1
+        if number(row.get("microphone_clips")) and row["microphone_clips"]:
+            flags["microphone_clipping_seen"] += 1
+
+        cam = table(row.get("camera"))
+        for field in ("errors", "dropped_estimate"):
+            value = cam.get(field)
+            if number(value) and value:
+                flags["camera_" + field] += 1
+        if cam.get("status") not in ("off", "demo"):
+            sample("requested_camera_fps", cam.get("requested_fps"), 240)
+            sample("camera_fps", cam.get("fps"), 240)
+            sample("inference_hz", cam.get("inference_hz"), 240)
+        for name in SENSORS:
+            info = table(table(row.get("sensors")).get(name))
+            if not number(info.get("silent_s"), 86400) or info["silent_s"] > 3:
+                continue  # sparse triggers aren't disconnects, and old readings repeat
+            sample(name + "_to_present_ms", info.get("present_ms"), 5000)
+            for key in ("drift", "throttled"):
+                if info.get(key) is True:
+                    flags[name + "_" + key] += 1
+        if not number(row.get("frames")) or not row["frames"]:
+            continue
+        active += 1
+        sample("render_fps", row.get("fps"), 240)
+        sample("target_fps", row.get("target_fps"), 240)
+        sample("frame_p95_ms", table(row.get("frame_ms")).get("p95"), 60000)
+        for key in ("update", "draw", "present"):
+            sample(key + "_ms", table(row.get("work_ms")).get(key), 60000)
+        if number(row.get("fps"), 240) and number(row.get("target_fps"), 240):
+            if row["fps"] < .85 * row["target_fps"]:
+                flags["below_85_percent_target"] += 1
+
+    measures = {}
+    for key, values in readings.items():
+        values = sorted(values)
+        measures[key] = dict(median=round(statistics.median(values), 1),
+                             p95=round(values[math.ceil(.95*len(values))-1], 1),
+                             min=round(values[0], 1), max=round(values[-1], 1))
+    checks = []
+    if not windows:
+        checks.append("No metrics. Check logging, service health and the selected period.")
+    elif not active:
+        checks.append("No full-speed frames. Repeat during active projection.")
+    if flags["low_voltage"]:
+        checks.append("Check Pi power supply and cable under USB load.")
+    if flags["frequency_or_thermal_limit"] or measures.get("temperature_c", {}).get("max", 0) >= 80:
+        checks.append("Check cooling and power before increasing compute load.")
+    if flags["below_85_percent_target"]:
+        checks.append("Compare draw, update and present costs. Check resolution and display refresh.")
+    if flags["camera_stall"] or flags["camera_process_exit"] or flags["camera_errors"] or flags["camera_dropped_estimate"]:
+        checks.append("Check camera cable, configured FPS, inference rate and CPU load.")
+    if flags["clock_sync_unconfirmed"]:
+        checks.append("Verify device clock sync before interpreting remote latency.")
+    if any(k.endswith("_drift") for k in flags):
+        checks.append("Recheck lighting and refresh the sensor background.")
+    if mapping is False:
+        checks.append("The last mapping was a rough fallback. Recalibrate with the floor clear.")
+    if flags["microphone_clipping_seen"]:
+        checks.append("Check microphone gain and speaker feedback.")
+    if flags["log_dropped"] or flags["log_write_errors"]:
+        checks.append("Check storage space, SD card health and logging rate.")
+    return dict(last_mapping_loaded=mapping, metric_windows=windows, full_speed_windows=active, measurements=measures,
+                flagged_windows={k: v for k, v in flags.items() if k not in EVENTS and
+                                 k not in ("calibration_failed", "clock_sync_unconfirmed")},
+                events={k: flags[k] for k in (*EVENTS, "calibration_failed", "clock_sync_unconfirmed") if flags[k]},
+                suggested_checks=checks)
+
+
+def calibration(path):
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
+            return {"state": "unavailable"}
+        data = table(json.loads(path.read_bytes()))
+    except (OSError, ValueError, RecursionError):
+        return {"state": "unreadable"}
+    result = {"state": "file_present"}
+    for key, maximum in (("rms_error_px", 5000), ("dots_seen", 12), ("contrast", 100)):
+        if number(data.get(key), maximum):
+            result[key] = round(data[key], 1)
+    return result
+
+
+def gpu_health(folder):
+    counts = Counter()
+    last = {}
+    elapsed = defaultdict(list)
+    path = folder / "gpu-health.log"
+    try:
+        if path.is_file() and not path.is_symlink():
+            with path.open("rb") as f:
+                f.seek(max(0, path.stat().st_size - 131072))
+                for line in f:
+                    fields = line.decode("ascii", "replace").split()
+                    if len(fields) != 3:
+                        continue
+                    stage, outcome, seconds = fields
+                    if stage not in GPU_STAGES or outcome not in ("ok", "failed", *GPU_STATES):
+                        continue
+                    if not seconds.isdigit() or len(seconds) > 6:
+                        continue
+                    counts[stage + "_" + outcome] += 1
+                    last[stage] = outcome
+                    if outcome == "ok":
+                        elapsed[stage].append(int(seconds))
+    except OSError:
+        pass
+    result = dict(recent_stage_counts=dict(counts), last_outcome=last,
+                  median_seconds={k: round(statistics.median(v)) for k, v in elapsed.items()})
+    try:
+        output = subprocess.run(["nvidia-smi", "-i", "0", "--query-gpu=temperature.gpu,utilization.gpu,"
+                                 "memory.used,memory.total", "--format=csv,noheader,nounits"],
+                                capture_output=True, timeout=4, check=True).stdout
+        values = [int(v) for v in output.split(b",")]
+        if len(values) == 4 and all(number(v, lim) for v, lim in zip(values, (130, 100, 1048576, 1048576))):
+            result["gpu0_now"] = dict(zip(("temp_c", "busy_percent", "vram_used_mib", "vram_total_mib"), values))
+    except (ValueError, OSError, subprocess.SubprocessError):
+        pass
+    checks = []
+    if not counts:
+        checks.append("No recent job records. Confirm the timer is installed and the data folder is correct.")
+    if last.get("pull") == "failed":
+        checks.append("Check SSH key access, rsync and Pi log permissions before debugging CUDA.")
+    if last.get("analysis") == "missing_environment":
+        checks.append("Run GPU setup and check the Python environment used by the timer.")
+    if "gpu0_now" not in result:
+        checks.append("GPU telemetry unavailable. Verify nvidia-smi and driver access on the Linux PC.")
+    if last.get("training") == "failed":
+        checks.append("Check for confident labels in both splits, then GPU memory and CUDA support.")
+    if last.get("training") in ("waiting_for_dataset", "waiting_for_batch"):
+        checks.append("Training is waiting for enough eligible frames. This is an expected idle state.")
+    result["suggested_checks"] = checks
+    return result
+
+
+def export(logs, days, gpu=None):
+    records = stats.iter_records(logs, days, streams=("metrics", "events"))
+    report = dict(schema="koi-diagnostics-v1", reporter_version=__version__, requested_days=days,
+                  pi=summarize(records), calibration=calibration(logs.parent / "calibration.json"))
+    if gpu is not None:
+        report["linux"] = gpu_health(gpu)
+    return json.dumps(report, allow_nan=False, indent=2, sort_keys=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("data", type=Path, help="Linux data folder populated by pull.sh")
+    parser.add_argument("--days", type=int, default=7, choices=range(1, 31))
+    args = parser.parse_args()
+    print(export(args.data / "logs", args.days, args.data))
