@@ -29,8 +29,8 @@ adaptive_fps = true  # drop to 30 (then 20) fps if the Pi can't keep up, and try
 # outline = true       # light rims round fish/cars/trains/balls (floor default: on for wood)
 # line_scale = 2.0     # thicker lines (floor default: hardwood 2, light 1.5, white 1)
 # backdrop = "minimal" # "minimal" = black surround + lit road/track; "full" = all the scenery
-flip_x = false       # mirror left/right
-flip_y = false       # mirror top/bottom
+flip_x = true        # default ceiling mount: mirror left/right
+flip_y = true        # default ceiling mount: mirror top/bottom
 
 [pond]
 style = "water"      # "water" = dark teal pond with pebbles; "dark" = black, so the fish swim on your floor

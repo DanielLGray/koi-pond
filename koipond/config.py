@@ -39,8 +39,9 @@ DEFAULTS = {
         "outline": False,      # light rims round fish, cars, trains, balls (reads well on dark floors)
         "line_scale": 1.0,     # thicker ripples, rails and markings (2 for wood floors)
         "backdrop": "full",    # "full" scenery, or "minimal": black surround, lit road/track bed only
-        "flip_x": False,       # mirror if the image comes out reversed
-        "flip_y": False,
+        # The default ceiling mount is upside down. Set both false for a normal mount.
+        "flip_x": True,
+        "flip_y": True,
     },
     "pond": {
         "style": "water",      # "water" (dark teal pond) or "dark" (black: fish swim on your floor)

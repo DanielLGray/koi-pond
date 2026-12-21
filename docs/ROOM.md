@@ -4,7 +4,7 @@
 
 Install the same revision on the Pi and the Linux PC. The main pond works without a NoIR, Brio, phone or GPU. The examples use the Pi login `pi@koipond.local`. Substitute the service account and hostname from your installation.
 
-1. With nobody on the floor, choose `koi-pond orientation inverted` for a 180° rotation or `koi-pond orientation normal` to reset both flips. For just one axis use `display.flip_x` or `flip_y` in the config.
+1. The default is upside down for a ceiling-mounted projector. With nobody on the floor, choose `koi-pond orientation normal` for a normal mount or `koi-pond orientation inverted` to restore the upside-down default. For just one axis use `display.flip_x` or `flip_y` in the config.
 2. If you have a working map, save it first with `koi-pond profile save lounge-day`. Use a new name for each snapshot.
 3. Run `koi-pond calibrate --focus --color` with the projector on. Focus the projector first. During the 30-second checkerboard, gently turn the IMX500 focus ring with its lens tool. Watch the current score over SSH. Return to the sharpest position and clear the view. The camera measures 12 dots. The optional color step measures a neutral patch through the camera and reduces strong projector channels by at most 25%. This is approximate white balance. A plain calibration clears the correction.
 4. Run `koi-pond scene test`. Verify the ring at the center and four corners. For a constant error only, `koi-pond profile shift 8 -4` moves detections eight logical pixels right and four up at the saved resolution. This example is not a measurement of your room. If errors vary with position, recalibrate. A floor map cannot remove perspective error from a person's head above the floor.

@@ -176,9 +176,9 @@ it quietly instead of restarting over and over.
 * Point both straight down, with the camera right beside the projector lens. The camera's field of
   view (about 66°×52°) is wider than the projector's image, so from there it sees the whole pond.
 * The AI Camera's focus is manual: turn the lens until the floor is sharp.
-* Leave the projector's keystone at 0. Its orientation doesn't matter, because calibration works out how
-  the camera and the projection line up. If the image comes out mirrored, set `flip_x`/`flip_y` in
-  the config.
+* Leave the projector's keystone at 0. The default assumes a ceiling projector mounted upside down,
+  so both `flip_x` and `flip_y` start enabled. Use `koi-pond orientation normal` for a normal mount.
+  Calibration still determines how the camera and projection line up.
 * The H1 is a tabletop projector, so keep its vents clear when it points down. If it runs hot, mount it level
   and bounce the image off a 45° mirror. Calibration copes with that too.
 * Dim room light makes the pond look best and helps calibration.
