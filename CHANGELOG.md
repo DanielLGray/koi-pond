@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.7.1: the AI Camera, a Brio and a NoIR at once
+
+* **The Brio helper could grab the AI Camera's port.** On the pond Pi `/dev/video0` is the Pi's own
+  camera port, and `--camera 0` (the default) pointed there. The helper now refuses the Pi's camera
+  port, and `--camera brio` finds the Brio by name.
+* **The NoIR couldn't be set up on a Pi without a screen.** Setup needed a desktop window. Without
+  one it now prints an address: open it on your phone, tap the floor test's corners on the camera's
+  picture, Save.
+* **The floor test's corners are numbered 1-4**, and setup maps them exactly (they sit a little in
+  from the edge; the old setup treated them as the very corners).
+* **Two cameras' hands took turns.** Each helper now names itself (`--name`, default brio / noir),
+  and the pond adds up everyone's hands and feet from every camera. Health is kept per camera, so
+  one going quiet can't hide behind the other; the diagnostics count them without naming them.
+* `--line 0` turns off the touch strip for a camera mounted high (hands and feet only).
+* docs/ROOM.md says where each camera goes: AI Camera on the ceiling, Brio high at the middle of a
+  long side (hands and feet), NoIR low on the other side with an infrared light (touches in the dark).
+
 ## 2.7.0: seven toddler scenes
 
 Big targets, nothing to read and nothing to lose (see "For toddlers" in the README):

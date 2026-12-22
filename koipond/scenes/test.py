@@ -6,7 +6,8 @@ For setting up the projector on your actual floor. What to look at:
   * the colour swatches: on wood, blues and purples go dark and whites go tan
   * the line widths: the thinnest one you can see from standing height
   * the checkerboards: adjust the projector's focus until the finest one is crisp
-  * the corner brackets: they should sit inside the area the camera can see
+  * the corner brackets: they should sit inside the area the camera can see. They're numbered
+    1-4 for setting up a Brio or NoIR (tools/floor_input.py --setup)
   * stand on the floor: a ring follows each person the camera tracks (checks calibration),
     labelled KID or ADULT with the size the camera sees (for `koi-pond teach`)
   * click, scroll and type: each mouse button and key shows where it lands (checks
@@ -85,9 +86,12 @@ class TestPattern(Scene):
         # Corner brackets + centre cross
         L = 40 * u
         t = lw(self, 2)
-        for cx, cy, sx, sy in ((m, m, 1, 1), (W - m, m, -1, 1), (m, H - m, 1, -1), (W - m, H - m, -1, -1)):
+        # (numbered 1-4 going round: tools/floor_input.py --setup asks for them in that order)
+        for n, (cx, cy, sx, sy) in ((1, (m, m, 1, 1)), (2, (W - m, m, -1, 1)), (3, (W - m, H - m, -1, -1)),
+                                    (4, (m, H - m, 1, -1))):
             pygame.draw.line(s, (255, 220, 60), (cx, cy), (cx + sx * L, cy), t)
             pygame.draw.line(s, (255, 220, 60), (cx, cy), (cx, cy + sy * L), t)
+            text(s, str(n), (cx + sx * L * 0.75, cy + sy * L * 0.85), int(34 * u), (255, 220, 60))
         pygame.draw.line(s, (255, 220, 60), (W / 2 - L / 2, H - 50 * u), (W / 2 + L / 2, H - 50 * u), t)
         pygame.draw.line(s, (255, 220, 60), (W / 2, H - 50 * u - L / 2), (W / 2, H - 50 * u + L / 2), t)
         return s

@@ -77,8 +77,13 @@ def summarize(records):
             sample("requested_camera_fps", cam.get("requested_fps"), 240)
             sample("camera_fps", cam.get("fps"), 240)
             sample("inference_hz", cam.get("inference_hz"), 240)
-        for name in SENSORS:
-            info = table(table(row.get("sensors")).get(name))
+        # (keys are a kind of event, or "kind@source" when a helper names itself: "touch@noir".
+        # Only the kind is reported - the closed list below - never the source's name.)
+        for key, info in table(row.get("sensors")).items():
+            name = key.split("@", 1)[0] if isinstance(key, str) else None
+            if name not in SENSORS:
+                continue
+            info = table(info)
             recent = number(info.get("silent_s"), 86400) and info["silent_s"] <= 3
             if info.get("timed") is True or recent:
                 sample(name + "_to_present_ms", info.get("present_ms"), 5000)

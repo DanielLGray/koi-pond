@@ -48,13 +48,61 @@ Hold the mouse wheel for 1.2 seconds, or left click, to change scenes (left clic
 
 For microphone response install the Python sounddevice package and PortAudio for the service interpreter, choose the default capture device, set `microphone = true` in `[audio]` and restart. Keep speakers away from the mic to avoid feedback. The app measures level and clipping without saving samples. Missing audio devices leave the pictures running.
 
-## Optional sensors
+## Optional sensors: three cameras at once
 
-Set `enabled = true` under `[sensors]` and restart. Keep clocks synchronized. The app listens only on UDP loopback port 8766. Measurements use software timestamps through display presentation, excluding exposure before capture returns and projector processing. Verify actual photon latency with a high-frame-rate recording of a touch and its projected response. Check metrics for delay, silent intervals, clipping, estimated missing AI frames, camera errors and frame rates.
+The AI Camera stays the pond's own camera. A Brio and a NoIR can add to it at the same time, each
+doing a different job from a different spot:
 
-* **Brio** Secure it outside the walking area with a low, slightly downward view and strain relief. Use a computer with OpenCV, NumPy and a desktop. Run `python3 tools/floor_input.py --camera 0 --setup --line .9` while displaying the test pattern. Click the logical corners in order, then leave the floor clear for three seconds. Reuse the saved map without `--setup`. The line is the fractional image height of one contact strip. Motion across it is a touch estimate. Test the strip against shadows and moving projections. A change above 35 grayscale levels suppresses touches until light returns or the background is relearned by restarting.
-* **Hands and feet** For a higher camera with a full body view add `--pose /path/to/pose_landmarker_lite.task` with MediaPipe Tasks installed. Use a separate `--map overhead.npy` and run setup for that view. The test scene prompts for hands and feet every five seconds. Check the pink rings. These show alignment and do not adjust depth. The piano uses index landmarks and allows multiple notes.
-* **Remote camera** Append `--pipe | ssh pi@koipond.local 'cd /opt/koi-pond && python3 -m koipond.sensors'` to the camera command. Only events and health data cross SSH. On a future Pi 3A+ with Picamera2, OpenCV and a NoIR module, use `--noir --map noir.npy` with setup and the relay. This reads the thermal throttle flag via vcgencmd. Leave this off until installed.
+| Camera | Plugged into | Where | Job |
+|---|---|---|---|
+| AI Camera | the pond Pi 4's camera port | ceiling, beside the projector lens, looking straight down | tracks everyone, in every scene |
+| Brio | the pond Pi 4's blue USB 3 port | a shelf or wall at the middle of one **long** side of the picture, about 1.2-1.5 m up and 1-2 m back, tilted down until the whole picture and everyone's feet are in view | hands and feet (piano, floor test) |
+| NoIR | its own Pi (the 3A+): a Pi 4 has one camera port, and the AI Camera has it | low on the other long side, 10-20 cm off the floor, looking across it, with an infrared light beside it | foot touches along a line across the floor, even with the room dark |
+
+Keep both out of the walking area with the cables taped down, and don't point either at a window or
+at the projector lens. Seen from the middle of a long side, the piano's keys run left to right, so a
+hand's position along them stays accurate even though it's above the floor.
+
+On the pond Pi: set `enabled = true` under `[sensors]` in the config and restart. The pond listens
+for these helpers on this Pi only (UDP port 8766). Keep the clocks synchronized (both Pis do this by
+themselves when online).
+
+**Brio, on the pond Pi.** Install OpenCV (`sudo apt install python3-opencv`) and, for hands and feet,
+MediaPipe and its `pose_landmarker_lite.task` model. Show the floor test (`koi-pond scene test`): its
+corners are numbered 1 to 4. Then:
+
+```sh
+cd /opt/koi-pond
+python3 tools/floor_input.py --camera brio --map ~/brio.npy --setup
+nice -n 10 python3 tools/floor_input.py --camera brio --map ~/brio.npy --line 0 --pose ~/pose_landmarker_lite.task
+```
+
+Setup asks you to tap corners 1, 2, 3 and 4. Without a screen on the Pi it prints an address: open it
+on your phone (same Wi-Fi), tap the corners on the camera's picture and press Save. `--camera brio`
+finds the Brio by name; the helper refuses the Pi's own camera port, which the AI Camera is using.
+`--line 0` turns off the touch strip, which suits a camera this high.
+
+**NoIR, on its own Pi.** Install Picamera2 and OpenCV (`sudo apt install python3-picamera2
+python3-opencv`), copy `tools/floor_input.py` over, and give that Pi an SSH key for the pond Pi.
+With the floor test showing:
+
+```sh
+python3 floor_input.py --noir --map noir.npy --setup
+python3 floor_input.py --noir --map noir.npy --pipe | ssh pi@koipond.local 'cd /opt/koi-pond && python3 -m koipond.sensors'
+```
+
+The touch strip is the line at `--line` (default 0.9 of the way down the picture): a foot crossing it
+is a touch, and the scene reacts there. Test it against shadows and the moving projection. A change
+of over 35 grey levels in the room's light pauses touches until it settles. It also reports the Pi's
+thermal throttling.
+
+Each helper names itself (`--name`, default brio or noir), so the pond keeps their hands apart and
+their health separate: one going quiet shows on its own in the metrics, and the diagnostics count
+it without naming it. The floor test prompts for hands and feet every five seconds and rings each
+one it gets. These show where things are on the floor; a hand held up high lands a little further
+away than it is. Measurements use software timestamps through display presentation, excluding
+exposure before capture returns and projector processing.
+
 * **iPhone SE** On the Pi run `python3 tools/phone.py HOST CERT.pem KEY.pem` with a LAN hostname and matching TLS certificate trusted by Safari. Restrict TCP 8767 to your LAN. Open the temporary URL, tap Enable motion and allow access. Keep the page awake. A shake sends a timestamped splash. The phone sends no raw motion history. Stop the server after use.
 * **Capture** Add `--capture /private/folder` to the camera helper to opt in to up to 100 coarse silhouettes and floor masks per run. No RGB frame or speech is saved by this helper. Treat silhouettes as private. This is separate from the original picture study.
 
