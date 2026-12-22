@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.9.2: the GPU kit takes its turn
+
+* **Gives way to the GPU's other users** (`tools/gpu/gpushare.py`). Before any GPU step, the
+  nightly and `auto` timers check two things. First, Adstrip: nothing starts while
+  `adstrip.service` is running or starting, or when its timer fires within 30 minutes. Second,
+  the card itself: it's busy at 50% load or more, or under 3 GB free, in 2 of 3 readings (the
+  same test Adstrip uses). The nightly run waits up to 2 hours, then leaves the analysis for the
+  next night; the copy is kept either way. `auto` tries again a minute later. A wait is logged as
+  `gpu_busy` in `gpu-health.log`, not as a failure.
+* **The pond's PyTorch processes keep to 60% of the card's memory**, so whatever starts next still
+  fits. Analysis halves its batches if it needs more.
+* The timer's service runs at the lowest disk priority and Nice 15. The nightly default moves
+  from 03:30 to 01:30, done before Adstrip's first run at 3am Pacific (run `install-timer.sh`
+  again to move an existing one).
+* Settings are `KOI_GPU_*` environment variables (`systemctl --user edit koi-pond-nightly.service`).
+  docs/GPU.md: "Sharing the GPU".
+
 ## 2.9.1: feet from a camera on the wall, too
 
 * **Feet are found for a camera at any angle.** 2.9.0 assumed a camera on the ceiling looking

@@ -44,12 +44,46 @@ The Pi needs rsync too (`sudo apt install rsync`; the installer adds it from 2.5
 ## 4. Nightly copy and check
 
 ```
-~/koi-pond/tools/gpu/install-timer.sh pi@koipond.local 03:30
+~/koi-pond/tools/gpu/install-timer.sh pi@koipond.local 01:30
 ```
 
-A systemd user timer runs `nightly.sh` at 03:30: `pull.sh` (rsync, only what's new, nothing deleted
+A systemd user timer runs `nightly.sh` at 01:30: `pull.sh` (rsync, only what's new, nothing deleted
 on the PC, lowest priority on the Pi), then `analyze.py`. If the PC is off then, it runs when it
-next starts.
+next starts. This only checks the camera's pictures; it doesn't train anything. Training is
+either by hand (below) or the `auto` timer ([ROOM.md](ROOM.md#automatic-nvidia-workflow)).
+Either way the Pi never changes its model by itself.
+
+### Sharing the GPU
+
+The pond's GPU work is never urgent, so it gives way to everything else on the card
+(`tools/gpu/gpushare.py`):
+
+* **Adstrip.** While `adstrip.service` is running or starting, or when its timer fires within 30
+  minutes, nothing starts. Otherwise a long training run could make Adstrip's own check find the
+  GPU busy and skip a slot.
+* **Anything else busy on the GPU** (a game, another training). It counts as busy at 50% load or
+  more, or under 3 GB of memory free, in 2 of 3 readings a second apart. That's the same test
+  Adstrip uses, so neither starts on top of the other.
+* The nightly run waits up to 2 hours for the card. If it's still busy, the copy is kept and the
+  analysis waits for the next night. The `auto` timer just tries again a minute later.
+* The pond's processes cap themselves at 60% of the card's memory, so whatever starts next still
+  has room. A step that needs more halves its batches. They also run at the lowest disk priority
+  and low CPU priority.
+
+The default 01:30 nightly run finishes well before Adstrip's first run at 3am Pacific. To change
+any of this, run `systemctl --user edit koi-pond-nightly.service` and add, for example:
+
+```ini
+[Service]
+Environment=KOI_GPU_YIELD_TO="adstrip.service ollama.service"
+Environment=KOI_GPU_MIN_FREE_MIB=4000
+Environment=KOI_GPU_MEMORY_FRACTION=0.5
+```
+
+`KOI_GPU_LEAD_MINUTES`, `KOI_GPU_BUSY_PERCENT`, `KOI_GPU_WAIT_MINUTES` (nightly) and
+`KOI_GPU_INDEX` work the same way. `python3 tools/gpu/gpushare.py` says now whether the pond
+would start, and why not. `grep gpu_busy ~/koi-pond-data/*/gpu-health.log` shows when it waited.
+If your PC was set up with 03:30, run `install-timer.sh` again to move it to 01:30.
 
 The Pi sends the camera threshold as a fallback for analysis. The training PC writes that
 value to its own `config.toml`. The Pi keeps the complete configuration, including any Shelly

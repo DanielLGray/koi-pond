@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 
 import analyze
+import gpushare
 
 RETRY_AFTER_S = 30 * 60   # between tries, once a step has failed twice in a row
 
@@ -54,6 +55,12 @@ def cycle(data):
                   f"{round((RETRY_AFTER_S - (time.time() - at)) / 60)} min", flush=True)
             record(stage, "retry_delayed")
             return "waiting"
+        # The GPU's other users come first (Adstrip, a game): this is tried again a minute later
+        why = gpushare.busy_reason()
+        if why:
+            print(f"{script} waits: {why}", flush=True)
+            record(stage, "gpu_busy")
+            return "busy"
         start = time.monotonic()
         try:
             subprocess.run([sys.executable, str(Path(__file__).with_name(script)), str(data),
@@ -78,7 +85,10 @@ def cycle(data):
         return "ok"
 
     if names and names != done.get("analyze.py"):
-        if run("analyze.py", "--quiet") != "ok":
+        outcome = run("analyze.py", "--quiet")
+        if outcome == "busy":
+            return
+        if outcome != "ok":
             # (analysis is waiting out its failures: training checks the same pictures with the
             # same GPU, so it waits too - until an analysis of the current pictures has worked)
             print("Training waits for the analysis to work again", flush=True)

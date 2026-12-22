@@ -47,6 +47,13 @@ run() {
   if [[ "${mode}" == auto ]]; then
     "$venv/bin/python" "$here/auto.py" "$dest" || return $?
   else
+    # Give way to the GPU's other users (Adstrip, a game): wait up to 2 hours for it, else
+    # leave the analysis to tomorrow night - the pictures are copied either way (gpushare.py)
+    if ! "$venv/bin/python" "$here/gpushare.py" --wait "${KOI_GPU_WAIT_MINUTES:-120}"; then
+      record_stage analysis gpu_busy "$start"
+      echo "$(date '+%F %T') the GPU stayed busy: analysis left for the next run"
+      return 0
+    fi
     nice -n 10 "$venv/bin/python" "$here/analyze.py" "$dest" --quiet || {
       rc=$?
       record_stage analysis failed "$start"

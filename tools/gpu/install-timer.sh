@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Run nightly.sh every night (copy from the Pi + GPU check), as you, with a systemd user timer.
 #
-#   tools/gpu/install-timer.sh <user>@<pi-name>.local [HH:MM]     (default 03:30)
+#   tools/gpu/install-timer.sh <user>@<pi-name>.local [HH:MM]     (default 01:30)
+#   tools/gpu/install-timer.sh <user>@<pi-name>.local auto       (check every minute, train too)
 #   tools/gpu/install-timer.sh --remove
 #
 # If the PC is off or asleep at that time, it runs the next time it's on. "Linger" is switched on
@@ -21,7 +22,9 @@ if [ "${1:-}" = --remove ]; then
 fi
 
 host=${1:?usage: install-timer.sh <user>@<pi-name>.local [HH:MM]   or   --remove}
-at=${2:-03:30}
+# (01:30: done before Adstrip's day of runs starts at 3am; either way the GPU work waits its turn
+# - see gpushare.py)
+at=${2:-01:30}
 if ! [[ "$host" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_@.:-]*$ ]]; then
   echo "Not a <user>@<pi-name> I can use: '$host' (letters, digits, @ . : _ - only)" >&2
   exit 1
@@ -29,7 +32,7 @@ fi
 mode=nightly
 if [[ "$at" == auto ]]; then
   mode=auto
-  at=03:30
+  at=01:30
 fi
 # shellcheck source=tools/gpu/common.sh
 . "$here/common.sh"
@@ -71,7 +74,10 @@ Description=Copy the koi pond's logs from $host and check them on the GPU
 [Service]
 Type=oneshot
 ExecStart="$here/nightly.sh" "$host" $mode
-Nice=10
+# Background work: the lowest disk priority and a low CPU one. The GPU gives way to Adstrip and
+# to anything busy on it (gpushare.py; KOI_GPU_* settings: systemctl --user edit $name.service)
+Nice=15
+IOSchedulingClass=idle
 TimeoutStartSec=6h
 UNIT
 cat > "$unit_dir/$name.timer" <<UNIT

@@ -121,6 +121,9 @@ def main(argv=None):
     ap.add_argument("--teacher", default="yolo11x.pt")
     ap.add_argument("--device", default=None)
     a = ap.parse_args(argv)
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import gpushare
+    gpushare.limit_memory(a.device)   # (leave room on the card for whatever else starts on it)
     data = Path(a.data).expanduser().resolve()
     pictures = analyze.camera_pictures(data / "logs")
     # (not the ones from dark hours: a dark room's grainy pictures make poor labels)

@@ -718,6 +718,9 @@ def main(argv=None):
     ap.add_argument("--no-gpu-check", action="store_true", help="skip the pictures, just the log summary")
     ap.add_argument("--quiet", action="store_true", help="don't print the summary (the nightly run)")
     a = ap.parse_args(argv)
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import gpushare
+    gpushare.limit_memory(a.device)   # (leave room on the card for whatever else starts on it)
     if a.since and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", a.since):
         ap.error("--since wants a day like 2026-12-19")
     det = None
