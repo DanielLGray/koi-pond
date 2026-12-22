@@ -2,12 +2,9 @@ import numpy as np
 import pygame
 
 from .common import Scene
-from ..camera import ADULT, KID
+from ..camera import BODY
 from ..sound import waveform
 from ..ui import text
-
-
-PLAYERS = (0, -1, KID, ADULT)   # a person, a motion blob, a kid or a grown-up (a reviewed model)
 
 
 class Piano(Scene):
@@ -39,7 +36,7 @@ class Piano(Scene):
         # people play (not a rolling ball, a toy or the cat; the mouse plays by clicking), and only
         # on the keys: the camera sees past the edges of the projection.
         spots = list(getattr(self, "hands", [])) + list(getattr(self, "feet", []))
-        spots += [(p.x, p.y) for p in people if p.cls in PLAYERS]
+        spots += [(p.x, p.y) for p in people if p.cls in BODY]
         keys = {int(8*x/self.w) for x, y in spots if 0 <= x < self.w and 0 <= y < self.h}
         for i in sorted(keys):
             # A key plays when something arrives on it - not again while someone stays, and not

@@ -154,7 +154,7 @@ class Moles(Scene):
     # ------------------------------------------------------------------ simulation
     def update(self, dt, people, now):
         self.now = now
-        feet = walkers(people)
+        feet = walkers(self, people)
         for m in self.moles:
             if feet:
                 p = min(feet, key=lambda q: (q.x - m.x) ** 2 + (q.y - m.y) ** 2)
@@ -180,7 +180,8 @@ class Moles(Scene):
         if self.next_up <= 0 and up < most:
             # (not right under someone: they should get to stomp, not just stand there)
             down = [m for m in self.moles if m.state == "down" and now - m.t > 1.0
-                    and not any(math.hypot(p.x - m.x, p.y - m.y) < self.R * 1.2 for p in feet)]
+                    and not any(math.hypot(p.x - m.x, p.y - m.y) < max(self.R * 1.2, self.R * 0.95 + p.r * 0.3)
+                                for p in feet)]
             if down:
                 # Near whoever's playing, so small legs can reach
                 def weight(m):

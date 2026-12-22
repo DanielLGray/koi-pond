@@ -22,6 +22,7 @@ log = logging.getLogger("koipond.camera")
 CAM_SIZE = (640, 480)
 ROOM_LABELS = ["kid", "adult", "hand", "foot", "toy"]
 KID, ADULT, HAND, FOOT, TOY = range(101, 106)
+BODY = (0, -1, KID, ADULT)  # stock person, motion blob, or a reviewed model's kid or adult
 # Class ids for the stock MobileNet-SSD model (COCO, 91-id layout) if the model has no labels.
 COCO_IDS = {"person": 0, "bicycle": 1, "car": 2, "bird": 15, "cat": 16, "dog": 17, "horse": 18,
             "sports ball": 36, "frisbee": 33, "teddy bear": 87}

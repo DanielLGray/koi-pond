@@ -54,7 +54,7 @@ class ColorPop(Scene):
         self.sprites = [[ball_sprite(r, c, self.outline) for r in self.radii] for c in COLORS]
         self.want = self.rng.randrange(len(COLORS))
         self.stars = 0
-        self.last_find = 0.0
+        self.last_find = None
         self.party_until = -1.0
         self.balls = []
         self.rings = []           # [x, y, r, color, age]
@@ -66,6 +66,8 @@ class ColorPop(Scene):
 
     # ------------------------------------------------------------------ bubbles
     def _spawn(self, color=None, x=None, y=None):
+        if self.party_until > 0:
+            return
         rng = self.rng
         wanted = sum(1 for b in self.balls if b.color == self.want)
         if color is None:
@@ -155,12 +157,21 @@ class ColorPop(Scene):
     def update(self, dt, people, now):
         self.now = now
         u = self.unit
+        if self.last_find is None:
+            self.last_find = now
+            for b in self.balls:
+                b.born = now
         if self.party_until > 0 and now >= self.party_until:
             self._new_round()
         if self.party_until < 0 and now - self.last_find > QUIET_S:
             self.want = (self.want + 1) % len(COLORS)       # gently try another colour
             self.last_find = now
-        for p in walkers(people):
+            # A full board won't spawn replacements until someone pops a ball.
+            need = 3 - sum(b.color == self.want for b in self.balls)
+            others = [b for b in self.balls if b.color != self.want]
+            for b in others[:max(0, need)]:
+                b.color = self.want
+        for p in walkers(self, people):
             for b in list(self.balls):
                 if math.hypot(b.x - p.x, b.y - p.y) < b.r + p.r * 0.6:
                     self._pop(b)

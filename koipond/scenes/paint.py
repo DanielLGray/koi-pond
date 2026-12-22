@@ -114,7 +114,7 @@ class Paint(Scene):
         self._splat_at(x, y, PALETTE[self.rng.randrange(len(PALETTE))], 0.8)
 
     def press(self, x, y, button):
-        if button == 3:
+        if button != 1:    # short wheel clicks arrive as a single press on release
             self._splat_at(x, y, PALETTE[self.brush], 1.4)
         else:
             self.drawing = (x, y)
@@ -122,7 +122,8 @@ class Paint(Scene):
             self.count("strokes")
 
     def release(self, x, y, button, vx, vy):
-        self.drawing = None
+        if button == 1:
+            self.drawing = None
 
     def scroll(self, x, y, dy):
         self.brush = (self.brush + (1 if dy > 0 else -1)) % len(PALETTE)
@@ -146,7 +147,8 @@ class Paint(Scene):
             self.canvas.blit(self.fade_mul, (0, 0), special_flags=pygame.BLEND_RGB_MULT)
             self.canvas.blit(self.fade_sub, (0, 0), special_flags=pygame.BLEND_RGB_SUB)
         here = set()
-        for p in walkers(people):
+        feet = walkers(self, people)
+        for p in feet:
             here.add(p.pid)
             w = self._color_for(p)
             color = PALETTE[w[0]]
@@ -171,7 +173,7 @@ class Paint(Scene):
                 pygame.draw.line(self.canvas, PALETTE[self.brush], (x0, y0), (x1, y1), width * 2)
                 pygame.draw.circle(self.canvas, PALETTE[self.brush], (x1, y1), width)
                 self.drawing = (x1, y1)
-        self.people_now = [(p.x, p.y, p.r, PALETTE[self.who[p.pid][0]]) for p in walkers(people) if p.pid in self.who]
+        self.people_now = [(p.x, p.y, p.r, PALETTE[self.who[p.pid][0]]) for p in feet]
 
     # ------------------------------------------------------------------ drawing
     def draw(self, surf):

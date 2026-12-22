@@ -51,6 +51,7 @@ class Lava(Scene):
         self.crusts = []          # [x, y, r, born]
         self.trail = {}           # pid -> (x, y, when) of their last cooled spot
         self.stones = []
+        self.started = False
         self.blobs = []           # lava bubbles: [x, y, r, born]
         self.bits = Particles()
         self.sounds = Sounds()
@@ -209,9 +210,20 @@ class Lava(Scene):
     def update(self, dt, people, now):
         self.now = now
         u = self.unit
-        feet = walkers(people)
+        feet = walkers(self, people)
+        if not self.started:
+            # now is app uptime. Start the opening stones' lifetimes on scene entry.
+            for s in self.stones:
+                s.born += now
+                s.sink_at += now
+            self.started = True
         for s in self.stones:
             on = {p.pid for p in feet if math.hypot(p.x - s.x, p.y - s.y) < s.r * 1.05}
+            if on and s.sinking is not None:
+                s.sinking = None
+                s.sink_at = now + 5.0
+            if s.off:
+                s.off = {pid: t for pid, t in s.off.items() if now - t <= 1.0}
             fresh = [pid for pid in on - s.on if now - s.off.get(pid, -1e9) > 1.0]
             if s.sinking is None and fresh:
                 self._hop(s)

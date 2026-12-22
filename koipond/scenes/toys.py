@@ -12,6 +12,7 @@ import time
 import pygame
 
 from .. import sound
+from ..camera import BODY
 from ..people import POINTER
 
 
@@ -24,9 +25,10 @@ def still_for(p, now):
     return max(0.0, now - p.still_since)
 
 
-def walkers(people):
-    """Everyone on the floor except the mouse (it plays by clicking, not by passing over things)."""
-    return [p for p in people if p.cls != POINTER]
+def walkers(scene, people, *, include_pointer=False):
+    """Only players inside the projection. The mouse can attract lights without stepping on them."""
+    return [p for p in people if (p.cls in BODY or (include_pointer and p.cls == POINTER))
+            and 0 <= p.x < scene.w and 0 <= p.y < scene.h]
 
 
 def star(cx, cy, r, inner=0.45, rot=-math.pi / 2, n=5):

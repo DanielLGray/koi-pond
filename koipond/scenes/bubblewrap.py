@@ -167,7 +167,7 @@ class BubbleWrap(Scene):
     def update(self, dt, people, now):
         self.now = now
         u = self.unit
-        for p in walkers(people):           # feet pop whatever they land on
+        for p in walkers(self, people):     # feet pop whatever they land on
             self._pop_near(p.x, p.y, max(26 * u, p.r * 0.75))
         if self.pending:
             due = [e for e in self.pending if e[0] <= now]

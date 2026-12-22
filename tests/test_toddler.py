@@ -11,6 +11,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 
+from koipond.camera import ADULT, KID, TOY  # noqa: E402
 from koipond.config import load  # noqa: E402
 from koipond.people import POINTER  # noqa: E402
 from koipond.scenes import SCENES, TITLES, make_scene  # noqa: E402
@@ -90,6 +91,30 @@ def test_bubbles_gather_round_someone_still_and_pop_when_they_go():
 
 
 # ------------------------------------------------------------------ colour pop
+def test_colorpop_starts_its_clock_on_entry_and_always_offers_the_new_colour():
+    sc = make_scene("colorpop", SIZE, cfg(), seed=3)
+    initial = sc.want
+    sc.update(DT, [], 3600)
+    assert sc.want == initial
+    for ball in sc.balls:
+        ball.color = initial
+    sc.stars = 2
+    sc.update(DT, [], 3646)
+    assert sc.want != initial and sc.stars == 2
+    assert sum(b.color == sc.want for b in sc.balls) >= 3
+
+
+def test_input_during_confetti_does_not_overfill_the_next_round():
+    sc = make_scene("colorpop", SIZE, cfg(), seed=3)
+    sc.update(DT, [], 1)
+    sc._party()
+    sc.mash()
+    sc.splash(480, 270)
+    assert not sc.balls
+    sc.update(DT, [], 4)
+    assert len(sc.balls) == sc.TARGET
+
+
 def test_the_wanted_colour_earns_stars_and_five_make_a_party():
     sc = make_scene("colorpop", SIZE, cfg(), seed=3)
     run(sc, 1)
@@ -123,6 +148,17 @@ def test_fireflies_gather_blink_together_and_scatter():
 
 
 # ------------------------------------------------------------------ paint
+def test_only_a_left_drag_draws_a_continuous_line():
+    sc = make_scene("paint", SIZE, cfg(), seed=5)
+    sc.press(200, 300, 2)   # a short wheel click has no corresponding release
+    assert sc.drawing is None and sc.counters["splats"] == 1
+    sc.press(300, 300, 1)
+    sc.release(350, 300, 3, 0, 0)
+    assert sc.drawing == (300, 300)
+    sc.release(350, 300, 1, 0, 0)
+    assert sc.drawing is None
+
+
 def _lit(surface):
     return (pygame.surfarray.array3d(surface).max(axis=2) > 20).mean()
 
@@ -145,6 +181,19 @@ def test_standing_still_makes_one_puddle():
 
 
 # ------------------------------------------------------------------ lava
+def test_late_entry_keeps_the_opening_stones_and_stepping_on_one_stops_its_descent():
+    sc = make_scene("lava", SIZE, cfg(), seed=6)
+    opening = list(sc.stones)
+    now = run(sc, 5, t0=3600)
+    assert sc.stones == opening and all(s.sinking is None for s in opening)
+    stone = opening[0]
+    stone.sink_at = now
+    now = run(sc, 1, t0=now)
+    assert stone.sinking is not None
+    run(sc, 5, lambda t: [(stone.x, stone.y, 40, 0, 0.2)], t0=now)
+    assert stone in sc.stones and stone.sinking is None and sc.counters["hops"] == 1
+
+
 def test_lava_cools_under_feet_and_stones_light_up():
     sc = make_scene("lava", SIZE, cfg(), seed=6)
     run(sc, 2)
@@ -201,7 +250,35 @@ def test_a_mole_turns_to_look_at_you():
     assert abs(m.face) < 0.2                  # looking right, at the person
 
 
+def test_moles_dont_automatically_rise_inside_a_large_players_reach():
+    sc = make_scene("moles", SIZE, cfg(), seed=7)
+    sc.next_up = 0
+    feet = [Person(i, m.x + sc.R * 1.21, m.y, sc.R, 0) for i, m in enumerate(sc.moles)]
+    sc.update(DT, feet, 10)
+    assert all(m.state == "down" for m in sc.moles)
+
+
 # ------------------------------------------------------------------ all of them
+def test_only_people_on_the_projection_leave_paint():
+    sc = make_scene("paint", SIZE, cfg(), seed=1)
+    visitors = [Person(i, 300, 270, 40, 0, cls)
+                for i, cls in enumerate((0, -1, KID, ADULT, POINTER, 16, 36, TOY))]
+    visitors += [Person(8, -1, 270, 40, 0, KID), Person(9, 480, SIZE[1], 40, 0, ADULT)]
+    sc.update(DT, visitors, 1)
+    assert set(sc.who) == {0, 1, 2, 3}
+
+
+@pytest.mark.parametrize("name", ("followme", "fireflies"))
+def test_toys_dont_attract_visitors_but_mouse_still_can(name):
+    sc = make_scene(name, SIZE, cfg(), seed=2)
+    for cls in (TOY, POINTER):
+        p = Person(1, 480, 270, 40, 0, cls)
+        for _ in range(420):
+            sc.update(DT, [p], sc.now + DT)
+        objects = sc.bubbles if name == "followme" else sc.flies
+        assert any(obj.owner == p.pid for obj in objects) == (cls == POINTER)
+
+
 @pytest.mark.parametrize("name", ("followme", "colorpop", "fireflies", "paint", "moles"))
 def test_calm_scenes_leave_a_dark_floor_mostly_dark(name, tmp_path):
     sc = make_scene(name, SIZE, cfg("hardwood", tmp_path), seed=2)

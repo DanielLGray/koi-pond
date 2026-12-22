@@ -114,6 +114,7 @@ class FollowMe(Scene):
     def update(self, dt, people, now):
         self.now = now
         u = self.unit
+        people = walkers(self, people, include_pointer=True)
         here = {p.pid: p for p in people}
         calm = [p for p in people if still_for(p, now) >= CALM_S and speed(p) < 60 * u]
         circling = {}
@@ -173,7 +174,7 @@ class FollowMe(Scene):
                     b.vy += (math.sin(a) * 16 * u - b.vy) * k
 
         # Walking into a free bubble pops it
-        for p in walkers(people):
+        for p in walkers(self, people):
             if speed(p) > 50 * u:
                 for b in list(self.bubbles):
                     if b.owner != p.pid and b.age > 0.6 and math.hypot(b.x - p.x, b.y - p.y) < b.r + p.r * 0.7:

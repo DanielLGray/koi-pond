@@ -11,7 +11,7 @@ import numpy as np
 import pygame
 
 from .common import TAU, Scene, noise, to_surface
-from .toys import Sounds, glow, speed, still_for
+from .toys import Sounds, glow, speed, still_for, walkers
 
 COLOR = (190, 255, 80)
 LEVELS = 8
@@ -115,6 +115,7 @@ class Fireflies(Scene):
     def update(self, dt, people, now):
         self.now = now
         u = self.unit
+        people = walkers(self, people, include_pointer=True)
         here = {p.pid: p for p in people}
         calm = [p for p in people if still_for(p, now) >= CALM_S and speed(p) < 60 * u]
         runners = [p for p in people if speed(p) > RUN * u]

@@ -2,7 +2,7 @@ import math
 
 import pygame
 
-from .camera import ADULT, COCO_IDS, KID, TOY
+from .camera import BODY, COCO_IDS, TOY
 from .people import POINTER
 from .ui import text
 
@@ -10,7 +10,6 @@ LABELS = {v: k for k, v in COCO_IDS.items()}
 
 
 LABELS[TOY] = "toy"
-BODY = (0, -1, KID, ADULT)
 
 
 class Effects:
