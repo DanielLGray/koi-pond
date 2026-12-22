@@ -54,7 +54,7 @@ It contains logs, config, calibration, stats and system info, but **no images** 
 | `events-YYYY-MM-DD.jsonl` | as things happen | sessions, visitors, camera status, calibration, snapshots, warnings and errors |
 | `metrics-YYYY-MM-DD.jsonl` | every `metrics_seconds` (15 s) | performance, health and activity for that window |
 | `detections-YYYY-MM-DD.jsonl` | up to `detections_hz` (2/s, 10/s in a study) while something is seen; at most 1/s when it's only weak guesses | raw camera detections (the 12 best per record) |
-| `camera-YYYY-MM-DD.jsonl` | once a minute | `light`: the room's light as the camera sees it: `lux`, `exposure_us`, `gain`, `dgain`, `colour_k` (from libcamera), `mean` (picture brightness, motion mode) |
+| `camera-YYYY-MM-DD.jsonl` | once a minute | `light`: the room's light as the camera sees it: `lux`, `exposure_us`, `gain`, `dgain`, `colour_k` (from libcamera), `mean` (picture brightness, motion mode). `kpi`: the AI Camera's own timing, averaged over the minute: `dnn_ms` (the network on the sensor), `dsp_ms`, `n` |
 | `snapshots/camera-*.jpg`, `pond-*.jpg` | on request / opt-in | camera frame (grey) and projected frame |
 
 Older days end in `.jsonl.gz`.
@@ -64,7 +64,7 @@ Older days end in `.jsonl.gz`.
 | type | fields |
 |---|---|
 | `session_start` | `profile` (pi4 / pi3 / …), `ram_mb`, `camera_mode` (process / thread), `version`, `commit`, `python`, `pygame`, `sdl`, `numpy`, `picamera2`, `os`, `kernel`, `model`, `boot_id`, `uptime_s`, `clock_synced`, `config` (full effective config), `display` {driver, output, canvas, mode}, `calibration` {created, rms_error_px, dots_seen}, `camera` ("ai"/"motion"/"off"), `demo`, `headless`, `people_mode` (auto / kid / adult), `adult_threshold`, `console_muted`, `weather`, `study` (its settings, or null), `input_devices` (names) |
-| `session_end` | `reason` (signal / quit / frames / error / no_display / camera_stalled / projector_on / study_over), `frames`, `runtime_s`, `visitors`, `dropped` |
+| `session_end` | `reason` (signal / quit / frames / error / no_display / camera_stalled / projector_on / study_over / setup_requested / camera_stuck), `frames`, `runtime_s`, `visitors`, `dropped` |
 | `scene` | `name`, `reason` (start / request / input / playlist), `build_ms` |
 | `previous_session_unclean` | `previous_sid` |
 | `fps_change` | `old`, `new`, `reason` ("too slow" / "headroom"), `scene`. The adaptive frame rate stepping down or back up |
@@ -79,6 +79,10 @@ Older days end in `.jsonl.gz`.
 | `admin_menu` | someone held Esc for 3 s and opened the grown-up menu |
 | `camera_status` | `status` ("starting camera", "ai", "motion", "camera error: …", "fallback to motion: …"), `detector` |
 | `calibration` | `ok`, `ai`, `rms_error_px`, `dots_seen`, `contrast` (projector white vs the unlit floor, as the camera sees it; under 6:1 is too bright a room), `created` or `error` |
+| `setup` | `ok`, and `rms_error_px`, `dots_seen` or `error`: the guided setup at start-up |
+| `align_check` | `scene`, `ok`, `seen` / `of` (dots the camera found), `peaks`, `error_px` (how far off the stored mapping was), `tolerance_px`, `moved` (true = realigned and saved), `rms_px` (the new fit), `why` (if it failed), `aborted` (someone stepped on, the pond went dark, no picture), `failures` (in a row). See ROOM.md, "Staying lined up" |
+| `camera_moved` | `scene`, `dx`, `dy` (camera pixels), `deg`: the camera noticed it had been knocked and is following it (an alignment check confirms it once the floor is clear) |
+| `plug` | `on`, `night`: the smart plug switched the projector |
 | `snapshot` | `kind` (camera/pond), `file`, `reason` (request; periodic = on the `snapshot_minutes` timer when someone is seen, or hourly; timer = a study's every-5-minutes picture, taken whether or not anyone is seen; visitor = someone arrived, in a study), plus `det` (camera) or `state` (pond: every fish, person, pad, and the `rest` state) |
 | `input_devices` | `added`, `removed`, `now`: keyboards and mice the kernel lists, checked every minute (a Bluetooth mouse drops off when it sleeps or loses its connection) |
 | `no_display` | `error`. The projector was off or unplugged at start-up (the pond waits for it), or the screen was lost mid-run |

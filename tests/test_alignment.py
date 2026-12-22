@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+os.environ.setdefault("SDL_VIDEODRIVER", "dummy")     # (run on its own: no real screen here)
 
 from koipond import camera, geometry  # noqa: E402
 from koipond.aligncheck import AlignCheck, save_mapping  # noqa: E402
@@ -623,3 +624,54 @@ def test_detections_carry_their_box():
     rig = types.SimpleNamespace(imx500=imx, intrinsics=imx.network_intrinsics, picam2=None)
     first = camera.ai_points(rig, {}, .4)[0]
     assert len(first) == 8 and first[6] == 64 and first[7] == 96      # (the fake's 0.1 x 0.2 box)
+
+
+@pytest.mark.parametrize("scene, expect_show", [("koi", True), ("test", False)])
+def test_someone_at_the_keyboard_or_mouse_counts_as_someone_there(tmp_path, monkeypatch, scene, expect_show):
+    """A check mustn't black out the floor under someone playing from the sofa with the mouse or
+    keyboard; nor start over the floor test."""
+    import pygame
+
+    from koipond import app
+    monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
+    Mapper(CAM, POND, Room().H).save(tmp_path / "calibration.json")
+    seen = []
+    monkeypatch.setattr(AlignCheck, "due", lambda self, now, people, can_show: seen.append((people, can_show)) and False)
+
+    class FakeWorker:
+        def __init__(self, cc, mapper, shared, *a, **k):
+            self.shared = shared
+            self.check = camera.CheckLink()
+            self.snapshot_request = types.SimpleNamespace(set=lambda *a: None, is_set=lambda: False)
+
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+        def join(self, timeout=None):
+            pass
+    monkeypatch.setattr(camera, "CameraWorker", FakeWorker)
+    monkeypatch.setattr(app, "setup", lambda *a, **k: pytest.fail("setup ran"))
+    real_get = pygame.event.get
+    n = [0]
+
+    def get(*a, **k):
+        n[0] += 1
+        out = list(real_get(*a, **k))
+        if n[0] == 10:
+            out.append(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_a, scancode=4, unicode="a", mod=0))
+        if n[0] >= 20:
+            out.append(pygame.event.Event(pygame.QUIT))
+        return out
+    monkeypatch.setattr(pygame.event, "get", get)
+    conf = tmp_path / "config.toml"
+    conf.write_text('[rest]\nnight = ""\n')
+    args = types.SimpleNamespace(config=str(conf), windowed=True, no_camera=False, demo=False, debug=False,
+                                 no_log=True, fps=60, frames=0, screenshot=None, scene=scene)
+    assert app.run(args) == 0
+    assert seen, scene
+    assert all(show == expect_show for _, show in seen), (scene, seen[:3])
+    if scene == "koi":
+        assert seen[0][0] == 0 and seen[-1][0] >= 1, "the key press counts as someone there"

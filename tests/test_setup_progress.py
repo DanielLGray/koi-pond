@@ -518,3 +518,12 @@ def test_a_camera_process_that_ignores_sigterm_is_ended():
     cp.proc = Proc()
     cp.join(0.01)
     assert cp.proc.killed
+
+
+def test_all_the_tries_share_one_time_limit(quick):
+    """Three slow tries mustn't add up past setup's own limit (the watchdog's)."""
+    display = Display((960, 540), headless=True)
+    with pytest.raises(calibrate.CalibrationError, match="didn't start within"):
+        calibrate.start_camera(display, text, lambda: (DeadRig(), True), limit_s=3.0)
+    display.close()
+    assert len(DeadRig.made) == 1 and DeadRig.made[0].closed

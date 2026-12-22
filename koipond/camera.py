@@ -729,9 +729,11 @@ class CameraWorker(threading.Thread):
                     log.debug("exposure lock failed", exc_info=True)
                 locked = want_lock
             want_check = check.req.value != served
+            # (not while the alignment check holds the exposure: its black screen with one dot would
+            # count as a dark floor for the brightness, and be saved as a study's timed picture)
             want_img = self.snapshot_request.is_set() or (
-                snap_every is not None and now - last_snap >= snap_every)
-            want_photo = photo and now - last_photo >= 2.0
+                snap_every is not None and now - last_snap >= snap_every and not locked)
+            want_photo = photo and now - last_photo >= 2.0 and not locked
             want_watch = watch is not None and watch.usable and now - watch.last >= watch.every and not locked
             gray = None
             if use_ai:
@@ -804,12 +806,13 @@ class CameraWorker(threading.Thread):
             if self.dlog and logged and det_hz > 0 and now - last_det >= (1.0 / det_hz if pts else max(1.0, 1.0 / det_hz)):
                 last_det = now
                 self.dlog.detection(kind=kind, det=sorted(logged, key=lambda d: -d["s"])[:12])
-            if self.dlog and kpi and now - last_kpi >= 60.0:
+            if kpi and now - last_kpi >= 60.0:
                 # How long the IMX500 takes per picture (its own figures): the network on the sensor,
                 # and its DSP step. A slow model shows up here before it shows up as a laggy pond
                 last_kpi = now
-                dnn, dsp = (float(np.mean([k[i] for k in kpi])) for i in (0, 1))
-                self.dlog.record("camera", "kpi", dnn_ms=round(dnn, 2), dsp_ms=round(dsp, 2), n=len(kpi))
+                if self.dlog:
+                    dnn, dsp = (float(np.mean([k[i] for k in kpi])) for i in (0, 1))
+                    self.dlog.record("camera", "kpi", dnn_ms=round(dnn, 2), dsp_ms=round(dsp, 2), n=len(kpi))
                 kpi = []
             if self.dlog and now - last_light >= 60.0:
                 # How bright the room is, once a minute: the projection is harder to see when
@@ -953,7 +956,8 @@ def camera_nodes(sysfs="/sys/class/video4linux"):
         return nodes
     for n in names:
         try:
-            kind = open(os.path.join(sysfs, n, "name")).read().strip().lower()
+            with open(os.path.join(sysfs, n, "name")) as f:
+                kind = f.read().strip().lower()
         except OSError:
             continue
         if any(k in kind for k in ("unicam", "rp1-cfe", "bcm2835-isp", "pispbe")):
@@ -964,8 +968,10 @@ def camera_nodes(sysfs="/sys/class/video4linux"):
 def _proc_info(proc, pid):
     info = {"pid": int(pid), "comm": "?", "ppid": 0}
     try:
-        info["comm"] = open(f"{proc}/{pid}/comm").read().strip()
-        stat = open(f"{proc}/{pid}/stat").read()
+        with open(f"{proc}/{pid}/comm") as f:
+            info["comm"] = f.read().strip()
+        with open(f"{proc}/{pid}/stat") as f:
+            stat = f.read()
         info["ppid"] = int(stat[stat.rindex(")") + 2:].split()[1])
     except (OSError, ValueError, IndexError):
         pass
@@ -1006,7 +1012,8 @@ def free_camera(nodes=None, proc="/proc", kill=os.kill):
             continue
         parent = _proc_info(proc, u["ppid"]) if u["ppid"] > 1 else None
         try:
-            parent_cmd = open(f"{proc}/{u['ppid']}/cmdline", "rb").read() if parent else b""
+            with open(f"{proc}/{u['ppid']}/cmdline", "rb") as f:
+                parent_cmd = f.read() if parent else b""
         except OSError:
             parent_cmd = b""
         if parent and b"koipond" in parent_cmd:

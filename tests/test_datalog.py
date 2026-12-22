@@ -195,6 +195,41 @@ def test_report_bundle(tmp_path, monkeypatch):
         assert any(want in n for n in names), want
 
 
+def test_the_report_leaves_the_plug_password_and_address_behind(tmp_path, monkeypatch):
+    """The report is for sharing; the config and sessions logged before 2.8.2 had the Shelly's
+    password and address in them."""
+    import gzip
+    from koipond import report
+
+    state = tmp_path / "state"
+    (state / "logs").mkdir(parents=True)
+    monkeypatch.setenv("STATE_DIRECTORY", str(state))
+    conf = tmp_path / "config.toml"
+    conf.write_text('[camera]\nthreshold = 0.3\n\n[plug]\nenabled = true\nhost = "192.168.1.50"\n'
+                    'password = "hunter2"   # gen1\npoll_seconds = 15\n\n[rest]\nnight = ""\n')
+    day = time.strftime('%Y-%m-%d')
+    old = {"ts": time.time(), "type": "session_start",
+           "config": {"plug": {"enabled": True, "host": "192.168.1.50", "password": "hunter2"},
+                      "camera": {"threshold": 0.3}}}
+    _write(state / "logs" / f"events-{day}.jsonl", [old, {"ts": time.time(), "type": "visitor", "dwell_s": 3}])
+    yesterday = time.strftime('%Y-%m-%d', time.localtime(time.time() - 86400))
+    with gzip.open(state / "logs" / f"events-{yesterday}.jsonl.gz", "wt") as f:
+        f.write(json.dumps(old) + "\n")
+    monkeypatch.setattr(report, "SYSTEM_COMMANDS", ["echo hi"])
+    out = tmp_path / "r.tar.gz"
+    report.main(types.SimpleNamespace(config=str(conf), days=7, with_images=False, out=str(out)))
+    tar = tarfile.open(out)
+    everything = b"".join(tar.extractfile(m).read() for m in tar.getmembers() if m.isfile())
+    assert b"hunter2" not in everything and b"192.168.1.50" not in everything
+    cfg = next(tar.extractfile(m).read().decode() for m in tar.getmembers() if m.name.endswith("/config.toml"))
+    assert "threshold = 0.3" in cfg and "poll_seconds = 15" in cfg and 'night = ""' in cfg
+    ev = next(tar.extractfile(m).read().decode() for m in tar.getmembers() if m.name.endswith(f"events-{day}.jsonl"))
+    first = json.loads(ev.splitlines()[0])
+    assert first["config"]["plug"] == {"enabled": True} and first["config"]["camera"]["threshold"] == 0.3
+    assert '"visitor"' in ev
+    assert any(m.name.endswith(f"events-{yesterday}.jsonl") for m in tar.getmembers()), "(unzipped in the report)"
+
+
 # ---------------------------------------------------------------------------- v2.2.3: failures
 def _lines(path):
     return [json.loads(x) for x in open(path)] if path.exists() else []

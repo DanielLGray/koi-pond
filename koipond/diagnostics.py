@@ -10,11 +10,12 @@ from pathlib import Path
 
 from . import __version__, stats
 
-EVENTS = ("camera_stall", "camera_process_exit", "no_display", "previous_session_unclean")
+EVENTS = ("camera_stall", "camera_process_exit", "no_display", "previous_session_unclean", "camera_moved")
+ALIGN = ("align_ok", "align_realigned", "align_failed", "align_stopped")   # aligncheck.py's checks
 SENSORS = ("touch", "hand", "foot", "shake", "noir")
 GPU_STAGES = ("pull", "analysis", "training", "cycle")
 GPU_STATES = ("waiting_for_labels", "waiting_for_dataset", "waiting_for_batch", "missing_environment",
-              "retry_delayed", "waiting_for_analysis")
+              "retry_delayed", "waiting_for_analysis", "gpu_busy")
 
 
 def number(value, ceiling=1000000):
@@ -42,6 +43,9 @@ def summarize(records):
                 flags[kind] += 1
             if kind == "calibration" and row.get("ok") is False:
                 flags["calibration_failed"] += 1
+            if kind == "align_check":
+                flags["align_stopped" if row.get("aborted") else "align_realigned" if row.get("moved") is True
+                      else "align_ok" if row.get("ok") is True else "align_failed"] += 1
             if kind == "session_start" and row.get("clock_synced") is False:
                 flags["clock_sync_unconfirmed"] += 1
             continue
@@ -162,14 +166,19 @@ def summarize(records):
         checks.append("Check cooling and power on the camera Pi.")
     if mapping is False:
         checks.append("The last mapping was a rough fallback. Recalibrate with the floor clear.")
+    if flags["align_failed"] >= 3:
+        checks.append("Alignment checks keep missing the dots. Recalibrate with the floor clear and the room dim.")
+    if flags["align_realigned"] + flags["camera_moved"] >= 3:
+        checks.append("The camera or projector keeps moving. Check both mounts are tight.")
     if flags["microphone_clipping_seen"]:
         checks.append("Check microphone gain and speaker feedback.")
     if flags["log_dropped"] or flags["log_write_errors"]:
         checks.append("Check storage space, SD card health and logging rate.")
     return dict(last_mapping_loaded=mapping, metric_windows=windows, full_speed_windows=active, measurements=measures,
-                flagged_windows={k: v for k, v in flags.items() if k not in EVENTS and
+                flagged_windows={k: v for k, v in flags.items() if k not in EVENTS and k not in ALIGN and
                                  k not in ("calibration_failed", "clock_sync_unconfirmed")},
-                events={k: flags[k] for k in (*EVENTS, "calibration_failed", "clock_sync_unconfirmed") if flags[k]},
+                events={k: flags[k] for k in (*EVENTS, *ALIGN, "calibration_failed", "clock_sync_unconfirmed")
+                        if flags[k]},
                 suggested_checks=checks)
 
 
@@ -184,6 +193,8 @@ def calibration(path):
     for key, maximum in (("rms_error_px", 5000), ("dots_seen", 12), ("contrast", 100)):
         if number(data.get(key), maximum):
             result[key] = round(data[key], 1)
+    if data.get("adjusted_why") in ("alignment check", "camera moved"):     # (fixed words only)
+        result["adjusted_by"] = data["adjusted_why"]
     return result
 
 
@@ -239,6 +250,8 @@ def gpu_health(folder):
         checks.append("Check for confident labels in both splits, then GPU memory and CUDA support.")
     if last.get("training") in ("waiting_for_dataset", "waiting_for_batch"):
         checks.append("Training is waiting for enough eligible frames. This is an expected idle state.")
+    if "gpu_busy" in last.values():
+        checks.append("GPU work is giving way to another program (Adstrip, a game). Expected; see gpushare.py.")
     result["suggested_checks"] = checks
     return result
 

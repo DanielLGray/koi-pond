@@ -187,6 +187,7 @@ floor = []            # the radar's [x, y] in mm of the floor test's corners 1-4
 [light]               # BH1750 or TSL2591 on the Pi's I2C pins (sudo raspi-config nonint do_i2c 0)
 enabled = false
 sensor = "auto"       # auto | bh1750 | tsl2591
+# bus = 1             # the I2C bus (/dev/i2c-1 on the Pi's pins)
 adapt = true          # a dark room gets a dimmer picture (less glare), a bright one full brightness
 dark_lux = 1.0        # at or below this: min_brightness
 bright_lux = 100.0    # at or above this: full brightness

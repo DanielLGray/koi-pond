@@ -775,6 +775,7 @@ def run(args):
         inputs = {pygame.KEYDOWN, pygame.MOUSEBUTTONDOWN, pygame.MOUSEWHEEL}
         moved = 0.0   # recent mouse movement in pixels, fading: a mouse on a shiny floor can twitch
                       # by itself now and then, but a hand moves it steadily
+        last_input = align_warned = -1e9
         notifier.send("READY=1")
         last_ping = -1e9
         while running:
@@ -956,21 +957,32 @@ def run(args):
                     if align:
                         align.check_soon()
             if align:
-                # (in motion mode the check's own dots look like movement: only other signs count)
+                # Anyone about? People on the floor (in motion mode the check's own dots look like
+                # movement: only other signs count), the radar, hands and feet from the sensors, and
+                # anyone using the keyboard or mouse in the last minute (from the sofa, perhaps)
+                if touched or pv is not None:
+                    last_input = mono
                 on_floor = sum(1 for p in people if p.cls != POINTER and not (align.active and p.cls == -1))
-                if radar and radar.present(mono, size):
-                    on_floor += 1
-                if align.active:
+                on_floor += bool(radar and radar.present(mono, size)) + bool(scene.hands or scene.feet)
+                on_floor += mono - last_input < 60.0
+                can_show = not dark and rest.state in ("awake", "resting")
+                if align.active and not can_show:
+                    align.abort(mono, "the pond went dark")
+                elif align.active:
                     res = align.step(mono, on_floor)
                     if res:
                         dlog.event("align_check", scene=scene.name, **{k: v for k, v in res.items() if k != "H"})
                         if res.get("moved"):
                             align.apply(res["H"], "alignment check")
-                        elif not res.get("ok") and not res.get("aborted") and res["failures"] >= 3:
-                            inter.toast.show("The camera can't find the picture - a grown-up can press F1 to set up again", 10.0)
-                elif align.due(mono, on_floor, not dark and rest.state in ("awake", "resting")
-                               and not inter.keys.admin.open and scenes.fade <= 0):
+                elif align.due(mono, on_floor, can_show and not inter.keys.admin.open and scenes.fade <= 0
+                               and scene.name != "test" and lesson is None):
+                    # (not over the floor test or a lesson: a grown-up is setting something up)
                     align.start(mono)
+                # Checks keep failing (they only run on an empty floor): tell the next person who
+                # comes along, at most every 10 minutes
+                if align.failures >= 3 and on_floor and not align.active and mono - align_warned >= 600.0:
+                    align_warned = mono
+                    inter.toast.show("The camera can't find the picture - a grown-up can press Tab, F1, End to set up again", 10.0)
 
             t0 = time.perf_counter()
             if not dark:

@@ -1,5 +1,27 @@
 # Changelog
 
+## 2.9.3: a full read-through
+
+* **The shareable report kept the smart plug's password.** `koi-pond report` bundled config.toml
+  as it is, and session logs from before 2.8.2 recorded the whole config. The report's copy of
+  the config and its events logs now leave out the plug's password and address. The Pi's own
+  files are unchanged.
+* **Alignment checks wait for an empty room, not just an empty floor.** Someone using the mouse or
+  keyboard in the last minute counts as someone there (a check would have blacked out the floor
+  under them). So do hands and feet from the Brio/NoIR helpers and the radar. Checks also don't
+  start over the floor test or a teaching lesson, and one under way stops if the pond goes dark.
+* **"Checks keep failing" waits for someone to see it.** Checks only run on an empty floor, so the
+  message (now "Tab, F1, End", the real key sequence) is shown when someone next comes along, at
+  most every 10 minutes.
+* While a check holds the camera's exposure, the brightness estimate and a study's timed pictures
+  wait, so its black screen doesn't count as a dark floor or a picture of nobody.
+* The camera's start-up tries share one 5-minute budget, inside setup's watchdog limit.
+* `koi-pond stats` shows alignment checks, camera knocks and the AI Camera's network time, with
+  tips when checks keep failing or the pond keeps realigning. `koi-pond diagnostics` counts them,
+  notes GPU work giving way to another program, and says when the mapping was adjusted.
+* docs/DATA.md lists the newer events (`setup`, `align_check`, `camera_moved`, `plug`, the camera
+  log's `kpi`); config.example.toml has `light.bus`.
+
 ## 2.9.2: the GPU kit takes its turn
 
 * **Gives way to the GPU's other users** (`tools/gpu/gpushare.py`). Before any GPU step, the

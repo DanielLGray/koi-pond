@@ -245,7 +245,12 @@ def start_camera(display, say, opener, limit_s=CAMERA_START_S, stop=None, tries=
                 return f"Loading the AI Camera's model - the first time can take a few minutes ({_clock(took)})"
             return f"The camera sent no pictures - trying again ({attempt} of {tries}, {_clock(took)})"
         try:
-            opened = while_busy(display, say, work, "Starting the camera", detail, limit_s=limit_s,
+            # (one time budget for all the tries: setup has its own limit for the watchdog's sake)
+            left = limit_s - (time.monotonic() - t0)
+            if left <= 0:
+                raise CalibrationError(f"The camera didn't start within {limit_s / 60:.0f} minutes. "
+                                       "Check its cable, then restart the pond.")
+            opened = while_busy(display, say, work, "Starting the camera", detail, limit_s=left,
                                 late_error=CalibrationError(
                                     f"The camera didn't start within {limit_s / 60:.0f} minutes. "
                                     "Check its cable, then restart the pond."),

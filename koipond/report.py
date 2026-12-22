@@ -84,6 +84,47 @@ def _moment(name):
         return name
 
 
+PRIVATE = {"plug": ("password", "host")}    # settings that never leave the Pi in a report
+
+
+def _public_config(text):
+    """config.toml without the smart plug's password and address (lines under [plug])."""
+    out, section = [], None
+    for line in text.splitlines(keepends=True):
+        head = line.strip()
+        if head.startswith("[") and not head.startswith("[["):
+            section = head.strip("[]").split("]")[0].strip()
+        key = head.split("=", 1)[0].strip() if "=" in head and not head.startswith("#") else None
+        if key in PRIVATE.get(section, ()):
+            line = f'{key} = "(removed from the report)"\n'
+        out.append(line)
+    return "".join(out)
+
+
+def _public_events(path):
+    """An events log with the plug's password and address taken out of session_start's config.
+    Sessions logged before 2.8.2 recorded the whole config, credentials included."""
+    opener = gzip.open if path.name.endswith(".gz") else open
+    out = io.BytesIO()
+    try:
+        with opener(path, "rb") as f:
+            for line in f:
+                if b'"session_start"' in line and b'"plug"' in line:
+                    try:
+                        r = json.loads(line)
+                        plug = ((r.get("config") or {}).get("plug"))
+                        if isinstance(plug, dict) and any(k in plug for k in PRIVATE["plug"]):
+                            for k in PRIVATE["plug"]:
+                                plug.pop(k, None)
+                            line = (json.dumps(r, separators=(",", ":"), default=str) + "\n").encode()
+                    except (ValueError, AttributeError):
+                        line = b""     # (can't check it: leave it out rather than risk it)
+                out.write(line)
+    except (OSError, EOFError, zlib.error):
+        pass
+    return out.getvalue()
+
+
 def _thinned(path, keep_every):
     """The file's lines, keeping one in every `keep_every` (works for .jsonl and .jsonl.gz)."""
     opener = gzip.open if path.name.endswith(".gz") else open
@@ -151,7 +192,11 @@ def main(args):
     n_logs = 0
     with tarfile.open(out, "w:gz") as tar:
         for p in rest:
-            tar.add(p, f"{root}/logs/{p.name}")
+            if p.name.startswith("events-"):
+                name = p.name[:-3] if p.name.endswith(".gz") else p.name
+                _add_bytes(tar, f"{root}/logs/{name}", _public_events(p))
+            else:
+                tar.add(p, f"{root}/logs/{p.name}")
             n_logs += 1
         for p in dets:
             if keep_every == 1:
@@ -162,7 +207,11 @@ def main(args):
             n_logs += 1
         for p in chosen:
             tar.add(p, f"{root}/snapshots/{p.name}")
-        for src, name in ((cfg_path, "config.toml"), (state / "calibration.json", "calibration.json"),
+        try:
+            _add_text(tar, f"{root}/config.toml", _public_config(cfg_path.read_text(encoding="utf-8")))
+        except (OSError, UnicodeDecodeError):
+            pass
+        for src, name in ((state / "calibration.json", "calibration.json"),
                           (state / study.FILE, "study.json"), (state / "people.json", "people.json")):
             if src.is_file():
                 tar.add(src, f"{root}/{name}")

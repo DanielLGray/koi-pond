@@ -213,6 +213,7 @@ def summarise(log_dir, days=7):
     mashes, mouse_sessions, modes, lessons, weather = [], [], [], [], []
     light = defaultdict(lambda: array("d"))   # hour of the day -> the camera's lux readings
     devices = []
+    checks, knocks, dnn_ms = [], [], []       # alignment checks, camera knocks, IMX500 network time
 
     for stream, r in iter_records(log_dir, days):
         ts = r.get("ts")
@@ -259,11 +260,17 @@ def summarise(log_dir, days=7):
                 lessons.append(r)
             elif t == "weather":
                 weather.append(r)
+            elif t == "align_check":
+                checks.append(r)
+            elif t == "camera_moved":
+                knocks.append(r)
         elif stream == "metrics":
             metrics.add(r)
         elif stream == "camera":
             if r.get("type") == "light" and _num(r.get("lux")) and _num(r.get("ts")):
                 light[time.localtime(r["ts"]).tm_hour].append(r["lux"])
+            elif r.get("type") == "kpi" and _num(r.get("dnn_ms")):
+                dnn_ms.append(r["dnn_ms"])
         elif stream == "detections":
             det_records += 1
             for d in r.get("det", []):
@@ -342,6 +349,19 @@ def summarise(log_dir, days=7):
         "stalls": camera_stalls,
         "calibrations": [{"ok": c.get("ok"), "rms_error_px": c.get("rms_error_px"), "dots_seen": c.get("dots_seen"),
                           "at": _iso(c.get("ts"))} for c in calibrations[-3:]],
+        "network_ms_median": _median(dnn_ms),
+    }
+    # Staying lined up (aligncheck.py, camera.ShiftWatch)
+    done = [c for c in checks if not c.get("aborted")]
+    errs = [c["error_px"] for c in done if _num(c.get("error_px"))]
+    out["alignment"] = {
+        "checks": len(done), "stopped_by_someone": sum(1 for c in checks if c.get("aborted")),
+        "realigned": sum(1 for c in done if c.get("moved")),
+        "failed": sum(1 for c in done if not c.get("ok")),
+        "error_px_median": _median(errs),
+        "last": ({"at": _iso(done[-1].get("ts")), "ok": done[-1].get("ok"), "moved": done[-1].get("moved"),
+                  "error_px": done[-1].get("error_px"), "why": done[-1].get("why")} if done else None),
+        "camera_knocks": len(knocks),
     }
 
     # Time and visitors per scene
@@ -532,6 +552,18 @@ def suggestions(s, config):
     if we.get("failed", 0) >= 3 and not we.get("fetched"):
         tips.append(f"The weather badge never got the weather ({we.get('last_error')}). Check the internet "
                     "connection, or set weather.place (try 'koi-pond weather').")
+    al = s.get("alignment") or {}
+    if al.get("failed", 0) >= 3 and al["failed"] > al.get("checks", 0) / 2:
+        tips.append(f"{al['failed']} of {al['checks']} alignment checks couldn't find the dots: has the camera or "
+                    "projector moved a long way, or is the room bright then? Run 'koi-pond calibrate' (or "
+                    "'koi-pond setup') with the floor clear.")
+    if al.get("realigned", 0) >= 3:
+        tips.append(f"The pond realigned itself {al['realigned']} times: something keeps moving. Tighten the "
+                    "camera and projector mounts.")
+    if (al.get("stopped_by_someone", 0) >= 10 and not al.get("checks")
+            and (config.get("align") or {}).get("enabled", True)):
+        tips.append("Alignment checks never got to finish: the floor is rarely empty for long. Lower "
+                    "align.empty_seconds, or run 'koi-pond align' when the room is free.")
     cal = s.get("calibration_now")
     if s["sessions"]["count"] and not cal:
         tips.append("The camera has never been calibrated: run 'koi-pond calibrate'.")
@@ -602,9 +634,19 @@ def format_text(s):
     w(f"Camera     {cam['fps_median']} fps, {cam['inference_hz_median']} inferences/s, errors {cam['errors']}, "
       f"process restarts {cam['process_restarts']}, hangs {cam.get('stalls', 0)}, "
       f"status changes {cam['status_changes'] or '-'}")
+    if cam.get("network_ms_median") is not None:
+        w(f"           AI Camera network time {cam['network_ms_median']} ms per picture (median)")
     for cal in cam["calibrations"]:
         w(f"           calibration {cal['at']}: ok={cal['ok']} rms={cal['rms_error_px']} px "
           f"dots={cal['dots_seen']}")
+    al = s.get("alignment") or {}
+    if al.get("checks") or al.get("camera_knocks") or al.get("stopped_by_someone"):
+        last = al.get("last") or {}
+        w(f"Alignment  {al['checks']} check(s): {al['realigned']} realigned, {al['failed']} couldn't see the dots, "
+          f"{al['stopped_by_someone']} stopped by someone stepping on; typical error {al['error_px_median']} px; "
+          f"camera knocked {al['camera_knocks']} time(s)"
+          + (f"; last {last['at']}: " + ("realigned" if last.get("moved") else "lined up" if last.get("ok")
+                                         else f"failed ({last.get('why')})") if last else ""))
     if s.get("scenes"):
         w("Scenes     " + ", ".join(f"{k} {v['hours']} h / {v['visitors']} visitors"
                                    for k, v in sorted(s["scenes"].items(), key=lambda kv: -kv[1]["hours"])))
