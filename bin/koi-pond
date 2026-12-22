@@ -11,7 +11,8 @@ usage() {
   cat <<EOF
 Usage: koi-pond <command>
 
-  scene [name]  show or switch the scene: koi, bubbles, race, trains, bowling, space, piano (or "next");
+  scene [name]  show or switch the scene: koi, bubbles, race, trains, bowling, space, piano, bubblewrap,
+                followme, colorpop, fireflies, paint, lava, moles (or "next");
                 "test" shows a floor test pattern for setting up the projector
   mode [m]      who's playing: auto (the camera tells kids from grown-ups), kid, or adult
   rest [minutes|off]   dim and slow down after this long with nobody around (default 10)
@@ -64,7 +65,7 @@ as_pond_user() {
   fi
 }
 
-SCENES="koi bubbles race trains bowling space piano"
+SCENES="koi bubbles race trains bowling space piano bubblewrap followme colorpop fireflies paint lava moles"
 
 # demo/preview accept a scene name as the first argument
 scene_args() {

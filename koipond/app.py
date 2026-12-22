@@ -29,8 +29,9 @@ SCENE_FILE = "scene"  # in the state folder; written by `koi-pond scene <name>`
 CAMERA_STALL = 90.0
 SETUP_LIMIT_S = 600.0   # the guided setup may block the main loop this long before the watchdog may act
 # Left click moves on to the next scene, except in these, where the click is the point: the piano's
-# keys, and the floor test (which shows where each click lands, to check the mouse)
-CLICK_SCENES = ("piano", "test")
+# keys, the floor test (which shows where each click lands, to check the mouse), and the toddler
+# scenes (pop, bonk, paint...)
+CLICK_SCENES = ("piano", "test", "bubblewrap", "followme", "colorpop", "fireflies", "paint", "lava", "moles")
 _EDGE_CACHE = {}
 
 

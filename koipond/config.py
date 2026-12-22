@@ -25,7 +25,8 @@ DEFAULTS = {
         "surface": "carpet",  # carpet (default) | hardwood | dark | light | white
     },
     "scene": {
-        "name": "koi",         # koi | bubbles | race | trains | bowling   (koi-pond scene <name> overrides)
+        "name": "koi",         # koi | bubbles | race | trains | bowling | space | piano | bubblewrap | followme
+                               # | colorpop | fireflies | paint | lava | moles   (koi-pond scene <name> overrides)
         "playlist": [],        # e.g. ["koi", "bubbles", "trains"]: scenes to rotate through
         "rotate_minutes": 0.0,  # 0 = don't rotate
     },
@@ -151,7 +152,8 @@ DEFAULTS = {
 # Allowed values / ranges, checked after loading. Bad values fall back to the default.
 CHOICES = {("pond", "style"): ("water", "dark"), ("camera", "detector"): ("ai", "motion"),
            ("display", "profile"): ("auto", "pi4", "pi5", "pi3", "desktop"),
-           ("scene", "name"): ("koi", "bubbles", "race", "trains", "bowling", "space", "piano"),
+           ("scene", "name"): ("koi", "bubbles", "race", "trains", "bowling", "space", "piano", "bubblewrap",
+                               "followme", "colorpop", "fireflies", "paint", "lava", "moles"),
            ("bowling", "mode"): ("game", "spots"), ("bowling", "lane"): ("wood", "lines"),
            ("floor", "surface"): ("carpet", "hardwood", "dark", "light", "white"),
            ("display", "backdrop"): ("full", "minimal"), ("input", "mouse_rotate"): (0, 90, 180, 270),

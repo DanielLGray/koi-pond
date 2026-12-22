@@ -5,14 +5,21 @@
     race     a race track; cars brake, queue and steer around you
     trains   two railway lines, a diamond crossing and a level crossing; trains stop for you
     bowling  a bowling lane with pin-spot dots: walk up to bowl, or use real pins on the dots
+    space    planets and shooting stars
+    piano    eight big keys to step on
+    toddler scenes (toys.py): bubblewrap, followme, colorpop, fireflies, paint, lava, moles
     test     a floor test pattern for setting up the projector (not in the rotation)
 """
 from __future__ import annotations
 
-SCENES = ("koi", "bubbles", "race", "trains", "bowling", "space", "piano")   # the rotation (keys 1-7, "next")
+# The rotation ("next"; the grown-up menu's keys 1-9 and 0 pick the first ten)
+SCENES = ("koi", "bubbles", "race", "trains", "bowling", "space", "piano",
+          "bubblewrap", "followme", "colorpop", "fireflies", "paint", "lava", "moles")
 EXTRA = ("test",)                                           # can be chosen, but not in the rotation
 TITLES = {"koi": "Koi pond", "bubbles": "Bubbles", "race": "Race track", "trains": "Trains", "bowling": "Bowling",
-          "space": "Space", "piano": "Piano",
+          "space": "Space", "piano": "Piano", "bubblewrap": "Bubble wrap", "followme": "Follow-me bubbles",
+          "colorpop": "Color pop", "fireflies": "Fireflies", "paint": "Paint trails", "lava": "Floor is lava",
+          "moles": "Stomp the moles",
           "test": "Floor test"}
 
 
@@ -31,6 +38,20 @@ def make_scene(name, size, cfg, seed=None):
         from .space import Space as cls
     elif name == "piano":
         from .piano import Piano as cls
+    elif name == "bubblewrap":
+        from .bubblewrap import BubbleWrap as cls
+    elif name == "followme":
+        from .followme import FollowMe as cls
+    elif name == "colorpop":
+        from .colorpop import ColorPop as cls
+    elif name == "fireflies":
+        from .fireflies import Fireflies as cls
+    elif name == "paint":
+        from .paint import Paint as cls
+    elif name == "lava":
+        from .lava import Lava as cls
+    elif name == "moles":
+        from .moles import Moles as cls
     elif name == "test":
         from .test import TestPattern as cls
     else:

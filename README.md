@@ -18,13 +18,29 @@ and every koi in the pond has joined them about 6 seconds later.
 | `race` | Race cars lap a circuit with kerbs, start lights and a lap board. Stand on one side of the track and cars steer around you. Block it and they queue up. Stomp on a car and it spins out. |
 | `trains` | Two railway lines cross the floor. Steam, freight and express trains come through. Stand on the line and the train brakes, sounds its horn and waits. The lines cross at a diamond with signals, and a road has a level crossing with flashing lights and gates. |
 | `space` | Orbiting planets and meteoroids with shooting stars, a synthesized soundtrack and optional microphone reactivity. |
-| `piano` | Eight playable keys. Click a key or move a tracked hand into it. |
+| `piano` | Eight big keys. Step on one (or click it) to play it. |
 | `test` | A floor test pattern for setting up the projector (not in the rotation). |
 | `bowling` | A bowling lane with the ten pin-spot dots. **Game mode:** stand on the approach and a ball appears at your feet; walk toward the pins and it rolls at your pace (or wait at the foul line and it bowls itself). Kicking pins, or rolling a real ball the camera can see, counts too. Full 10-frame scoring is kept. **Spots mode** (`bowling.mode = "spots"`): just the lane and numbered pin rings, for standing real toy pins on. |
 
 | ![bubbles](docs/scene-bubbles.png) | ![race](docs/scene-race.png) |
 |---|---|
 | ![trains](docs/scene-trains.png) | ![bowling](docs/scene-bowling.png) |
+
+### For toddlers
+
+Big targets, nothing to read and nothing to lose: whatever a small child does, something fun happens.
+
+| | |
+|---|---|
+| `bubblewrap` | The floor is a sheet of bubble wrap. Stomp to pop the cells, snap! They puff back up after half a minute, and when most of the sheet is flat a fresh wave fills it again. |
+| `followme` | Stand still and the bubbles float over and circle round you, glowing. Move, and they pop one after another. |
+| `colorpop` | Big bubbles in red, yellow, blue and green. The glowing frame round the floor shows the colour to find, and those bubbles sparkle. Each one popped lights a star; five stars and everything bursts into confetti, then a new colour. Other colours still pop. |
+| `fireflies` | A dark meadow of blinking fireflies. Stand still and they gather round you and start blinking together. Run and they scatter. Crickets chirp. |
+| `paint` | Walking leaves colourful footprints, a colour each; standing still makes a puddle of paint. It fades away over a minute or so. With a mouse, hold the button to draw. |
+| `lava` | The floor is lava, with big stepping stones. Hop onto a stone and it lights up with a chime. Step on the lava and it cools to black rock under your feet with a hiss. Stones sink and rise now and then, but never with someone on them. |
+| `moles` | Moles pop up out of holes and turn to look at you. Stomp one and it squeaks and sees stars. They stay up a good while and come up near whoever's playing. |
+
+![The toddler scenes](docs/scene-toddlers.png)
 
 Switch scenes with `koi-pond scene trains` (or `koi-pond scene next`). The picture fades through black. Changes are limited to one every 15 seconds. A shrinking bar shows the wait. The choice is
 remembered after a reboot. To rotate automatically, set `scene.playlist` and `scene.rotate_minutes`.
@@ -44,8 +60,9 @@ and the koi come to it, cars steer round it, it pops bubbles, and it can pick up
 | `bowling` | pick up the ball; drag toward the pins and let go to bowl | a fresh rack of pins | steer a rolling ball |
 
 A left click also moves on to the next scene, at most once every 15 seconds (a shrinking bar shows
-the wait). While that bar is showing, left click does what the table says. In `piano` and the floor
-test, left click always plays a key or marks the spot.
+the wait). While that bar is showing, left click does what the table says. In `piano`, the floor test
+and the toddler scenes, left click always plays instead (plays a key, marks the spot, pops, bonks,
+paints...).
 
 Hold the **wheel button** for a second to move to the next scene (at most every 5 seconds; set
 `input.mouse_next_scene = false` if small hands keep finding it). Pair a Bluetooth mouse with
@@ -67,7 +84,7 @@ when you update.
 
 **Grown-ups:** hold **Esc on its own for 3 seconds** for a menu:
 
-* 1–7: pick a scene
+* 1–9 and 0: pick one of the first ten scenes (N for the rest)
 * T: floor test
 * N: next scene
 * M: mode

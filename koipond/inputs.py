@@ -118,10 +118,22 @@ class Toast:
 
 
 class AdminMenu:
-    LINES = ("1-7  koi bubbles race trains bowling space piano", "T  floor test     N  next scene",
-             "M  mode: auto / kid / grown-up", "L  lights: no night hours tonight / back on",
-             "D  debug overlay     S  snapshot",
-             "Q  quit (the service restarts it)", "Esc  close")
+    @staticmethod
+    def _scene_lines():
+        from .scenes import SCENES
+
+        keys = [f"{(i + 1) % 10} {name}" for i, name in enumerate(SCENES[:10])]
+        lines = ["  ".join(keys[:5]), "  ".join(keys[5:])]
+        if len(SCENES) > 10:
+            lines += ["N  next scene (and " + ", ".join(SCENES[10:]) + ")", "T  floor test"]
+        else:
+            lines += ["T  floor test     N  next scene"]
+        return tuple(lines)
+
+    LINES = _scene_lines.__func__() + (
+        "M  mode: auto / kid / grown-up", "L  lights: no night hours tonight / back on",
+        "D  debug overlay     S  snapshot",
+        "Q  quit (the service restarts it)", "Esc  close")
     TIMEOUT = 20.0
 
     def __init__(self):
@@ -208,8 +220,11 @@ class Keyboard:
             return ("cycle_mode",)
         if k == pygame.K_l:
             return ("night_skip",)
-        if ch and ch in "1234567":
-            return ("scene_index", int(ch) - 1)
+        if ch and ch in "1234567890":
+            from .scenes import SCENES
+
+            i = (int(ch) - 1) % 10          # 1-9, then 0 for the tenth
+            return ("scene_index", i) if i < len(SCENES) else None
         return None
 
     def handle(self, ev, now):

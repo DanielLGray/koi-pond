@@ -1,5 +1,30 @@
 # Changelog
 
+## 2.7.0: seven toddler scenes
+
+Big targets, nothing to read and nothing to lose (see "For toddlers" in the README):
+
+* `bubblewrap`: the floor is bubble wrap; stomp to pop the cells (snap!). They puff back up, and a
+  fresh wave refills a mostly flat sheet.
+* `followme`: stand still and bubbles circle round you; move and they pop one after another.
+* `colorpop`: pop the bubbles of the colour glowing round the floor's edge; five stars and it's
+  confetti, then a new colour. Other colours still pop.
+* `fireflies`: blinking fireflies gather round anyone standing still and blink together; running
+  scatters them. Crickets.
+* `paint`: walking leaves footprints in your own colour, standing makes a puddle; it all fades in
+  about a minute. Hold the mouse button to draw.
+* `lava`: hop onto stepping stones (they light up); lava cools to rock under your feet with a hiss.
+  Stones never sink with someone on them.
+* `moles`: moles pop up near you and turn to look; stomp one and it sees stars. They stay up long
+  enough for small legs (grown-up mode: quicker).
+
+Also:
+
+* Generated sound effects for them (pop, snap, squeak, chime, sizzle, twinkle, splat, cheer...),
+  crickets for the fireflies and a low rumble for the lava. All quiet, none clips.
+* Left click plays in these scenes (pop, bonk, paint) rather than changing scene.
+* The grown-up menu picks the first ten scenes with 1-9 and 0; N goes through all of them.
+
 ## 2.6.1: fixes from a second review
 
 * **`koi-pond scene` and `koi-pond snapshot` could kill the camera on a Pi 4.** They signal the

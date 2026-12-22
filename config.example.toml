@@ -14,6 +14,7 @@ surface = "carpet"  # carpet (default), hardwood, dark, light or white
 
 [scene]
 name = "koi"          # koi | bubbles | race | trains | bowling | space | piano
+                      # toddler scenes: bubblewrap | followme | colorpop | fireflies | paint | lava | moles
                       # ("koi-pond scene <name>" switches instantly and is remembered; it wins over this)
 playlist = []         # e.g. ["koi", "bubbles", "trains", "race", "bowling"] to rotate through
 rotate_minutes = 0.0  # minutes per scene when rotating (0 = stay put)

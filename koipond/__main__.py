@@ -22,7 +22,8 @@ def main(argv=None):
     r.add_argument("--no-camera", action="store_true", help="don't use the camera")
     r.add_argument("--demo", action="store_true", help="simulated visitors instead of the camera")
     r.add_argument("--debug", action="store_true", help="draw detections and fps")
-    r.add_argument("--scene", help="koi, bubbles, race, trains, bowling, space or piano (default: last chosen / config)")
+    r.add_argument("--scene", help="koi, bubbles, race, trains, bowling, space, piano, bubblewrap, followme, colorpop, "
+                                   "fireflies, paint, lava or moles (default: last chosen / config)")
     r.add_argument("--no-log", action="store_true", help="don't write data logs")
     r.add_argument("--fps", type=int)
     r.add_argument("--frames", type=int, default=0, help="render N frames off-screen then exit (testing)")
