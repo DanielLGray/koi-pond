@@ -536,6 +536,7 @@ def run(args):
             # bonus, not a gate: no camera, nobody pressing a key or a failed calibration must still
             # leave a working pond (a crash here would restart into the same setup, over and over).
             display.close()
+            from .calibrate import CameraStuck
             try:
                 # (the watchdog is fed from a thread: opening the camera blocks for as long as the
                 # IMX500 takes to load its model - minutes, the first time - and calibration runs
@@ -543,6 +544,13 @@ def run(args):
                 with KeepAlive(notifier, "guided setup", SETUP_LIMIT_S):
                     rms, dots = setup(args, wait=setup_mod.WAIT_S, stop=lambda: not running, service=True)
                 dlog.event("setup", ok=True, rms_error_px=round(rms, 2), dots_seen=dots)
+            except CameraStuck as e:
+                # The camera is wedged inside this process: the pond's own camera couldn't open it.
+                # Ending the process frees it; systemd starts the pond again (setup won't come back).
+                log.error("%s", e)
+                dlog.event("setup", ok=False, error=str(e)[:200])
+                reason = "camera_stuck"
+                return 1
             except Exception as e:  # noqa: BLE001 - see above
                 log.warning("Guided setup didn't finish (%s) - starting the pond. "
                             "Run 'koi-pond setup' (or press Tab, F1, End) to try again.", e)
@@ -1113,7 +1121,15 @@ def run(args):
         logging.getLogger().removeHandler(handler)
         if display:
             display.close()
+        if reason == "camera_stuck":
+            _hard_exit(1)
     return 0
+
+
+def _hard_exit(code):
+    """Leave now. A normal exit would wait on the camera library's stuck thread for ever."""
+    logging.shutdown()
+    os._exit(code)
 
 
 def calibrate(args):
@@ -1143,13 +1159,22 @@ def calibrate(args):
         dlog.event("calibration", ok=True, ai=use_ai, **(_calibration_info(out) or {}))
     except Exception as e:
         dlog.event("calibration", ok=False, error=str(e), ai=use_ai)
+        if display is not None and not isinstance(e, cal.CameraStuck):
+            try:
+                cal.notice(display, text, "Calibration didn't work", str(e), 6.0)
+            except Exception:  # noqa: BLE001 - the projector may be what failed
+                pass
         raise
     finally:
-        if display is not None:
-            display.close()
-        if rig is not None:
-            rig.close()
-        dlog.close()  # flushes the failure event too
+        try:
+            if display is not None:
+                cal.close_camera(display, text, rig)     # CameraStuck if it won't let go
+            elif rig is not None:
+                rig.close()
+        finally:
+            if display is not None:
+                display.close()
+            dlog.close()  # flushes the failure event too
     c = getattr(cal.run, "contrast", None)
     print(f"Calibration saved to {out}: {n}/12 dots, rms error {rms:.1f} px")
     print(f"Projector contrast on this floor: {f'{c:.0f}:1' if c else '?'} - {cal.contrast_verdict(c)}")
@@ -1182,10 +1207,19 @@ def setup(args, wait=None, stop=None, service=False):
                 setup_mod.dismiss(state, e)
             raise
         rms, dots = setup_mod.run(display, rig, state, cal, text, wait=wait, stop=stop)
+    except Exception as e:
+        # Say what happened on the floor, where the grown-up is looking (it used to stay on the
+        # focus checkerboard, looking frozen)
+        if not isinstance(e, (setup_mod.Skipped, cal.CameraStuck)) and not (stop and stop()):
+            log.warning("Setup didn't finish: %s", e)
+            cal.notice(display, text, "Setup didn't finish",
+                       f"{e} The pond starts now; Tab, F1, End tries again.", 8.0)
+        raise
     finally:
-        display.close()
-        if rig is not None:
-            rig.close()
+        try:
+            cal.close_camera(display, text, rig)     # CameraStuck if it won't let go
+        finally:
+            display.close()
     if service:
         return rms, dots
     print(f"Setup complete: {dots}/12 dots, RMS error {rms:.1f}px")

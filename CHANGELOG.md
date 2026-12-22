@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.8.2: a camera that sends no pictures can't freeze setup
+
+* **Setup froze on the focus checkerboard.** The camera started, but every picture buffer was
+  refused ("Device or resource busy") and no picture came. Calibration gave up after 10 seconds,
+  but closing the camera then waited for ever. A capture that timed out stayed queued in
+  Picamera2, and stop() queues up behind it. Timed-out captures are now cleared
+  (`cancel_all_and_flush`), and closing the camera has a 10-second limit.
+* **The camera is checked for pictures as soon as it starts.** If none come, it's closed and
+  opened again, up to three times. Then setup says what's wrong on the floor: another program
+  using the camera (by name, when the pond can see it), or the cable.
+* **Every setup or calibration failure is shown on the projector** for a few seconds before the
+  pond starts, with the reason.
+* **A camera stuck inside the pond process** (it won't close): the pond restarts itself, which
+  frees the camera, instead of hanging. Setup isn't offered again until asked.
+* **Leftover camera processes.** The pond's camera process is now named `koi-camera` (it shows up
+  in `ps` and `fuser`). One left over from an earlier pond, still holding the camera, is ended
+  before the camera opens. One that ignores SIGTERM is now killed at shutdown.
+* `koi-pond setup`, `calibrate`, `preview` and `test-camera` also pause the service while it's
+  between restarts. Before, it could start again a few seconds later and fight over the camera.
+* `koi-pond setup` and `koi-pond calibrate` report a failure in one line, not a traceback.
+
 ## 2.8.1: setup shows that it's working; left click leaves the piano
 
 * **Setup and calibration looked stuck.** The projector went blank while the AI Camera loaded its

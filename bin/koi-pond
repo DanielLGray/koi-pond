@@ -235,7 +235,11 @@ pair_mouse() {
 
 RESUME=0
 pause_service() {
-  if systemctl is-active --quiet "$SERVICE"; then
+  # (also when it's between restarts - "activating" - or it would start again in a few seconds and
+  # both would fight over the camera)
+  local state
+  state=$(systemctl is-active "$SERVICE" 2>/dev/null || true)
+  if [ "$state" = active ] || [ "$state" = activating ] || [ "$state" = reloading ]; then
     echo "(pausing the $SERVICE service; it restarts when you're done)"
     sudo systemctl stop "$SERVICE"
     RESUME=1

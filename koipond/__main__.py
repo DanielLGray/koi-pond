@@ -83,10 +83,16 @@ def main(argv=None):
     from .display import DisplayError
 
     try:
-        if args.cmd == "calibrate":
-            return app.calibrate(args)
-        if args.cmd == "setup":
-            return app.setup(args)
+        if args.cmd in ("calibrate", "setup"):
+            from .calibrate import CalibrationError, CameraStuck
+            try:
+                return app.calibrate(args) if args.cmd == "calibrate" else app.setup(args)
+            except CameraStuck as e:
+                logging.getLogger("koipond").error("%s", e)
+                app._hard_exit(1)     # (a normal exit would wait on the stuck camera)
+            except CalibrationError as e:
+                logging.getLogger("koipond").error("%s", e)
+                return 1
         if args.cmd == "test-camera":
             return app.test_camera(args)
         if args.cmd == "stats":

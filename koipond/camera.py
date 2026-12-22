@@ -91,8 +91,7 @@ class CameraRig:
         self.size = tuple(self.picam2.camera_configuration()["main"]["size"])
         log.info("Camera started: %s %s", self.size, "IMX500 AI" if use_ai else "motion")
 
-    @staticmethod
-    def _within(start, timeout):
+    def _within(self, start, timeout):
         """Finish a capture started with wait=False, but give up after `timeout` seconds: a camera
         that has stopped sending frames would otherwise wait for ever (and calibration would just
         sit there, looking stuck)."""
@@ -101,7 +100,24 @@ class CameraRig:
         try:
             return job.get_result(timeout=timeout)
         except concurrent.futures.TimeoutError:        # (the same as TimeoutError from Python 3.11)
+            # The capture stays queued, and Picamera2 runs its jobs in order: stop() would wait
+            # behind it for ever (the frozen setup). Clear it so the camera can still be closed.
+            self.flush()
             raise TimeoutError(f"no camera frame for {timeout:.0f} s") from None
+
+    def flush(self):
+        """Cancel captures still waiting for a frame."""
+        cam = self.picam2
+        try:
+            if hasattr(cam, "cancel_all_and_flush"):
+                cam.cancel_all_and_flush()
+            elif hasattr(cam, "_job_list"):             # (an older Picamera2)
+                with cam.lock:
+                    for job in cam._job_list:
+                        job.cancel()
+                    cam._job_list = []
+        except Exception:  # noqa: BLE001 - best effort: closing comes next
+            log.debug("couldn't cancel the waiting captures", exc_info=True)
 
     def gray(self, timeout=None):
         w, h = self.size
@@ -144,6 +160,7 @@ class CameraRig:
         self.picam2.set_controls({"AeEnable": True})
 
     def close(self):
+        self.flush()
         try:
             self.picam2.stop()
             self.picam2.close()
@@ -564,6 +581,96 @@ class _ForwardLogs(logging.Handler):
         self.link.event("log", **fields)
 
 
+def _name_process(name):
+    """Show up in ps/top/fuser as `name` (and free_camera can tell it's ours)."""
+    try:
+        import ctypes
+        ctypes.CDLL(None).prctl(15, name.encode()[:15], 0, 0, 0)     # PR_SET_NAME
+    except Exception:  # noqa: BLE001 - only a name
+        pass
+
+
+CHILD_NAME = "koi-camera"
+
+
+def camera_nodes(sysfs="/sys/class/video4linux"):
+    """The Pi camera's device nodes (the camera port and the ISP), as /dev paths."""
+    nodes = set()
+    try:
+        names = os.listdir(sysfs)
+    except OSError:
+        return nodes
+    for n in names:
+        try:
+            kind = open(os.path.join(sysfs, n, "name")).read().strip().lower()
+        except OSError:
+            continue
+        if any(k in kind for k in ("unicam", "rp1-cfe", "bcm2835-isp", "pispbe")):
+            nodes.add(f"/dev/{n}")
+    return nodes
+
+
+def _proc_info(proc, pid):
+    info = {"pid": int(pid), "comm": "?", "ppid": 0}
+    try:
+        info["comm"] = open(f"{proc}/{pid}/comm").read().strip()
+        stat = open(f"{proc}/{pid}/stat").read()
+        info["ppid"] = int(stat[stat.rindex(")") + 2:].split()[1])
+    except (OSError, ValueError, IndexError):
+        pass
+    return info
+
+
+def camera_users(nodes=None, proc="/proc"):
+    """Other processes with the camera open - the ones we're allowed to see (our own user's, or
+    everyone's as root). Something holding it made the camera start but send no pictures."""
+    nodes = camera_nodes() if nodes is None else set(nodes)
+    if not nodes:
+        return []
+    me, out = os.getpid(), []
+    for pid in os.listdir(proc):
+        if not pid.isdigit() or int(pid) == me:
+            continue
+        try:
+            fds = os.listdir(f"{proc}/{pid}/fd")
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                if os.readlink(f"{proc}/{pid}/fd/{fd}") in nodes:
+                    out.append(_proc_info(proc, pid))
+                    break
+            except OSError:
+                continue
+    return out
+
+
+def free_camera(nodes=None, proc="/proc", kill=os.kill):
+    """End a pond camera process left over from an earlier run (its pond gone, it still holds the
+    camera). Ones that belong to a running pond are left alone."""
+    import signal
+    freed = []
+    for u in camera_users(nodes, proc):
+        if u["comm"] != CHILD_NAME:
+            continue
+        parent = _proc_info(proc, u["ppid"]) if u["ppid"] > 1 else None
+        try:
+            parent_cmd = open(f"{proc}/{u['ppid']}/cmdline", "rb").read() if parent else b""
+        except OSError:
+            parent_cmd = b""
+        if parent and b"koipond" in parent_cmd:
+            continue                     # a live pond's (`koi-pond preview`, say)
+        log.warning("Ending a leftover pond camera process (%d) that still held the camera", u["pid"])
+        try:
+            kill(u["pid"], signal.SIGKILL)
+            freed.append(u["pid"])
+        except OSError:
+            pass
+    if freed:
+        time.sleep(1.0)                  # let the kernel let go of the camera
+    return freed
+
+
 def _child_main(cam_cfg, H, cam_size, pond_size, dcfg, log_detections, conn, stop, snap, verbose):
     import os
     import signal
@@ -571,6 +678,7 @@ def _child_main(cam_cfg, H, cam_size, pond_size, dcfg, log_detections, conn, sto
     from .geometry import Mapper
     from .logsetup import setup
 
+    _name_process(CHILD_NAME)
     setup(verbose)
     signal.signal(signal.SIGINT, signal.SIG_IGN)            # the app decides when we stop
     signal.signal(signal.SIGTERM, lambda *_: stop.set())     # systemd stop: close the camera cleanly
@@ -625,6 +733,10 @@ class CameraProcess:
         self._pump_thread = threading.Thread(target=self._pump, name="camera-link", daemon=True)
 
     def start(self):
+        try:
+            free_camera()       # a camera process left over from an earlier pond would keep the camera
+        except Exception:  # noqa: BLE001 - only a tidy-up
+            log.debug("couldn't check for a leftover camera process", exc_info=True)
         self._spawn()
         self._pump_thread.start()
 
@@ -722,6 +834,12 @@ class CameraProcess:
             if self.proc.is_alive():
                 self.proc.terminate()
                 self.proc.join(1.0)
+            if self.proc.is_alive():
+                # SIGTERM only asks it to close the camera; if that hangs it would keep the camera
+                # (and hold up this process's exit) for ever
+                log.warning("The camera process didn't stop; ending it")
+                self.proc.kill()
+                self.proc.join(2.0)
 
     def is_alive(self):
         return self.proc is not None and self.proc.is_alive()

@@ -8,6 +8,7 @@ from __future__ import annotations
 import inspect
 import logging
 import math
+import textwrap
 import threading
 import time
 
@@ -24,7 +25,7 @@ class CalibrationError(RuntimeError):
 
 FRAME_TIMEOUT = 10.0    # seconds without a camera frame: the camera has stopped
 CAMERA_START_S = 300.0  # the AI Camera's first model load can take a few minutes; longer is a fault
-STOPPED = "The camera stopped sending pictures. Check its cable, then restart the pond."
+STOPPED = "The camera stopped sending pictures. If it keeps happening, check its ribbon cable at both ends."
 
 
 def _timed(fn):
@@ -57,88 +58,213 @@ def _wait(display, rig, seconds):
         _gray(rig)
 
 
-def busy(display, say, title, detail="", t=None, progress=None, bg=(8, 22, 30)):
-    """A "still working" screen: a title, a line of detail, dots going round, and a progress bar
-    when there's a count to show. Drawn and shown at once."""
+def busy(display, say, title, detail="", t=None, progress=None, bg=(8, 22, 30), spinner=True):
+    """A "still working" screen: a title, a line or two of detail, dots going round, and a progress
+    bar when there's a count to show. Drawn and shown at once."""
     pg, canvas = display.pg, display.canvas
     W, H = display.size
     t = time.monotonic() if t is None else t
     canvas.fill(bg)
     u = min(W, H) / 540
-    say(canvas, title, (W // 2, H // 2 - 70 * u), 34)
-    if detail:
-        say(canvas, detail, (W // 2, H // 2 - 28 * u), 22, (170, 200, 205))
-    for i in range(10):            # dots going round: they keep moving while it works
-        a = t * 4.0 + i * math.tau / 10
-        k = (i + 1) / 10
-        pg.draw.circle(canvas, (int(90 + 150 * k), int(120 + 120 * k), int(130 + 110 * k)),
-                       (W // 2 + math.cos(a) * 30 * u, H // 2 + 40 * u + math.sin(a) * 30 * u),
-                       max(2, int((2 + 4 * k) * u)))
+    lines = textwrap.wrap(detail, max(30, int(W / (11 * u)))) if detail else []
+    block = 46 + 30 * len(lines) + (90 if spinner else 0) + (30 if progress is not None else 0)
+    y = H / 2 - block * u / 2
+    say(canvas, title, (W // 2, y + 20 * u), 34)
+    y += 46 * u
+    for line in lines:
+        say(canvas, line, (W // 2, y + 13 * u), 22, (170, 200, 205))
+        y += 30 * u
+    if spinner:
+        cy = y + 50 * u
+        for i in range(10):            # dots going round: they keep moving while it works
+            a = t * 4.0 + i * math.tau / 10
+            k = (i + 1) / 10
+            pg.draw.circle(canvas, (int(90 + 150 * k), int(120 + 120 * k), int(130 + 110 * k)),
+                           (W // 2 + math.cos(a) * 30 * u, cy + math.sin(a) * 30 * u),
+                           max(2, int((2 + 4 * k) * u)))
+        y += 90 * u
     if progress is not None:
         bw, bh = W * 0.5, max(6, int(10 * u))
-        x0, y0 = (W - bw) / 2, H // 2 + 95 * u
-        pg.draw.rect(canvas, (60, 80, 88), (x0, y0, bw, bh), border_radius=bh // 2)
-        pg.draw.rect(canvas, (120, 220, 200), (x0, y0, bw * max(0.0, min(1.0, progress)), bh),
+        x0 = (W - bw) / 2
+        pg.draw.rect(canvas, (60, 80, 88), (x0, y + 10 * u, bw, bh), border_radius=bh // 2)
+        pg.draw.rect(canvas, (120, 220, 200), (x0, y + 10 * u, bw * max(0.0, min(1.0, progress)), bh),
                      border_radius=bh // 2)
     display.present()
 
 
+def notice(display, say, title, detail="", seconds=5.0):
+    """A message that stays up for a few seconds (the projector still answering, so it never looks
+    frozen)."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        display.pg.event.pump()
+        busy(display, say, title, detail, spinner=False)
+        time.sleep(0.1)
+
+
+class CameraStuck(CalibrationError):
+    """The camera wouldn't close. Only ending the process lets it go (the pond restarts)."""
+
+
+class _NoFrames(Exception):
+    def __init__(self, opened):
+        super().__init__("no frames")
+        self.opened = opened
+
+
+FIRST_FRAME_S = 10.0    # after starting, the first picture comes within a second or two
+CAMERA_TRIES = 3
+CLOSE_S = 10.0          # closing takes well under a second; longer and it's stuck
+STUCK = ("The camera stopped answering and wouldn't close. The pond restarts to free it; if it keeps "
+         "happening, restart the Pi.")
+
+
+def _rig_of(opened):
+    """A rig, from what an opener gave back: a rig, or open_rig's (rig, use_ai)."""
+    return opened[0] if isinstance(opened, tuple) else opened
+
+
 def _close(opened):
-    """Close what an opener gave back: a rig, or open_rig's (rig, use_ai)."""
-    rig = opened[0] if isinstance(opened, tuple) else opened
     try:
-        rig.close()
+        _rig_of(opened).close()
     except Exception:  # noqa: BLE001 - best effort
         log.debug("closing an abandoned camera failed", exc_info=True)
 
 
-def start_camera(display, say, opener, limit_s=CAMERA_START_S, stop=None):
-    """Open the camera in a thread while the projector shows that it's working. The AI Camera loads
-    its model while starting - minutes, the first time - and until now the floor just went blank.
-    stop: returns True to give up (the service is stopping)."""
-    box = {}
-    lock = threading.Lock()
+def _takes_timeout(fn):
+    try:
+        return "timeout" in inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _first_frame(rig):
+    """Raises TimeoutError if the camera started but sends no pictures."""
+    fn = getattr(rig, "gray", None)
+    if fn is not None:
+        fn(timeout=FIRST_FRAME_S) if _takes_timeout(fn) else fn()
+
+
+def _clock(seconds):
+    return f"{int(seconds) // 60}:{int(seconds) % 60:02d}"
+
+
+def while_busy(display, say, work, title, detail, limit_s=None, late_error=None, stop=None, on_late=None):
+    """Run work() in a thread while the projector shows `title` and `detail(seconds)` with the dots
+    going round. Returns what work() returns, or raises what it raised. If it takes longer than
+    limit_s (late_error) or stop() says so, gives up on it; on_late gets its result if it comes."""
+    box, lock = {}, threading.Lock()
 
     def go():
         try:
-            rig = opener()
+            result = work()
         except BaseException as e:  # noqa: BLE001 - handed to the main thread below
             box["error"] = e
             return
         with lock:
-            if box.get("gave_up"):   # nobody is waiting for it any more: let the camera go
-                _close(rig)
-            else:
-                box["rig"] = rig
+            late = box.get("gave_up")
+            if not late:
+                box["result"] = result
+        if late and on_late:          # nobody is waiting for it any more (e.g. let the camera go)
+            on_late(result)
 
-    th = threading.Thread(target=go, name="camera-start", daemon=True)
+    th = threading.Thread(target=go, name="camera-work", daemon=True)
     th.start()
     t0 = time.monotonic()
-    log.info("Starting the camera (the AI Camera's first model load can take a few minutes)")
     try:
         while th.is_alive():
             took = time.monotonic() - t0
             if stop and stop():
                 raise CalibrationError("stopped while the camera was starting")
-            if took > limit_s:
-                raise CalibrationError(f"The camera didn't start within {limit_s / 60:.0f} minutes. "
-                                       "Check its cable, then restart the pond.")
+            if limit_s is not None and took > limit_s:
+                raise late_error or CalibrationError(f"{title} took too long")
             display.pg.event.pump()
-            busy(display, say, "Starting the camera",
-                 f"Loading the AI Camera's model - the first time can take a few minutes ({int(took) // 60}:{int(took) % 60:02d})")
+            busy(display, say, title, detail(took) if callable(detail) else detail)
             th.join(1 / 15)
-        if "error" in box:
-            raise box["error"]
-        log.info("Camera ready after %.0f s", time.monotonic() - t0)
-        return box["rig"]
     except BaseException:
-        # Display failures and Ctrl+C can abandon the opener just like a timeout.
+        # Given up on - a stop, the time limit, the projector failing, Ctrl+C: whatever work() still
+        # brings back (a camera) goes to on_late, not nowhere
         with lock:
             box["gave_up"] = True
-            rig = box.pop("rig", None)
-        if rig is not None:
-            _close(rig)
+            done = "result" in box
+            result = box.pop("result", None)
+        if done and on_late:
+            on_late(result)
         raise
+    if "error" in box:
+        raise box["error"]
+    return box.get("result")
+
+
+def close_camera(display, say, opened, title="Closing the camera"):
+    """Close the camera, but not for ever: CameraStuck if it hangs (seen after the camera stopped
+    sending pictures, which left setup frozen)."""
+    if opened is None:
+        return
+    try:
+        while_busy(display, say, lambda: _rig_of(opened).close(), title, "", limit_s=CLOSE_S,
+                   late_error=CameraStuck(STUCK))
+    except CameraStuck:
+        log.error("The camera didn't close within %.0f s", CLOSE_S)
+        raise
+
+
+def _no_pictures():
+    from .camera import camera_users
+    others = [u for u in camera_users() if u["comm"] != "koi-camera"]
+    if others:
+        who = ", ".join(f"{u['comm']} (process {u['pid']})" for u in others[:3])
+        log.error("The camera is also open in: %s", who)
+        return (f"The camera started but sent no pictures: {who} is using it too. "
+                "Stop that, then restart the pond.")
+    return ("The camera started but sent no pictures. Check its ribbon cable at both ends and restart the "
+            "Pi. (If another program is using the camera, `sudo fuser -v /dev/video0` shows which.)")
+
+
+def start_camera(display, say, opener, limit_s=CAMERA_START_S, stop=None, tries=CAMERA_TRIES):
+    """Open the camera in a thread while the projector shows that it's working. The AI Camera loads
+    its model while starting - minutes, the first time - and until now the floor just went blank.
+    Then check it actually sends pictures: once, it started with every buffer refused ("Device or
+    resource busy") and no picture ever came. It's closed and opened again (up to `tries` times).
+    stop: returns True to give up (the service is stopping)."""
+    from .camera import free_camera
+    free_camera()        # a leftover pond camera process from an earlier run holds on to it
+    t0 = time.monotonic()
+    log.info("Starting the camera (the AI Camera's first model load can take a few minutes)")
+    for attempt in range(1, tries + 1):
+        def work():
+            opened = opener()
+            try:
+                _first_frame(_rig_of(opened))
+            except TimeoutError:
+                raise _NoFrames(opened) from None
+            return opened
+
+        def detail(took, attempt=attempt):
+            if attempt == 1:
+                return f"Loading the AI Camera's model - the first time can take a few minutes ({_clock(took)})"
+            return f"The camera sent no pictures - trying again ({attempt} of {tries}, {_clock(took)})"
+        try:
+            opened = while_busy(display, say, work, "Starting the camera", detail, limit_s=limit_s,
+                                late_error=CalibrationError(
+                                    f"The camera didn't start within {limit_s / 60:.0f} minutes. "
+                                    "Check its cable, then restart the pond."),
+                                stop=stop, on_late=_close)
+        except _NoFrames as e:
+            log.warning("The camera started but sent no pictures (try %d of %d)", attempt, tries)
+            close_camera(display, say, e.opened, "Restarting the camera")
+            if attempt == tries:
+                raise CalibrationError(_no_pictures()) from None
+            end = time.monotonic() + 5.0      # a few seconds for the camera port to settle
+            while time.monotonic() < end:
+                if stop and stop():
+                    raise CalibrationError("stopped while the camera was starting") from None
+                display.pg.event.pump()
+                busy(display, say, "Restarting the camera", "It sent no pictures - trying again")
+                time.sleep(1 / 15)
+            continue
+        log.info("Camera ready after %.0f s", time.monotonic() - t0)
+        return opened
 
 
 def find_dot(diff, min_peak=20.0):
@@ -254,18 +380,15 @@ def run(display, rig, out_path, text=None, color=False):
     finally:
         rig.unlock_exposure()
 
+    # (failures are shown on the projector by whoever called: setup or `koi-pond calibrate`)
     if len(found) < 4:
-        show(lambda: say(canvas, f"Calibration failed: saw {len(found)}/12 dots", (W // 2, H // 2), 34))
-        time.sleep(4)
         raise CalibrationError(
             f"Only saw {len(found)} of 12 dots. Check the camera can see the whole projection, "
             "the lens is focused, and the room isn't too bright.")
 
     def fail(why):   # keep the old calibration: a wrong one is worse than a rough one
-        show(lambda: say(canvas, "Calibration failed - kept the previous one", (W // 2, H // 2), 34))
-        time.sleep(3)
-        raise CalibrationError(f"Saw {len(found)} dots, but {why}. Check the camera sees the whole "
-                               "projection and nothing moved, then try again.")
+        raise CalibrationError(f"Saw {len(found)} dots, but {why}. The previous calibration is kept. Check the "
+                               "camera sees the whole projection and nothing moved, then try again.")
 
     cam = np.array([f[0] for f in found])
     pond = np.array([f[1] for f in found])
