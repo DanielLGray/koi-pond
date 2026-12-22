@@ -1296,12 +1296,13 @@ def test_camera(args):
     """Print what the camera detects, without touching the display."""
     cfg = config_mod.load(args.config)
     cc = cfg["camera"]
-    from .camera import MotionDetector, ai_points, open_rig, usable, wanted_classes
+    from .camera import FeetLocator, MotionDetector, ai_points, open_rig, usable, wanted_classes
 
     rig, use_ai = open_rig(cc)
     mapper = Mapper.load(config_mod.state_dir() / CALIBRATION_FILE, rig.size,
                          (cfg["display"]["width"], cfg["display"]["height"]))
     wanted = wanted_classes(rig, cc, use_ai)
+    locator = FeetLocator(cc, mapper)        # (the same feet the pond uses: camera.mount)
     motion = MotionDetector(cc["motion_threshold"], cc["motion_min_cells"])
     thr = float(cc["threshold"])
     floor = min(thr, float(cfg["datalog"]["detection_floor"]))
@@ -1318,8 +1319,8 @@ def test_camera(args):
             if not raw:
                 print("  (nothing)")
             ph = float(cfg["display"]["height"])
-            for cx, cy, r, cls, score, size in raw:
-                px, py = mapper.to_pond(cx, cy)
+            for cx, cy, r, cls, score, size, bw, bh in raw:
+                px, py = locator.locate(cx, cy, bw, bh, cls)
                 flag = "USED" if usable(cls, score, thr, wanted) else "    "
                 sz = size * mapper.scale_at(cx, cy) / ph
                 print(f"  {flag} class={cls:>3} score={score:.2f} camera=({cx:4.0f},{cy:4.0f}) "

@@ -211,9 +211,9 @@ def wanted_classes(rig, cfg, use_ai):
 
 
 def ai_points(rig, md, threshold):
-    """All detections scoring >= threshold, any class, as (cx, cy, radius, class, score, size)
-    in camera pixels (size = sqrt(box area): how big they look from the ceiling). None if this
-    frame has no new inference result."""
+    """All detections scoring >= threshold, any class, as (cx, cy, radius, class, score, size, w, h)
+    in camera pixels (size = sqrt(box area): how big they look from the ceiling; w, h: the box).
+    None if this frame has no new inference result."""
     outs = rig.imx500.get_outputs(md, add_batch=True)
     if outs is None:
         return None
@@ -240,7 +240,8 @@ def ai_points(rig, md, threshold):
         x, y, w, h = rig.imx500.convert_inference_coords(box, md, rig.picam2)
         if w <= 0 or h <= 0:
             continue
-        pts.append((x + w / 2.0, y + h / 2.0, (w + h) / 4.0, int(cls) + (KID if reviewed else 0), float(score), math.sqrt(w * h)))
+        pts.append((x + w / 2.0, y + h / 2.0, (w + h) / 4.0, int(cls) + (KID if reviewed else 0), float(score),
+                    math.sqrt(w * h), float(w), float(h)))
     return pts
 
 
@@ -288,7 +289,10 @@ class MotionDetector:
             cy = float((ys * wts).sum() / wts.sum() + 0.5) * 32  # 8 cells * 4 px
             cx = float((xs * wts).sum() / wts.sum() + 0.5) * 32
             r = float(np.sqrt(len(cs))) * 16
-            out.append((cx, cy, r, -1, 1.0, 2.0 * r))
+            # (the blob's box, so a wall camera can take its bottom: the legs moving = the feet)
+            bw = float(xs.max() - xs.min() + 1) * 32
+            bh = 2.0 * (float(ys.max() + 1) * 32 - cy)
+            out.append((cx, cy, r, -1, 1.0, 2.0 * r, bw, bh))
         return out
 
 
@@ -330,9 +334,55 @@ class _EventFlag(threading.Event):
         return SNAP_REASONS.get(self.code, "request")
 
 
-# Heights (m) used to put feet back under a box seen from the ceiling (geometry.feet_factor)
-CLASS_HEIGHT_M = {0: 1.2, -1: 1.0, KID: 1.0, ADULT: 1.7, HAND: 0.6, FOOT: 0.0, TOY: 0.15}
-OTHER_HEIGHT_M = 0.35     # pets, balls, teddy bears...
+# How far the middle of a foot (or what stands on the floor) is in from the edge of its box (m)
+FOOT_IN_M = {0: 0.12, -1: 0.12, KID: 0.10, ADULT: 0.13, FOOT: 0.05, TOY: 0.04}
+OTHER_FOOT_IN_M = 0.08    # pets, balls, teddy bears...
+
+
+class FeetLocator:
+    """Where on the floor (pond pixels) something is, from its box in the camera's picture
+    (geometry.foot_point explains how).
+
+    mount = "auto": the camera's position comes from the calibration and the lens. This works for a
+        camera on the ceiling or on a wall, at any angle, as long as the projector looks more or
+        less straight down (its picture on the floor is roughly rectangular).
+    mount = "wall": for a projector at a steep angle, whose picture is a clear trapezoid (the
+        calibration can't tell where the camera is then): feet are at the bottom of each box. The
+        camera must be the right way up, the floor at the bottom of its picture."""
+
+    WALL_INSET = 0.04      # the box's bottom is the nearest toe; the foot is a little further in
+
+    def __init__(self, cfg, mapper):
+        self.cfg, self.mapper = cfg, mapper
+        self._for = None
+        self._pose = None
+
+    def pose(self):
+        key = id(self.mapper.H), tuple(self.mapper.H[2])
+        if key != self._for:
+            from .geometry import camera_pose
+            self._for = key
+            self._pose = camera_pose(self.mapper.H, self.mapper.cam_size, self.cfg.get("hfov", 66.0))
+            if self._pose:
+                log.info("Camera: %.0f degrees from straight down; the spot under it is at (%.0f, %.0f) on "
+                         "the picture", self._pose["tilt"], *self._pose["nadir"])
+            else:
+                log.warning("Couldn't work out where the camera is from the calibration (a steeply angled "
+                            "projector?): using the middle of each box. With the camera on a wall, "
+                            "camera.mount = \"wall\" finds feet at the bottom of each box instead.")
+        return self._pose
+
+    def locate(self, cx, cy, bw, bh, cls):
+        if not self.cfg.get("feet_fix", True) or not self.mapper.calibrated or cls == HAND:
+            return self.mapper.to_pond(cx, cy)      # (a hand isn't on the floor: its middle is the best guess)
+        if self.cfg.get("mount", "auto") == "wall":
+            return self.mapper.to_pond(cx, cy + (0.5 - self.WALL_INSET) * bh)
+        pose = self.pose()
+        if not pose:
+            return self.mapper.to_pond(cx, cy)
+        from .geometry import foot_point
+        per_m = pose["height"] / max(0.5, float(self.cfg.get("height_m", 2.4)))
+        return foot_point(self.mapper.H, pose, (cx, cy, bw, bh), FOOT_IN_M.get(cls, OTHER_FOOT_IN_M) * per_m)
 
 
 class CheckLink:
@@ -570,31 +620,12 @@ class CameraWorker(threading.Thread):
         self.snapshot_request = _EventFlag()
         self.check = CheckLink()      # (a CameraProcess hands its own, shared with the app, to the child)
         self._halt = threading.Event()
-        self._nadir_for = None
-        self._nadir = None
+        self.locator = FeetLocator(self.cfg, self.mapper)
 
     def stop(self):
         self._halt.set()
 
     # -------------------------------------------------- feet under boxes, and a camera that moved
-    def _feet(self, x, y, cls):
-        """Pond position of someone's feet from where the middle of their box lands (x, y)."""
-        if not self.cfg.get("feet_fix", True) or not self.mapper.calibrated:
-            return x, y
-        key = id(self.mapper.H), tuple(self.mapper.H[2])
-        if key != self._nadir_for:
-            from .geometry import camera_nadir
-            self._nadir_for = key
-            self._nadir = camera_nadir(self.mapper.H, self.mapper.cam_size, self.cfg.get("hfov", 66.0))
-            if self._nadir:
-                log.info("Point under the camera: (%.0f, %.0f) on the picture", *self._nadir[:2])
-        if not self._nadir:
-            return x, y
-        from .geometry import feet_factor
-        k = feet_factor(CLASS_HEIGHT_M.get(cls, OTHER_HEIGHT_M), self.cfg.get("height_m", 2.4))
-        nx, ny = self._nadir[0], self._nadir[1]
-        return nx + (x - nx) * k, ny + (y - ny) * k
-
     def _use_homography(self, H, why):
         self.mapper.H = [list(map(float, r)) for r in np.asarray(H, dtype=np.float64)]
         self.mapper.calibrated = True
@@ -620,6 +651,7 @@ class CameraWorker(threading.Thread):
     def _fallback(self, why):
         log.warning("%s - falling back to motion detection.", why)
         self.cfg = dict(self.cfg, detector="motion")
+        self.locator.cfg = self.cfg
         self._status("fallback to motion: " + why)
 
     def run(self):
@@ -754,8 +786,8 @@ class CameraWorker(threading.Thread):
             counters["inferences"] += 1
 
             pts, logged = [], []
-            for cx, cy, r, cls, score, size in raw:
-                x, y = self._feet(*self.mapper.to_pond(cx, cy), cls)
+            for cx, cy, r, cls, score, size, bw, bh in raw:
+                x, y = self.locator.locate(cx, cy, bw, bh, cls)
                 use = usable(cls, score, thr, wanted) and -0.15 * pw < x < 1.15 * pw and -0.15 * ph < y < 1.15 * ph
                 k = self.mapper.scale_at(cx, cy)
                 sz = round(size * k / ph, 4)  # apparent size as a fraction of the picture height

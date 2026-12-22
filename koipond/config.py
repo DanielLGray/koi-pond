@@ -83,7 +83,8 @@ DEFAULTS = {
         # Seen from the ceiling, people "lean" away from the spot under the camera (their heads are
         # nearer it). Put their feet back where they stand, using the camera's height and the lens.
         "feet_fix": True,
-        "height_m": 2.4,       # camera lens to floor, metres (an 8 ft ceiling is about 2.4)
+        "mount": "auto",       # "auto" (worked out from the calibration) or "wall" (steeply angled projector)
+        "height_m": 2.4,       # camera lens to floor, metres (8 ft ceiling ~ 2.4)
         "hfov": 66.0,          # the lens's horizontal field of view, degrees (AI Camera: 66)
         "follow_moves": True,  # notice the camera being knocked and follow it (from the room round the picture)
     },
@@ -183,7 +184,7 @@ CHOICES = {("pond", "style"): ("water", "dark"), ("camera", "detector"): ("ai", 
            ("display", "backdrop"): ("full", "minimal"), ("input", "mouse_rotate"): (0, 90, 180, 270),
            ("people", "mode"): ("auto", "kid", "adult"), ("weather", "show"): ("adults", "always"),
            ("weather", "units"): ("auto", "imperial", "metric"),
-           ("light", "sensor"): ("auto", "bh1750", "tsl2591")}
+           ("light", "sensor"): ("auto", "bh1750", "tsl2591"), ("camera", "mount"): ("auto", "wall")}
 RANGES = {
     ("display", "width"): (160, 3840), ("display", "height"): (90, 2160), ("display", "fps"): (5, 60),
     ("pond", "fish"): (0, 40), ("pond", "fish_size"): (0.3, 3.0), ("pond", "lily_pads"): (0, 20),

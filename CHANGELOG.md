@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.9.1: feet from a camera on the wall, too
+
+* **Feet are found for a camera at any angle.** 2.9.0 assumed a camera on the ceiling looking
+  straight down. Beside a wall-mounted projector, its correction would have put people in the
+  wrong place. Now the camera's position and tilt come from the calibration and the lens. Every
+  standing person points at where straight down shows in the picture, so their feet are the end
+  of their box nearest that point. That point is on the floor, so the calibration maps it
+  exactly; the middle of the foot is a few centimetres further in. In a simulated room this lands
+  within about 10 cm from the ceiling and from a wall at 30-45 degrees. The middle of the box was
+  30-50 cm or more out. The camera's height (`camera.height_m`) now only sets the foot size, so a
+  wrong value moves feet by a few centimetres, not tens.
+* `camera.mount = "wall"` takes the bottom of each box. It's for a projector at a steep angle,
+  where the calibration can't tell where the camera is. If the camera's position can't be worked
+  out, the log says so and suggests it.
+* Detections carry their box size (`koi-pond test-camera` uses the same feet as the pond).
+* docs/ROOM.md: projector and camera on a wall (height, keystone, shadows, a second camera).
+
 ## 2.9.0: staying lined up, feet not heads, and a faster frame
 
 * **Alignment checks.** When the floor has been empty for 90 seconds, at most every 30 minutes and

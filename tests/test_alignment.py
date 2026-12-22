@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from koipond import camera, geometry  # noqa: E402
 from koipond.aligncheck import AlignCheck, save_mapping  # noqa: E402
-from koipond.geometry import Mapper, apply, camera_nadir, feet_factor  # noqa: E402
+from koipond.geometry import Mapper, apply, camera_nadir, camera_pose  # noqa: E402
 from koipond.tracker import SharedDetections  # noqa: E402
 
 CAM, POND = (640, 480), (960, 540)
@@ -66,45 +66,84 @@ def test_no_point_under_the_camera_for_a_mapping_that_isnt_a_camera():
     assert camera_nadir([[0, 0, 0], [0, 0, 0], [0, 0, 0]], CAM) is None
 
 
-def test_feet_factor():
-    assert feet_factor(0, 2.4) == 1.0
-    assert 0.7 < feet_factor(1.0, 2.4) < 0.76          # a toddler under a 2.4 m camera
-    assert feet_factor(1.7, 2.4) < feet_factor(1.0, 2.4)
-    assert feet_factor(9.0, 2.4) > 0                   # (never past the camera)
+def test_where_straight_down_shows_in_the_picture():
+    # looking straight down: in the middle of the picture
+    p = camera_pose(Room(at=(480.0, 270.0, 1000.0), tilt=0.0, turn=0.0).H, CAM)
+    dx, dy, dw = p["down"]
+    assert p["tilt"] < 1 and abs(dx / dw - 320) < 1 and abs(dy / dw - 240) < 1
+    # tipped 45 degrees, as from a wall: far below the picture
+    p = camera_pose(Room(at=(480.0, -420.0, 700.0), tilt=-45.0, turn=0.0).H, CAM)
+    dx, dy, dw = p["down"]
+    assert 40 < p["tilt"] < 50 and dy / dw > 480 and abs(dx / dw - 320) < 2
 
 
-def _box_centre(room, fx, fy, height, width=60.0):
-    """The camera box round a standing person (a cylinder of pond-pixel size), as its centre."""
-    pts = []
-    for z in np.linspace(0, height, 6):
-        for a in np.linspace(0, 2 * math.pi, 12, endpoint=False):
-            pts.append(room.project(fx + width / 2 * math.cos(a), fy + width / 2 * math.sin(a), z))
-    pts = np.array(pts)
-    return (pts[:, 0].min() + pts[:, 0].max()) / 2, (pts[:, 1].min() + pts[:, 1].max()) / 2
+def _feet_errors(room, mount="auto", height_m=None, kinds=((1.0, 60.0, 101), (1.7, 80.0, 102))):
+    """How far from the real feet: the middle of the box, and the pond's answer (pond pixels;
+    417 px = 1 m in these rooms)."""
+    mapper = Mapper(CAM, POND, room.H)
+    cam_m = room.C[2] / 417.0 if height_m is None else height_m
+    loc = camera.FeetLocator({"feet_fix": True, "mount": mount, "height_m": cam_m}, mapper)
+    middle, feet, cut = [], [], []
+    for tall_m, wide, cls in kinds:
+        for fx, fy in ((150, 120), (800, 100), (480, 300), (160, 470), (820, 480), (480, 60), (300, 250)):
+            u, v = room.project(fx, fy)
+            if not (0 <= u < CAM[0] and 0 <= v < CAM[1]):
+                continue                      # (feet out of view)
+            cx, cy, bw, bh = _box(room, fx, fy, tall_m * 417, wide)
+            m = math.hypot(*np.subtract(mapper.to_pond(cx, cy), (fx, fy)))
+            f = math.hypot(*np.subtract(loc.locate(cx, cy, bw, bh, cls), (fx, fy)))
+            whole = cx - bw / 2 > 0.5 and cy - bh / 2 > 0.5 and cx + bw / 2 < CAM[0] - 0.5 and cy + bh / 2 < CAM[1] - 0.5
+            (middle.append(m), feet.append(f)) if whole else cut.append((m, f))
+    return middle, feet, cut
 
 
-def test_feet_go_back_under_a_toddler_seen_from_the_ceiling():
-    # camera 2.4 m up = 1000 pond px, so a 1 m toddler is ~417 px tall
-    room = Room(at=(480.0, 270.0, 1000.0), tilt=6.0)
-    worker = camera.CameraWorker({"feet_fix": True, "height_m": 2.4, "hfov": 66.0},
-                                 Mapper(CAM, POND, room.H), SharedDetections())
-    before, after = [], []
-    for fx, fy in ((120, 80), (850, 120), (100, 480), (820, 460), (480, 100)):
-        cx, cy = _box_centre(room, fx, fy, 417.0)
-        x, y = worker.mapper.to_pond(cx, cy)
-        before.append(math.hypot(x - fx, y - fy))
-        x, y = worker._feet(x, y, camera.KID)
-        after.append(math.hypot(x - fx, y - fy))
-    assert max(before) > 80, before                # the lean: ~20+ cm out at the edges
-    assert max(after) < 0.3 * max(before), (before, after)
+@pytest.mark.parametrize("where", ["ceiling", "ceiling, tipped", "wall at 45", "wall at 30"])
+def test_feet_are_found_from_the_ceiling_or_a_wall(where):
+    room = {"ceiling": Room(at=(480.0, 270.0, 1000.0), tilt=0.0, turn=5.0),
+            "ceiling, tipped": Room(at=(480.0, 270.0, 1000.0), tilt=15.0, turn=5.0),
+            "wall at 45": Room(at=(480.0, -420.0, 700.0), tilt=-45.0, turn=0.0),      # 1.68 m up
+            "wall at 30": Room(at=(480.0, -250.0, 700.0), tilt=-30.0, turn=0.0)}[where]
+    middle, feet, cut = _feet_errors(room, kinds=((1.0, 60.0, 101), (1.7, 80.0, 102), (1.2, 70.0, 0), (0.8, 50.0, 101)))
+    assert len(feet) >= 3
+    assert max(middle) > 100, middle          # 25 cm and more out, using the middle of the box
+    assert max(feet) < 45, feet               # about 10 cm
+    # Someone partly out of the picture (a grown-up's head): the box is cut off, so less sure - but
+    # still better than the middle of it
+    for m, f in cut:
+        assert f < m and f < 120, (m, f)
+
+
+def test_a_wrong_camera_height_only_nudges_the_feet():
+    room = Room(at=(480.0, -420.0, 700.0), tilt=-45.0, turn=0.0)     # 1.68 m, but told 2.4
+    _, feet, _ = _feet_errors(room, height_m=2.4)
+    assert max(feet) < 55
+
+
+def test_wall_mode_takes_the_bottom_of_the_box():
+    room = Room(at=(480.0, -420.0, 700.0), tilt=-45.0, turn=0.0)
+    middle, feet, _ = _feet_errors(room, mount="wall")
+    # (straight down the picture, so off to the sides it's out by ~20 cm - "auto" does better)
+    assert max(feet) < 0.25 * max(middle) and float(np.median(feet)) < 70
 
 
 def test_feet_fix_can_be_turned_off_and_needs_a_calibration():
     room = Room()
-    w = camera.CameraWorker({"feet_fix": False}, Mapper(CAM, POND, room.H), SharedDetections())
-    assert w._feet(100.0, 100.0, 0) == (100.0, 100.0)
-    w = camera.CameraWorker({"feet_fix": True}, Mapper(CAM, POND), SharedDetections())
-    assert w._feet(100.0, 100.0, 0) == (100.0, 100.0)
+    m = Mapper(CAM, POND, room.H)
+    loc = camera.FeetLocator({"feet_fix": False}, m)
+    assert loc.locate(320, 240, 50, 120, 0) == m.to_pond(320, 240)
+    m0 = Mapper(CAM, POND)
+    loc = camera.FeetLocator({"feet_fix": True}, m0)
+    assert loc.locate(320, 240, 50, 120, 0) == m0.to_pond(320, 240)
+    loc = camera.FeetLocator({"feet_fix": True}, m)
+    assert loc.locate(320, 240, 50, 120, camera.HAND) == m.to_pond(320, 240), "hands: the middle"
+
+
+def test_without_a_believable_camera_position_the_middle_is_used(caplog):
+    m = Mapper(CAM, POND, np.diag([5.0, 0.2, 1]))
+    loc = camera.FeetLocator({"feet_fix": True}, m)
+    with caplog.at_level("WARNING", logger="koipond.camera"):
+        assert loc.locate(320, 240, 50, 120, 0) == m.to_pond(320, 240)
+    assert "camera.mount" in caplog.text
 
 
 # ----------------------------------------------------------------------------- the check link
@@ -546,3 +585,41 @@ def test_the_camera_process_passes_check_pictures_and_knocks_up():
     link.check_frame(3, img)
     link.camera_moved(H, {"dx": 1})
     assert [m[0] for m in sent] == ["check", "moved"]
+
+
+# ----------------------------------------------------------------------------- a camera on the wall
+def _box(room, fx, fy, height, width=60.0):
+    pts = []
+    for z in np.linspace(0, height, 6):
+        for a in np.linspace(0, 2 * math.pi, 16, endpoint=False):
+            pts.append(room.project(fx + width / 2 * math.cos(a), fy + width / 2 * math.sin(a), z))
+    pts = np.array(pts)
+    x0, y0 = np.maximum(pts.min(axis=0), 0)            # (a detector's box stops at the picture's edge:
+    x1, y1 = np.minimum(pts.max(axis=0), CAM)          #  a grown-up's head can be out of a wall camera's view)
+    return (x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0
+
+
+def _wall_room():
+    # beside a wall-mounted projector: 1.68 m up (700 px at 417 px/m), 1 m back from the picture's
+    # near edge, looking down across the floor
+    room = Room(at=(480.0, -420.0, 700.0), tilt=-45.0, turn=0.0)
+    corners = [room.project(x, y) for x, y in ((0, 0), (960, 0), (960, 540), (0, 540))]
+    assert all(-60 < u < 700 and 0 < v < 480 for u, v in corners), corners
+    return room
+
+
+def test_detections_carry_their_box():
+    from koipond.camera import MotionDetector
+    md = MotionDetector(threshold=20, min_cells=2)
+    frame = np.full((480, 640), 40, np.uint8)
+    for _ in range(4):
+        md.points(frame)
+    moved = frame.copy()
+    moved[200:300, 400:480] = 200
+    (cx, cy, r, cls, score, size, bw, bh), = md.points(moved)
+    assert 60 <= bw <= 140 and 70 <= bh <= 160 and 290 <= cy + bh / 2 <= 330
+    from tests.test_camera_mock import FakeIMX500
+    imx = FakeIMX500("test")
+    rig = types.SimpleNamespace(imx500=imx, intrinsics=imx.network_intrinsics, picam2=None)
+    first = camera.ai_points(rig, {}, .4)[0]
+    assert len(first) == 8 and first[6] == 64 and first[7] == 96      # (the fake's 0.1 x 0.2 box)

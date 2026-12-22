@@ -62,8 +62,11 @@ threshold = 0.40     # lower = more sensitive (0.25 helps for top-down views), h
 motion_threshold = 22   # motion mode: brightness change that counts as movement
 motion_min_cells = 2    # motion mode: ignore blobs smaller than this (1 cell ~ 1/300 of the view)
 motion_hold_seconds = 20.0  # motion mode: someone who stops moving stays "there" this long (so koi come)
-feet_fix = true         # from the ceiling people "lean" out from the spot under the camera: put their feet back
-height_m = 2.4          # camera lens to floor in metres (8 ft ceiling ~ 2.4, 9 ft ~ 2.7): makes feet_fix right
+feet_fix = true         # work out where people's feet are, not the middle of their box
+mount = "auto"          # "auto": where the camera is comes from the calibration (ceiling or wall, any angle)
+                        # "wall": feet = the bottom of each box; only if the projector is at a steep angle
+                        #         (its picture a clear trapezoid) and the feet come out wrong with "auto"
+height_m = 2.4          # camera lens to floor in metres (8 ft ceiling ~ 2.4; on a wall: its height)
 hfov = 66.0             # lens horizontal field of view, degrees (AI Camera: 66)
 follow_moves = true     # notice the camera being knocked and keep mapping the floor right
 

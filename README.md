@@ -435,7 +435,8 @@ IMX500 sensor ──boxes──▶ camera process ──pipe──▶ homography
   firmware uploads to the camera.
 * **Fish don't react.** Run `koi-pond test-camera` and walk under the camera. If nothing is printed,
   lower `camera.threshold` or switch to `detector = "motion"`. If detections show up in the wrong place, run
-  `koi-pond align` (or `koi-pond calibrate`). If they're off toward the edges, set `camera.height_m`.
+  `koi-pond align` (or `koi-pond calibrate`). If they're off toward the edges, set `camera.height_m`
+  (a projector and camera on a wall: see [ROOM.md](docs/ROOM.md#projector-and-camera-on-a-wall)).
 * **Mouse does nothing.** `koi-pond doctor` lists the input devices and Bluetooth mice. A trusted
   mouse reconnects by itself after a reboot; if it was paired while the pond was running and the
   ring doesn't appear, `koi-pond restart`. Mice go to sleep: click to wake them.

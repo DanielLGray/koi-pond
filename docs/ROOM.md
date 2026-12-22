@@ -27,11 +27,40 @@ Three things keep the camera and the picture lined up after calibration:
   by itself and saves the result. Anyone stepping on stops the check, and the picture comes
   straight back. After three checks in a row that can't find the dots, a message on the floor asks
   for setup (Tab, F1, End). Run one now with `koi-pond align`. Settings are in `[align]`.
-* **Feet, not heads.** From the ceiling, a standing person's head is nearer the camera, so their
-  box leans out from the spot under the camera. For a toddler near the edge of the picture, that's
-  20-30 cm. The pond works out the spot under the camera from the calibration and puts people's
-  feet back where they stand. For best results, set `camera.height_m` to your camera's height
-  above the floor: 2.4 m for an 8 ft ceiling, 2.7 m for 9 ft.
+* **Feet, not heads.** The camera sees a box round each person, and the middle of that box isn't
+  where they stand. From the ceiling their head leans out from the spot under the camera; from a
+  wall the box reaches far up past them. Either way it can be 30-50 cm out. The pond works out
+  where the camera is from the calibration, then takes the end of each box nearest the floor
+  under the camera: the feet. Set `camera.height_m` to the camera's height above the floor
+  (2.4 m for a camera on an 8 ft ceiling; on a wall, its height there). A wrong height only
+  nudges the result by a few centimetres.
+
+### Projector and camera on a wall
+
+The pond works with the projector and the AI Camera mounted on a wall, looking down at the floor
+at an angle, or on a TV arm out from the wall pointing (almost) straight down. The arm is like a
+low ceiling mount: the same settings apply.
+
+* Set `camera.height_m` to the AI Camera's height (5 ft 6 in is 1.68 m). Leave `camera.mount` on
+  `"auto"`. `"wall"` (feet at the bottom of each box) is only for a projector at a steep angle,
+  whose picture is a clear trapezoid, if feet come out wrong with `"auto"`. In `koi-pond scene
+  test`, the ring should sit under your feet, not under your chest.
+* A picture that's slightly wider at the far end is fine: calibration lines up where people
+  stand with what's drawn, whatever its shape. If the shapes look stretched, use the projector's
+  keystone setting, then run `koi-pond calibrate` again (keystone moves the picture).
+* Shadows. Anyone standing in the beam of a low projector throws a long shadow, pointing away
+  from the spot under the projector: a 1 m toddler standing 1 m from that spot, with the projector
+  1.68 m up, hides about 1.5 m of floor beyond them (from a 2.4 m ceiling it's about 0.7 m). Near
+  the spot under the projector there's hardly any shadow. The higher the projector, the shorter
+  the shadows.
+* A camera 1.68 m up looking straight down sees about 2.2 x 1.65 m of floor. The whole picture has
+  to fit inside that, with a little to spare. Kids' heads go out of view near the edges, which
+  the pond allows for. If kids get missed, try `camera.threshold = 0.25`.
+* A camera beside the projector can't see into those shadows either, so a child standing right
+  behind another can be missed. A second camera from a side wall (the Brio, for example) sees
+  them from another angle.
+* The camera's people detector was trained on photos taken from the side, so it usually finds
+  people more reliably from a wall than from straight above.
 
 Each check is logged (`align_check` and `camera_moved` in the events log, "Alignment check" in
 `koi-pond logs`). The mapping before each change is kept in `profiles/`, so

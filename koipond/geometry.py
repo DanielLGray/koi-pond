@@ -163,19 +163,25 @@ class Mapper:
 
 
 # ---------------------------------------------------------------------------- where people stand
-# From the ceiling, a standing person "leans" away from the point straight under the camera: their
-# head is nearer the camera, so it shows further out (perspective). The middle of their box is
-# then well out from their feet - about 30 cm for a toddler at the edge of the pond. Knowing the
-# point under the camera (from the calibration and the lens) and how tall people are next to the
-# camera's height, the feet can be put back where they are.
+# A camera sees a person as a box, and the box isn't where they stand. From the ceiling their head
+# is nearer the camera, so it shows further out than their feet; from a wall the box reaches far up
+# past them. The middle of the box can land half a metre or more from the child. But every upright
+# thing points at one spot in the picture - where the camera's straight-down line would show
+# (the "nadir"). Their feet are the end of the box nearest that spot: that point is on the floor,
+# so the calibration maps it exactly, and the foot itself is a few centimetres further in.
 
 AI_CAMERA_HFOV = 66.0   # Raspberry Pi AI Camera: horizontal field of view, degrees (66 +/- 3)
 
 
-def camera_nadir(H, cam_size, hfov_deg=AI_CAMERA_HFOV):
-    """The floor point (pond pixels) straight under the camera, and the camera's height above the
-    floor (pond pixels), from a camera->pond homography and the lens's field of view: (x, y, height).
-    None if the mapping doesn't come apart into a believable camera position."""
+def camera_pose(H, cam_size, hfov_deg=AI_CAMERA_HFOV):
+    """The camera's position over the floor, from a camera->pond homography and the lens's field
+    of view. Pond pixels are taken to be square on the floor: true of a projector looking straight
+    down, near enough for one at a slight angle. Returns a dict, or None if the mapping doesn't
+    come apart into a believable camera:
+      nadir    (x, y) pond pixels: the floor point straight under the camera
+      height   the camera's height above the floor, pond pixels
+      tilt     degrees from looking straight down
+      down     (x, y, w): where straight down shows in the picture (homogeneous: w ~ 0 = far away)"""
     try:
         cw, ch = cam_size
         f = (cw / 2.0) / math.tan(math.radians(float(hfov_deg)) / 2.0)
@@ -200,12 +206,41 @@ def camera_nadir(H, cam_size, hfov_deg=AI_CAMERA_HFOV):
     C = -R.T @ t
     if not np.all(np.isfinite(C)) or abs(C[2]) < 1.0:
         return None
-    return float(C[0]), float(C[1]), abs(float(C[2]))
+    down = K @ (R @ np.array([0.0, 0.0, -math.copysign(1.0, C[2])]))
+    return {"nadir": (float(C[0]), float(C[1])), "height": abs(float(C[2])),
+            "tilt": math.degrees(math.acos(min(1.0, abs(float(R[2, 2]))))),
+            "down": tuple(float(v) for v in down)}
 
 
-def feet_factor(height_m, camera_height_m):
-    """How far out from the point under the camera (as a fraction of where the middle of the box
-    lands) someone this tall really stands. 1 = no change (lying down, a toy)."""
-    h, c = max(0.0, float(height_m)), max(0.5, float(camera_height_m))
-    h = min(h, 0.8 * c)
-    return 2.0 / (1.0 + c / (c - h))
+def camera_nadir(H, cam_size, hfov_deg=AI_CAMERA_HFOV):
+    """(x, y, height, tilt) from camera_pose, or None."""
+    p = camera_pose(H, cam_size, hfov_deg)
+    return None if p is None else (p["nadir"][0], p["nadir"][1], p["height"], p["tilt"])
+
+
+def foot_point(H, pose, box, foot_px):
+    """Pond position of the feet of something whose camera box is (cx, cy, w, h), for a camera at
+    `pose` (camera_pose). foot_px: how far the middle of the foot is in from the box's edge, on the
+    floor (pond pixels)."""
+    cx, cy, bw, bh = box
+    middle = np.array(apply(H, cx, cy))
+    dx, dy, dw = pose["down"]
+    if dw > 1e-9:                     # straight down shows in (or near) the picture
+        u = np.array([dx / dw - cx, dy / dw - cy])
+        dist = float(np.hypot(*u))
+    else:                             # far below the picture: just the direction
+        u, dist = np.array([dx, dy]), float("inf")
+    n = float(np.hypot(*u))
+    if n < 1e-9 or bw <= 0 or bh <= 0:
+        return tuple(middle)
+    u /= n
+    t = min((bw / 2) / abs(u[0]) if abs(u[0]) > 1e-9 else float("inf"),
+            (bh / 2) / abs(u[1]) if abs(u[1]) > 1e-9 else float("inf"))
+    edge = np.array(apply(H, cx + u[0] * t, cy + u[1] * t))
+    away = edge - np.array(pose["nadir"])
+    a = float(np.hypot(*away))
+    feet = edge + away / a * foot_px if a > 1e-9 else edge
+    # Right under the camera the box is the top of the head and shoulders, around the feet: the
+    # nearer to that spot, the more the middle of the box is the answer
+    w = min(1.0, dist / (0.5 * math.hypot(bw, bh)))
+    return tuple(middle + w * (feet - middle))
