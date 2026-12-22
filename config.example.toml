@@ -3,6 +3,8 @@
 
 [floor]
 surface = "carpet"  # carpet (default), hardwood, dark, light or white
+                      #   carpet: like hardwood, plus softened picture edges, heavier text and
+                      #           photometric dimming (display.edge_fade / font_bold / photometric_compensation)
                       #   hardwood / dark: black surround (the floor shows through), light rims on fish,
                       #                    cars and trains, lines twice as thick, a lit road and track bed,
                       #                    bowling as markings only (your floor is the lane)
@@ -11,7 +13,7 @@ surface = "carpet"  # carpet (default), hardwood, dark, light or white
                       # Check it with:  koi-pond scene test
 
 [scene]
-name = "koi"          # koi | bubbles | race | trains | bowling
+name = "koi"          # koi | bubbles | race | trains | bowling | space | piano
                       # ("koi-pond scene <name>" switches instantly and is remembered; it wins over this)
 playlist = []         # e.g. ["koi", "bubbles", "trains", "race", "bowling"] to rotate through
 rotate_minutes = 0.0  # minutes per scene when rotating (0 = stay put)

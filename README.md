@@ -43,6 +43,10 @@ and the koi come to it, cars steer round it, it pops bubbles, and it can pick up
 | `trains` | the nearest train sounds its horn | call a train down the nearest line | train speed |
 | `bowling` | pick up the ball; drag toward the pins and let go to bowl | a fresh rack of pins | steer a rolling ball |
 
+A left click also moves on to the next scene, at most once every 15 seconds (a shrinking bar shows
+the wait). While that bar is showing, left click does what the table says. In `piano` and the floor
+test, left click always plays a key or marks the spot.
+
 Hold the **wheel button** for a second to move to the next scene (at most every 5 seconds; set
 `input.mouse_next_scene = false` if small hands keep finding it). Pair a Bluetooth mouse with
 `koi-pond pair-mouse` (put it in pairing mode first). If moving the mouse "up" goes the wrong way on
@@ -188,8 +192,9 @@ it quietly instead of restarting over and over.
 
 Hardwood is a hard surface for a projector. It's mid-brown, so it soaks up most blue light and a
 lot of green. Whites come out tan, blues and purples go dark, thin lines vanish into the grain, and
-any projected "background" only makes the wood look greyer. The default, `floor.surface = "carpet"`,
-is set up for this:
+any projected "background" only makes the wood look greyer. `floor.surface = "hardwood"` is set
+up for this (the default, `"carpet"`, does the same and also softens the picture's edges and uses
+heavier text):
 
 * **Black surround.** The floor shows through and only the moving things are lit.
 * **Bold shapes.** Fish, cars, trains and balls get light rims, lines are twice as thick, and the koi

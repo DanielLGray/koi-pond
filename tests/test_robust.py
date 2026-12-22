@@ -149,5 +149,5 @@ def test_a_list_where_a_word_belongs_doesnt_crash_loading(tmp_path, body):
     p = tmp_path / "c.toml"
     p.write_text(body)
     c = config.load(p)
-    assert c["floor"]["surface"] == "hardwood" and isinstance(c["display"]["profile"], str)
+    assert c["floor"]["surface"] == "carpet" and isinstance(c["display"]["profile"], str)
     assert config.check(p) == 1

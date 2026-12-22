@@ -1,5 +1,51 @@
 # Changelog
 
+## 2.6.0: room setup, sound, new scenes, carpet floors (improve-pond branch)
+
+New on this branch: guided first-run setup (`koi-pond setup`, or Tab, F1, End), calibration
+profiles and backups (`koi-pond profile`), camera focus and colour checks, the `space` and
+`piano` scenes, generated sound and optional microphone, optional sensors, scene fades with a
+15-second lock and left click for the next scene, toy spotlights, diagnostics JSON, adult
+controls page, carpet as the default floor, the upside-down ceiling mount as the default
+orientation, and the automatic one-minute GPU cycle.
+
+Fixes from the review:
+
+* **First start after installing or updating could never get going.** Guided setup ran on every
+  pond without a setup marker, including ponds calibrated before it existed. Without a camera it
+  crashed the service; waiting for a key it fed no watchdog, so systemd killed it after two
+  minutes; a failed calibration crashed it too. Each restart went straight back into setup. Now
+  it runs on a fresh install or when asked, waits a minute for a key, keeps the watchdog fed, and
+  starts the pond whatever happens.
+* **Tab, F1, End only restarted the pond.** It now really restarts into the setup. A child
+  mashing the keyboard can no longer set it off (the three keys must come alone, in order).
+* **The colour correction cost a big slice of every frame.** It used a full-screen
+  `fill(BLEND_RGB_MULT)` (7.5 ms a frame at 720p on a PC, several times that on a Pi), and ran
+  even when calibration found nothing to correct. It's now a multiply blit (0.3 ms) and skipped
+  when neutral. The carpet edge fade blends only the border.
+* **Photometric dimming never ran.** The camera looked for the setting in the logging settings,
+  and in AI mode it had no picture to measure. It's now passed to the camera, measured every 2 s
+  and smoothed.
+* **Left click left the piano and the floor test.** Clicking a piano key or checking a click in
+  the floor test now does that; elsewhere left click still moves to the next scene.
+* **The piano only listened to hands**, which the stock camera never reports. Anyone standing on
+  a key now plays it, once on arrival, without repeats from detections jittering between keys.
+* **The scene's name was hidden** behind the old scene's fading picture. Toasts, the pointer and
+  the grown-up menu are now drawn over the fade.
+* **Text got about 1.5 times bigger everywhere** and spilled out of the weather badge. The
+  built-in font is back; `font_bold` uses DejaVu Sans Bold at the same size (or the built-in
+  font where DejaVu isn't installed).
+* **`koi-pond ssh HOST status '; anything'` ran "anything" on the remote host**, and a host
+  starting with `-` was an ssh option. Every word is now quoted for the remote shell.
+* **`koi-pond scene` said "Switched" when the 15-second lock had turned it down.** It now says so.
+* Calibration still saves if the backup copy of the old one can't be made.
+* Koi that sound brings in are dressed for the floor like the rest (rims, brightness, size).
+* The music fades out while the pond rests (nobody around for 10 minutes).
+* The automatic GPU cycle retries a failed step once, then waits 30 minutes between tries, and
+  starts afresh if its state file is damaged. `reviewed.py` skips blank lines;
+  `install-timer.sh` says why it rejects a host name.
+* Tests updated for carpet as the default; regression tests for all of the above.
+
 ## 2.5.4: more study and GPU fixes
 
 * **Night-time pictures skewed the GPU check.** A study takes a picture every 5 minutes, night

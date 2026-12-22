@@ -367,13 +367,18 @@ class CameraWorker(threading.Thread):
         last_snap = time.monotonic()
         last_light = 0.0
         last_sensor = None
+        # display.photometric_compensation (passed in with the camera's settings): how bright the
+        # floor looks, every 2 s. The AI path has no picture otherwise, so it takes one for this.
+        photo = bool(self.cfg.get("photometric_compensation"))
+        last_photo, photo_level = -1e9, 1.0
         while not self._halt.is_set():
             now = time.monotonic()
             want_img = self.snapshot_request.is_set() or (
                 snap_every is not None and now - last_snap >= snap_every)
+            want_photo = photo and now - last_photo >= 2.0
             gray = None
             if use_ai:
-                if want_img:
+                if want_img or want_photo:
                     md, gray = rig.metadata_and_gray()
                 else:
                     md = rig.metadata()
@@ -391,11 +396,13 @@ class CameraWorker(threading.Thread):
                 counters["frames"] += 1
                 raw = motion.points(gray)
             counters["inferences"] += 1
-            if gray is not None and self.dcfg.get("photometric_compensation"):
+            if want_photo and gray is not None:
+                last_photo = now
                 try:
                     mean = float(gray.mean())
-                    if mean > 1:
-                        self.shared.set_photometric(128.0 / mean)
+                    if mean > 1:   # (smoothed: the projection is in the picture, so jumps would pump)
+                        photo_level += 0.3 * (max(0.85, min(1.0, 128.0 / mean)) - photo_level)
+                        self.shared.set_photometric(photo_level)
                 except (AttributeError, TypeError, ValueError):
                     pass
 

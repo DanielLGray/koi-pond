@@ -286,23 +286,18 @@ class Pond(Scene):
         for _ in range(int(pc["fish"])):
             length = rng.uniform(95, 165) * unit * float(pc["fish_size"])
             self.fish.append(Koi(rng.uniform(0.2, 0.8) * self.w, rng.uniform(0.2, 0.8) * self.h, length, rng))
-        if self.style == "dark":
-            # A projector can't show black: lift black koi to charcoal so they stay visible.
-            lift = (74, 74, 80)
-            for f in self.fish:
-                f.base = lift if f.base == BLACK else f.base
-                f.patches = [(t, o, r, lift if c == BLACK else c) for (t, o, r, c) in f.patches]
         self.minimal = cfg["display"]["backdrop"] == "minimal"
         self.ls = float(cfg["display"]["line_scale"])
-        rim = max(1.5, 1.3 * self.unit * self.ls) if cfg["display"]["outline"] else 0.0
+        self._fish_brightness = float(pc["fish_brightness"])
+        self._fish_size = float(pc["fish_size"])
+        self._rim = max(1.5, 1.3 * self.unit * self.ls) if cfg["display"]["outline"] else 0.0
         for f in self.fish:
-            f.brightness = float(pc["fish_brightness"])
-            f.rim = rim
+            self._dress(f)
         self.pads = []
         for i in range(int(pc["lily_pads"])):
             r = rng.uniform(24, 46) * unit
             self.pads.append(LilyPad(rng.uniform(0.12, 0.88) * self.w, rng.uniform(0.12, 0.88) * self.h,
-                                     r, rng, lotus=bool(pc["lotus"]) and i % 3 == 0, vivid=bool(rim)))
+                                     r, rng, lotus=bool(pc["lotus"]) and i % 3 == 0, vivid=bool(self._rim)))
 
     # -- scene interface ---------------------------------------------------------
     def poke(self, x, y):
@@ -401,6 +396,17 @@ class Pond(Scene):
                 return True
         return False
 
+    def _dress(self, f):
+        """The floor's look for a koi: brightness, light rim, and no black on a dark pond."""
+        if self.style == "dark":
+            # A projector can't show black: lift black koi to charcoal so they stay visible.
+            lift = (74, 74, 80)
+            f.base = lift if f.base == BLACK else f.base
+            f.patches = [(t, o, r, lift if c == BLACK else c) for (t, o, r, c) in f.patches]
+        f.brightness = self._fish_brightness
+        f.rim = self._rim
+        return f
+
     # -- simulation ---------------------------------------------------------------
     def update(self, dt, people, now):
         self.now = now
@@ -409,7 +415,9 @@ class Pond(Scene):
             self.extra_until = now
         target = self.base_count + int(6 * getattr(self, "level", 0))
         if len(self.fish) < target:
-            self.fish.append(Koi(-20, self.rng.uniform(0, self.h), 100*self.unit, self.rng))
+            # (sound-reactive visitors: dressed for the floor like the rest, so they don't stand out)
+            length = self.rng.uniform(95, 165) * self.unit * self._fish_size
+            self.fish.append(self._dress(Koi(-20, self.rng.uniform(0, self.h), length, self.rng)))
             self.extra_until = now + 4
         elif len(self.fish) > target and now > self.extra_until:
             self.fish.pop()

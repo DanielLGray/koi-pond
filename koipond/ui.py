@@ -14,13 +14,30 @@ def set_font_bold(enabled):
     _BOLD = bool(enabled)
 
 
+BUILTIN_SCALE = 0.6875   # pygame draws its built-in font at this fraction of the size asked for
+
+
 def font(size, bold=False):
+    """pygame's built-in font (a bold sans: the menus, toasts and weather badge are laid out for
+    it). bold (display.font_bold): DejaVu Sans Bold instead, with heavier strokes for low-contrast
+    floors, at the same visual size so every layout still fits. Without DejaVu installed (fontconfig
+    on Pi OS Lite isn't a given), the built-in font."""
     import pygame
 
     key = (size, bool(bold))
     if key not in _fonts:
         pygame.font.init()
-        _fonts[key] = pygame.font.SysFont("DejaVu Sans", size, bold=bool(bold))
+        f = None
+        if bold:
+            try:
+                path = pygame.font.match_font("dejavusans", bold=True)
+                if path:
+                    f = pygame.font.Font(path, max(1, round(size * BUILTIN_SCALE)))
+                    if "bold" not in path.lower():
+                        f.set_bold(True)
+            except Exception:  # noqa: BLE001 - no fontconfig, unreadable font file...
+                f = None
+        _fonts[key] = f or pygame.font.Font(None, size)
     return _fonts[key]
 
 

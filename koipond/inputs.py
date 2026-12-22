@@ -220,17 +220,22 @@ class Keyboard:
         if ev.type == pygame.KEYUP:
             self.down.pop(sc, None)
             return out
-        if sc in (43, 58, 77):  # Tab, F1, End
+        if sc in (43, 58, 77):  # Tab, F1, End, one after another and nothing else: guided setup
             self.stats["keys"] += 1
             self.stats["keys_dropped"] += 1
-            if now - self.setup_last > 2.0:
+            # A mashing child hits these three too, in every order: any other key in between, a key
+            # still held down, or a gap of over 2 s starts the sequence again
+            if now - self.setup_last > 2.0 or self.down or now - self.last_key < 1.0:
                 self.setup_sequence = []
             self.setup_sequence.append(sc)
             self.setup_last = now
-            if self.setup_sequence[-3:] == [43, 58, 77]:
-                self.setup_sequence.clear()
+            if self.setup_sequence == [43, 58, 77]:
+                self.setup_sequence = []
                 return [("setup",)]
+            if self.setup_sequence != [43, 58, 77][:len(self.setup_sequence)]:
+                self.setup_sequence = [sc] if sc == 43 else []
             return []
+        self.setup_sequence = []
         if sc in self.down and now - self.down[sc] < self.STUCK:   # auto-repeat of a held key
             return out
         self.down[sc] = now

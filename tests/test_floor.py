@@ -30,10 +30,13 @@ def cfg_for(surface, tmp_path):
     return config.load(str(p))
 
 
-def test_hardwood_is_the_default_and_presets_apply(tmp_path):
+def test_carpet_is_the_default_and_presets_apply(tmp_path):
     c = config.load("/nonexistent")
-    assert c["floor"]["surface"] == "hardwood"
+    assert c["floor"]["surface"] == "carpet"
     assert c["display"]["outline"] and c["display"]["backdrop"] == "minimal" and c["bowling"]["lane"] == "lines"
+    assert c["display"]["edge_fade"] == 0.09 and c["display"]["font_bold"]
+    h = cfg_for("hardwood", tmp_path)
+    assert h["display"]["outline"] and h["display"]["edge_fade"] == 0.0 and not h["display"]["font_bold"]
     w = cfg_for("white", tmp_path)
     assert not w["display"]["outline"] and w["display"]["backdrop"] == "full" and w["bowling"]["lane"] == "wood"
     assert w["pond"]["background_brightness"] == 0.55

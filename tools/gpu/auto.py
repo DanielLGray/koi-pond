@@ -7,6 +7,8 @@ from pathlib import Path
 
 import analyze
 
+RETRY_AFTER_S = 30 * 60   # between tries, once a step has failed twice in a row
+
 
 def cycle(data):
     logs = data / "logs"
@@ -14,7 +16,11 @@ def cycle(data):
     dark = analyze.dark_at([e for e, _ in pictures], analyze.read_events(logs))
     names = sorted({p.name for (_, p), off in zip(pictures, dark) if not off})
     state = data / "auto.json"
-    done = json.loads(state.read_text()) if state.exists() else {}
+    try:
+        done = json.loads(state.read_text())
+        done = done if isinstance(done, dict) else {}
+    except (OSError, ValueError):   # missing, or cut short by a power cut: start again
+        done = {}
     tmp = state.with_suffix(".tmp")
 
     def record(stage, status, duration=0):
@@ -30,6 +36,17 @@ def cycle(data):
 
     def run(script, *args):
         stage = "training" if script == "train.py" else "analysis"
+        # A failure is tried again at the next check, a minute later. Failing twice in a row looks
+        # like it will keep happening (a driver problem, out of GPU memory): then wait half an hour
+        # between tries, or the GPU would be kept busy failing all day
+        failed = done.get("failed", {}) if isinstance(done.get("failed"), dict) else {}
+        last = failed.get(script) if isinstance(failed.get(script), dict) else {}
+        at, times = last.get("at"), last.get("times", 0)
+        if isinstance(at, (int, float)) and isinstance(times, int) and times >= 2 \
+                and 0 <= time.time() - at < RETRY_AFTER_S:
+            print(f"{script} failed {times} times in a row: next try in "
+                  f"{round((RETRY_AFTER_S - (time.time() - at)) / 60)} min", flush=True)
+            return
         start = time.monotonic()
         try:
             subprocess.run([sys.executable, str(Path(__file__).with_name(script)), str(data),
@@ -41,10 +58,14 @@ def cycle(data):
                 record(stage, "waiting_for_labels")
                 return
             record(stage, "failed", round(time.monotonic()-start))
+            done["failed"] = {**failed, script: {"at": time.time(), "times": (times if isinstance(times, int) else 0) + 1}}
+            save()
             raise
         record(stage, "ok", round(time.monotonic()-start))
         done[script] = names
         done.pop("waiting_for_labels", None)
+        failed.pop(script, None)
+        done["failed"] = failed
         save()
 
     if names and names != done.get("analyze.py"):

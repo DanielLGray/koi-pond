@@ -22,7 +22,10 @@ fi
 
 host=${1:?usage: install-timer.sh <user>@<pi-name>.local [HH:MM]   or   --remove}
 at=${2:-03:30}
-[[ "$host" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_@.:-]*$ ]] || exit 1
+if ! [[ "$host" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_@.:-]*$ ]]; then
+  echo "Not a <user>@<pi-name> I can use: '$host' (letters, digits, @ . : _ - only)" >&2
+  exit 1
+fi
 mode=nightly
 if [[ "$at" == auto ]]; then
   mode=auto

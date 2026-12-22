@@ -12,6 +12,7 @@ import time
 from . import config as config_mod
 from . import hardware
 from . import people as people_mod
+from . import setup as setup_mod
 from .geometry import Mapper
 from .inputs import Interaction, input_device_names
 from .sdnotify import Notifier
@@ -26,6 +27,9 @@ SCENE_FILE = "scene"  # in the state folder; written by `koi-pond scene <name>`
 
 
 CAMERA_STALL = 90.0
+# Left click moves on to the next scene, except in these, where the click is the point: the piano's
+# keys, and the floor test (which shows where each click lands, to check the mouse)
+CLICK_SCENES = ("piano", "test")
 _EDGE_CACHE = {}
 
 
@@ -36,19 +40,47 @@ def apply_edge_fade(surface, fraction):
         return
     import pygame
     size = surface.get_size()
+    w, h = size
     key = (size, round(fraction, 3))
     overlay = _EDGE_CACHE.get(key)
     if overlay is None:
         overlay = pygame.Surface(size, pygame.SRCALPHA)
         bands = max(4, min(12, int(fraction * 80)))
-        w, h = size
         for i in range(bands):
             alpha = int(115 * (bands - i) / bands)
             inset = int(min(w, h) * fraction * i / bands)
             pygame.draw.rect(overlay, (0, 0, 0, alpha), (inset, inset, w - 2 * inset, h - 2 * inset),
                              max(1, int(min(w, h) * fraction / bands)))
         _EDGE_CACHE[key] = overlay
-    surface.blit(overlay, (0, 0))
+    # Only the border is shaded: blending just those four strips is a quarter of the work of
+    # blending the whole (mostly transparent) overlay, every frame
+    b = int(min(w, h) * fraction) + 2
+    for area in ((0, 0, w, b), (0, h - b, w, b), (0, b, b, h - 2 * b), (w - b, b, b, h - 2 * b)):
+        surface.blit(overlay, area[:2], area)
+
+
+class Tint:
+    """Multiply the whole picture by a colour (the projector's colour balance from calibration,
+    photometric dimming). A multiply *blit* from a sheet: fill(special_flags=BLEND_RGB_MULT) has
+    no fast path (7.5 ms a frame at 720p on a PC, several times that on a Pi; the blit is 0.3 ms)."""
+
+    def __init__(self):
+        self.sheet = None
+        self.rgb = None
+
+    def apply(self, surf, rgb):
+        rgb = tuple(max(0, min(255, int(round(c)))) for c in rgb)
+        if rgb == (255, 255, 255):
+            return
+        import pygame
+
+        if self.sheet is None or self.sheet.get_size() != surf.get_size():
+            self.sheet = pygame.Surface(surf.get_size(), 0, surf)
+            self.rgb = None
+        if rgb != self.rgb:
+            self.sheet.fill(rgb)
+            self.rgb = rgb
+        surf.blit(self.sheet, (0, 0), special_flags=pygame.BLEND_RGB_MULT)
 
 
 def camera_stalled(worker, cc, stamp, status, now=None):
@@ -413,11 +445,27 @@ def run(args):
             time.sleep(3.0)   # give the projector a moment to settle on a video mode
         display = Display(size, windowed=args.windowed, flip_x=dc["flip_x"], flip_y=dc["flip_y"],
                           headless=headless)
-        if not headless and not args.demo and not (state / "setup-complete.json").is_file():
-            # First boot is deliberately explicit. The guided routine owns the camera and
-            # projector for focus, homography and color checks, then the normal loop resumes.
+        if not headless and not args.demo and cc["enabled"] and not args.no_camera and setup_mod.due(state):
+            # First boot (or a grown-up's Tab, F1, End): the guided routine owns the camera and
+            # projector for focus, homography and color checks, then the normal loop starts. It's a
+            # bonus, not a gate: no camera, nobody pressing a key or a failed calibration must still
+            # leave a working pond (a crash here would restart into the same setup, over and over).
             display.close()
-            setup(args)
+            pinged = [0.0]
+
+            def ping():
+                if time.monotonic() - pinged[0] >= 5.0:
+                    pinged[0] = time.monotonic()
+                    notifier.send("WATCHDOG=1", "STATUS=guided setup")
+            try:
+                rms, dots = setup(args, wait=setup_mod.WAIT_S, ping=ping, stop=lambda: not running)
+                dlog.event("setup", ok=True, rms_error_px=round(rms, 2), dots_seen=dots)
+            except Exception as e:  # noqa: BLE001 - see above
+                log.warning("Guided setup didn't finish (%s) - starting the pond. "
+                            "Run 'koi-pond setup' to try again.", e)
+                dlog.event("setup", ok=False, error=str(e)[:200])
+            if not running:
+                return 0
             display = Display(size, windowed=args.windowed, flip_x=dc["flip_x"], flip_y=dc["flip_y"],
                               headless=headless)
         watch = ProjectorWatch(*display.output) if display.output else None
@@ -425,6 +473,7 @@ def run(args):
         from .effects import Effects
         from .sound import Sound
         effects = Effects()
+        tint = Tint()
         if not headless:
             sound = Sound(cfg["audio"])
             if cfg["sensors"]["enabled"]:
@@ -449,7 +498,9 @@ def run(args):
             from .camera import CameraProcess, CameraWorker
 
             kind = CameraProcess if cc["process"] else CameraWorker
-            worker = kind(cc, mapper, shared, cfg["debug"]["log_detections"], dlog=dlog, dcfg=lc)
+            # (photometric_compensation is a display setting, but the camera measures it)
+            wcc = dict(cc, photometric_compensation=bool(dc.get("photometric_compensation")))
+            worker = kind(wcc, mapper, shared, cfg["debug"]["log_detections"], dlog=dlog, dcfg=lc)
             worker.start()
         demo = DemoVisitors(size[0], size[1], random.Random(seed)) if args.demo else None
         debug = bool(cfg["debug"]["overlay"] or args.debug)
@@ -527,7 +578,7 @@ def run(args):
             elif kind_ == "mash":
                 sc.mash()
             elif kind_ == "press":
-                if a[3] == 1 and scenes.next("left_click"):
+                if a[3] == 1 and sc.name not in CLICK_SCENES and scenes.next("left_click"):
                     write_scene_file(state, scenes.scene.name)
                     inter.toast.show(scenes.scene.title, 2.0)
                     if sound:
@@ -561,9 +612,13 @@ def run(args):
             elif kind_ == "admin_open":
                 dlog.event("admin_menu")
             elif kind_ == "setup":
-                running, reason = False, "setup_requested"
-                write_scene_file(state, scenes.scene.name)
-                inter.toast.show("Setup requested", 2.0)
+                if worker is None:
+                    inter.toast.show("Setup needs the camera", 3.0)
+                else:
+                    # Restart into the guided setup (the service runs it at start-up when asked)
+                    setup_mod.request(state)
+                    write_scene_file(state, scenes.scene.name)
+                    running, reason = False, "setup_requested"
             elif kind_ == "night_skip":
                 if not rest.night:
                     inter.toast.show("No night hours are set", 3.0)
@@ -756,7 +811,8 @@ def run(args):
                 if time.monotonic() - last_stamp < .3:
                     scene.hands = scene.hands + body_points.get(103, [])
                     scene.feet = scene.feet + body_points.get(104, [])
-                scene.level = sound.update(scene.name) if sound else 0
+                # (the music fades out while resting: nobody's been around for a while)
+                scene.level = sound.update(scene.name if rest.state == "awake" else None) if sound else 0
                 scene.update(dt, people, now)
                 if scene.toast:
                     inter.toast.show(*scene.toast)
@@ -782,17 +838,16 @@ def run(args):
                     effects.draw(display.canvas, people, now, scene.level)
                 if badge:
                     badge.draw(display.canvas, weather.current(), time.time())
-                if gain:
-                    display.canvas.fill(gain, special_flags=pygame.BLEND_RGB_MULT)
+                k = 1.0
                 if dc.get("photometric_compensation"):
-                    factor = max(0.85, min(1.0, float(getattr(shared, "photometric", 1.0))))
-                    if factor < 0.999:
-                        level = int(255 * factor)
-                        display.canvas.fill((level, level, level), special_flags=pygame.BLEND_RGB_MULT)
+                    k = max(0.85, min(1.0, float(getattr(shared, "photometric", 1.0))))
+                tint.apply(display.canvas, [c * k for c in (gain or (255, 255, 255))])
                 apply_edge_fade(display.canvas, dc.get("edge_fade", 0.0))
                 rest.dim_canvas(display.canvas)
-                inter.draw(display.canvas, now, kinds.mode)
+                # (the fade before the pointer, toasts and menu: the old scene's picture covers the
+                # whole floor for half the fade, and would hide the new scene's name)
                 scenes.draw_fade(display.canvas)
+                inter.draw(display.canvas, now, kinds.mode)
                 if debug:
                     _overlay(display.canvas, people, status, clock.get_fps(), mapper.calibrated, scene, now)
             t2 = time.perf_counter()
@@ -969,27 +1024,32 @@ def calibrate(args):
     return 0
 
 
-def setup(args):
-    """Run the guided first-run setup from the terminal or SSH backend."""
+def setup(args, wait=None, ping=None, stop=None):
+    """The guided setup: `koi-pond setup` (waits for a key for as long as it takes), or the service
+    at start-up (wait/ping/stop given; returns (rms, dots), raises if it didn't finish)."""
     cfg = config_mod.load(args.config)
     from .ui import set_font_bold
     set_font_bold(cfg["display"].get("font_bold", False))
     size = (int(cfg["display"]["width"]), int(cfg["display"]["height"]))
     state = config_mod.state_dir()
+    setup_mod.clear_request(state)   # one try per request: a failure mustn't come back at every start
     from . import calibrate as cal
     from .camera import open_rig
     from .display import Display
     rig, _ = open_rig(cfg["camera"])
-    display = Display(size, windowed=getattr(args, "windowed", False),
-                      flip_x=cfg["display"]["flip_x"], flip_y=cfg["display"]["flip_y"])
     try:
-        from . import setup as guided
-        rms, dots = guided.run(display, rig, state, cal, text)
+        display = Display(size, windowed=getattr(args, "windowed", False),
+                          flip_x=cfg["display"]["flip_x"], flip_y=cfg["display"]["flip_y"])
+        try:
+            rms, dots = setup_mod.run(display, rig, state, cal, text, wait=wait, ping=ping, stop=stop)
+        finally:
+            display.close()
+    finally:
+        rig.close()
+    if ping is None:
         print(f"Setup complete: {dots}/12 dots, RMS error {rms:.1f}px")
         return 0
-    finally:
-        display.close()
-        rig.close()
+    return rms, dots
 
 
 def weather_check(args):

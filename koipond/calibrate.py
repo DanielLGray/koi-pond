@@ -201,13 +201,18 @@ def run(display, rig, out_path, text=None, color=False):
     return rms, len(found)
 
 
-def focus(display, rig, say, seconds=30):
-    """A relative edge score from the same projected checkerboard at each lens setting."""
+def focus(display, rig, say, seconds=30, ping=None, stop=None):
+    """A relative edge score from the same projected checkerboard at each lens setting.
+    ping: called every frame (the service's watchdog); stop: returns True to end early."""
     width, height = display.size
     canvas = display.canvas
     start = time.monotonic()
     best = 0
     while time.monotonic() - start < seconds:
+        if ping:
+            ping()
+        if stop and stop():
+            return
         display.pg.event.pump()
         canvas.fill((12, 12, 12))
         for i in range(14):

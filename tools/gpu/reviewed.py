@@ -12,7 +12,9 @@ CLASSES = ["kid", "adult", "hand", "foot", "toy"]
 def prepare(root, output):
     """An append-only audit, with the most recent complete annotation winning."""
     records = {}
-    for line in (root / "reviews.jsonl").read_text().splitlines():
+    for line in (root / "reviews.jsonl").read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
         r = json.loads(line)
         name = r["file"]
         if Path(name).name != name or not name.startswith("camera-") or not name.endswith(".jpg"):

@@ -143,10 +143,16 @@ class Mapper:
         }
         data.update(extra or {})
         if os.path.isfile(path):
+            # Keep the one being replaced (`koi-pond profile restore before-...`). A backup that
+            # can't be made (full card, permissions, a filesystem without links) mustn't throw away
+            # a calibration that has just worked.
             from pathlib import Path
-            folder = Path(path).parent / "profiles"
-            folder.mkdir(exist_ok=True)
-            os.link(path, folder / f"before-{time.time_ns()}.json")
+            try:
+                folder = Path(path).parent / "profiles"
+                folder.mkdir(exist_ok=True)
+                os.link(path, folder / f"before-{time.time_ns()}.json")
+            except OSError as e:
+                log.warning("Couldn't keep a copy of the old calibration (%s)", e)
         tmp = f"{path}.tmp"
         with open(tmp, "w") as f:     # write-then-rename: a power cut can't leave half a file
             json.dump(data, f, indent=2)

@@ -98,7 +98,16 @@ nudge() { systemctl is-active --quiet "$SERVICE" && sudo systemctl kill -s USR2 
 
 set_scene() {
   write_state scene "$1"
-  if nudge; then echo "Switched to: $1"; else echo "Will show '$1' when the pond starts."; fi
+  if ! nudge; then echo "Will show '$1' when the pond starts."; return; fi
+  # The pond takes one scene change every 15 seconds, and puts back the current scene when it
+  # turns one down: say so, instead of claiming a switch that didn't happen
+  sleep 1
+  if [ "$(cat "$STATE/scene" 2>/dev/null || true)" = "$1" ]; then
+    echo "Switched to: $1"
+  else
+    echo "Not switched: the pond changes scene at most once every 15 seconds. Try again in a moment."
+    return 1
+  fi
 }
 
 show_learned() {
@@ -347,7 +356,12 @@ PYTHON
     host=${1:?usage: koi-pond ssh HOST COMMAND}; shift
     cmd=${1:?usage: koi-pond ssh HOST COMMAND}
     case "$cmd" in status|diagnostics|stats|test-camera|snapshot|calibrate|setup|scene|mode|night|study) ;; *) echo "Command is not allowlisted: $cmd"; exit 2 ;; esac
-    exec ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "koi-pond $*" ;;
+    # (a host starting with "-" would be an ssh option; and every word is quoted for the remote
+    # shell, so "status; anything" can't run more than the allowlisted command)
+    if [[ "$host" == -* ]]; then echo "Not a host name: $host"; exit 2; fi
+    remote="koi-pond"
+    for word in "$@"; do remote+=" $(printf '%q' "$word")"; done
+    exec ssh -o BatchMode=yes -o ConnectTimeout=10 -- "$host" "$remote" ;;
   preview)
     mapfile -t extra < <(scene_args "$@"); [ ${#extra[@]} -gt 0 ] && shift
     pause_service; echo "Ctrl+C to stop"; as_pond_user run --debug "${extra[@]}" "$@" ;;

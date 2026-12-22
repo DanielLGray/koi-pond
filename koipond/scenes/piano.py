@@ -2,6 +2,7 @@ import numpy as np
 import pygame
 
 from .common import Scene
+from ..people import POINTER
 from ..sound import waveform
 from ..ui import text
 
@@ -12,6 +13,7 @@ class Piano(Scene):
     def __init__(self, size, cfg, seed=None):
         super().__init__(size, cfg, seed)
         self.active = set()
+        self.seen = {}          # key -> when something was last on it
         self.lit = [-1.] * 8
         self.notes = []
         if pygame.mixer.get_init() == (22050, -16, 2):
@@ -29,9 +31,17 @@ class Piano(Scene):
 
     def update(self, dt, people, now):
         self.now = now
-        keys = {int(8*x/self.w) for x, y in getattr(self, "hands", []) if 0 <= x < self.w}
-        for i in keys - self.active:
-            self.poke((i+.5)*self.w/8, 0)
+        # Hands (sensors or a reviewed model), feet, and anyone the camera sees standing on a key:
+        # with the stock camera there are no hands, and a floor piano is for stepping on
+        spots = list(getattr(self, "hands", [])) + list(getattr(self, "feet", []))
+        spots += [(p.x, p.y) for p in people if p.cls != POINTER]   # (the mouse plays by clicking)
+        keys = {int(8*x/self.w) for x, y in spots if 0 <= x < self.w}
+        for i in sorted(keys):
+            # A key plays when something arrives on it - not again while someone stays, and not
+            # every time a detection jitters back and forth across the line between two keys
+            if now - self.seen.get(i, -1e9) > 0.4:
+                self.poke((i+.5)*self.w/8, 0)
+            self.seen[i] = now
         self.active = keys
 
     def draw(self, surf):

@@ -1,5 +1,14 @@
 # Koi Pond room setup
 
+## Guided setup
+
+On a fresh install the pond starts with a setup screen: clear the floor and press any key (or click). It
+focuses the camera (30 seconds: turn the focus ring for the highest score), lines the camera up with
+the projection and checks the projector's colour. If nobody presses a key within a minute, or there's
+no camera, or calibration fails, the pond starts anyway. Run it again any time with `koi-pond setup`,
+or press **Tab, F1, End** one after another on the keyboard (nothing else in between): the pond
+restarts into the setup. A pond that was already calibrated before updating doesn't run it by itself.
+
 ## Start with the Pi AI Camera
 
 Install the same revision on the Pi and the Linux PC. The main pond works without a NoIR, Brio, phone or GPU. The examples use the Pi login `pi@koipond.local`. Substitute the service account and hostname from your installation.
@@ -26,7 +35,7 @@ tail -f ~/koi-pond-data/koipond/nightly.log
 
 This replaces the nightly schedule. It starts after about two seconds, then checks again a minute after each completed cycle. It uses the existing SSH/rsync pull and a per-folder lock. For an immediate check run `systemctl --user start koi-pond-nightly.service`. Disable future checks with `tools/gpu/install-timer.sh --remove`. To interrupt an active job use `systemctl --user stop koi-pond-nightly.service`.
 
-New lit picture names trigger cached YOLO11x analysis on GPU 0. The first run after upgrading rebuilds the cache for the expanded toy classes. At 200 lit images and at least 50 fresh since the last successful run, the PC tries ten epochs of YOLO11n with batch size four. It trains from pretrained weights on the full eligible set. It requires confident person labels in training and validation. Failed steps retry. If either split lacks confident person labels, the timer waits for changed picture names before trying again. Collect examples across multiple hours. The timer cannot make inference, training or conversion instantaneous.
+New lit picture names trigger cached YOLO11x analysis on GPU 0. The first run after upgrading rebuilds the cache for the expanded toy classes. At 200 lit images and at least 50 fresh since the last successful run, the PC tries ten epochs of YOLO11n with batch size four. It trains from pretrained weights on the full eligible set. It requires confident person labels in training and validation. A failed analysis or training run is tried again at the next check; after two failures in a row, every 30 minutes. If either split lacks confident person labels, the timer waits for changed picture names before trying again. Collect examples across multiple hours. The timer cannot make inference, training or conversion instantaneous.
 
 Inspect `analysis/summary.txt`, `analysis/review/` and `candidates/<timestamp>/result.json` under the PC data folder. Compare validation F1 and manually check misses, shadows and toys. The comparison uses only held-out pictures from the current model. Check `pictures_compared` before interpreting a score. If there is no overlap, collect more pictures with that model. Each candidate keeps its own dataset links and weights. Monitor disk space and remove obsolete candidates. The teacher can be wrong and the validation split can change across runs. Use [the export and installation instructions](GPU.md) with that candidate's weights and YAML for IMX500 8-bit conversion. The timer never changes the live model.
 
@@ -34,7 +43,7 @@ Inspect `analysis/summary.txt`, `analysis/review/` and `candidates/<timestamp>/r
 
 Run `ssh -L 8765:127.0.0.1:8765 pi@koipond.local 'koi-pond controls'` from the adult computer. Open the private URL printed in the terminal. Stop with Ctrl+C. Commands use the existing service permissions and require noninteractive sudo on the Pi for privileged changes. Keep the SSH tunnel private. Audio off mutes playback only. To disable the microphone set `microphone = false` in `[audio]` and restart.
 
-Hold the mouse wheel for 1.2 seconds to change scenes. The shrinking bar shows the 15-second lock. Earlier requests are ignored. Try `koi-pond scene space` and `koi-pond scene piano`. For toy spotlights add `"frisbee"`, `"sports ball"` and `"teddy bear"` to existing `camera.classes`. Recognition depends on the loaded model. Non-person detections show a label or class number.
+Hold the mouse wheel for 1.2 seconds, or left click, to change scenes (left click plays a key in the piano and marks the spot in the floor test). The shrinking bar shows the 15-second lock. Earlier requests are ignored, and `koi-pond scene` says so. Try `koi-pond scene space` and `koi-pond scene piano`. For toy spotlights add `"frisbee"`, `"sports ball"` and `"teddy bear"` to existing `camera.classes`. Recognition depends on the loaded model. Non-person detections show a label or class number.
 
 For microphone response install the Python sounddevice package and PortAudio for the service interpreter, choose the default capture device, set `microphone = true` in `[audio]` and restart. Keep speakers away from the mic to avoid feedback. The app measures level and clipping without saving samples. Missing audio devices leave the pictures running.
 
