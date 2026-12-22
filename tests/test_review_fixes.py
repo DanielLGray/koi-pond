@@ -393,12 +393,44 @@ def test_training_waits_while_the_analysis_waits_out_its_failures(tmp_path, monk
         runs.append(Path(cmd[1]).name)
         if Path(cmd[1]).name == "analyze.py":
             raise subprocess.CalledProcessError(1, cmd)
-    monkeypatch.setattr(auto.subprocess, "run", analysis_fails)
-    for _ in range(2):
-        with pytest.raises(subprocess.CalledProcessError):
-            auto.cycle(tmp_path)
-    auto.cycle(tmp_path)        # the third check: analysis waiting, and training must wait too
+    with monkeypatch.context() as m:
+        m.setattr(auto.subprocess, "run", analysis_fails)
+        for _ in range(2):
+            with pytest.raises(subprocess.CalledProcessError):
+                auto.cycle(tmp_path)
+        auto.cycle(tmp_path)        # the third check: analysis waiting, and training must wait too
     assert runs == ["analyze.py", "analyze.py"]
+    from koipond.diagnostics import gpu_health
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert gpu_health(tmp_path)["last_outcome"] == {"analysis": "retry_delayed", "training": "waiting_for_analysis"}
+
+
+@pytest.mark.parametrize("history", [None, [dict(file="bad")], "broken"])
+def test_gpu_bad_training_history_is_repaired_without_repeating_analysis(tmp_path, monkeypatch, history):
+    sys.path.insert(0, str(REPO / "tools" / "gpu"))
+    import auto
+
+    names = [f"camera-{i:03}.jpg" for i in range(210)]
+    pics = [({"t": i}, tmp_path / name) for i, name in enumerate(names)]
+    monkeypatch.setattr(auto.analyze, "camera_pictures", lambda logs: pics)
+    monkeypatch.setattr(auto.analyze, "dark_at", lambda times, events: [False] * len(times))
+    monkeypatch.setattr(auto.analyze, "read_events", lambda logs: [])
+    state = tmp_path / "auto.json"
+    state.write_text(json.dumps({"analyze.py": names, "train.py": history,
+                                 "failed": {"train.py": {"times": 1, "at": time.time()}}}))
+    calls = []
+
+    def insufficient_labels(cmd, check):
+        calls.append(Path(cmd[1]).name)
+        raise subprocess.CalledProcessError(3, cmd)
+
+    monkeypatch.setattr(auto.subprocess, "run", insufficient_labels)
+    auto.cycle(tmp_path)
+    auto.cycle(tmp_path)
+    assert calls == ["train.py"]
+    saved = json.loads(state.read_text())
+    assert saved["waiting_for_labels"] == names
+    assert "train.py" not in saved and "train.py" not in saved["failed"]
 
 
 def test_only_people_on_the_keys_play_the_piano():

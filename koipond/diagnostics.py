@@ -13,7 +13,8 @@ from . import __version__, stats
 EVENTS = ("camera_stall", "camera_process_exit", "no_display", "previous_session_unclean")
 SENSORS = ("touch", "hand", "foot", "shake", "noir")
 GPU_STAGES = ("pull", "analysis", "training", "cycle")
-GPU_STATES = ("waiting_for_labels", "waiting_for_dataset", "waiting_for_batch", "missing_environment")
+GPU_STATES = ("waiting_for_labels", "waiting_for_dataset", "waiting_for_batch", "missing_environment",
+              "retry_delayed", "waiting_for_analysis")
 
 
 def number(value, ceiling=1000000):
@@ -79,19 +80,24 @@ def summarize(records):
             sample("inference_hz", cam.get("inference_hz"), 240)
         # (keys are a kind of event, or "kind@source" when a helper names itself: "touch@noir".
         # Only the kind is reported - the closed list below - never the source's name.)
+        sensor_flags = set()
         for key, info in table(row.get("sensors")).items():
             name = key.split("@", 1)[0] if isinstance(key, str) else None
             if name not in SENSORS:
                 continue
             info = table(info)
-            recent = number(info.get("silent_s"), 86400) and info["silent_s"] <= 3
+            silence = info.get("silent_s")
+            recent = number(silence, 3)
             if info.get("timed") is True or recent:
                 sample(name + "_to_present_ms", info.get("present_ms"), 5000)
             if not recent:
+                if name != "shake" and number(silence) and silence > 3:
+                    sensor_flags.add(name + "_silent")
                 continue
             for key in ("drift", "throttled"):
                 if info.get(key) is True:
-                    flags[name + "_" + key] += 1
+                    sensor_flags.add(name + "_" + key)
+        flags.update(sensor_flags)
         if not number(row.get("frames")) or not row["frames"]:
             continue
         active += 1
@@ -127,6 +133,10 @@ def summarize(records):
         checks.append("Verify device clock sync before interpreting remote latency.")
     if any(k.endswith("_drift") for k in flags):
         checks.append("Recheck lighting and refresh the sensor background.")
+    if any(k.endswith("_silent") for k in flags):
+        checks.append("Check the camera helper, USB connection, SSH relay and clock sync.")
+    if any(k.endswith("_throttled") for k in flags):
+        checks.append("Check cooling and power on the camera Pi.")
     if mapping is False:
         checks.append("The last mapping was a rough fallback. Recalibrate with the floor clear.")
     if flags["microphone_clipping_seen"]:
@@ -196,6 +206,8 @@ def gpu_health(folder):
         checks.append("Check SSH key access, rsync and Pi log permissions before debugging CUDA.")
     if last.get("analysis") == "missing_environment":
         checks.append("Run GPU setup and check the Python environment used by the timer.")
+    if "retry_delayed" in last.values():
+        checks.append("Repeated failures delayed the next GPU attempt. Check the last error in the timer logs.")
     if "gpu0_now" not in result:
         checks.append("GPU telemetry unavailable. Verify nvidia-smi and driver access on the Linux PC.")
     if last.get("training") == "waiting_for_labels":

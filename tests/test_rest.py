@@ -261,6 +261,29 @@ def events(state):
     return out
 
 
+@pytest.mark.parametrize("night_wakes", [False, True])
+def test_floor_input_wakes_only_when_allowed(tmp_path, monkeypatch, night_wakes):
+    from unittest.mock import Mock
+    from koipond import sensors
+
+    monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
+    path = tmp_path / "pond.toml"
+    path.write_text('[sensors]\nenabled = true\n[weather]\nenabled = false\n[audio]\nenabled = false\n'
+                    f'[rest]\nnight_wakes = {str(night_wakes).lower()}\n')
+    reader = Mock()
+    reader.poll.return_value = True
+    monkeypatch.setattr(sensors, "Sensors", lambda: reader)
+    def already_night(self, now, wall):
+        self.last_active = now - 3600   # no activity since before night hours
+        return True
+    monkeypatch.setattr(Rest, "_is_night", already_night)
+    monkeypatch.setattr(pygame.event, "get", lambda: [pygame.event.Event(pygame.QUIT)])
+    assert app.run(run_args(config=str(path), frames=0, windowed=True)) == 0
+    assert reader.poll.called
+    assert reader.dispatch.called is night_wakes
+    assert reader.presented.called is night_wakes
+
+
 def test_app_rests_and_dims(tmp_path, monkeypatch):
     monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path / "state"))
     p = tmp_path / "c.toml"

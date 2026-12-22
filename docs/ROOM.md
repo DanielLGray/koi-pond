@@ -77,9 +77,11 @@ python3 tools/floor_input.py --camera brio --map ~/brio.npy --setup
 nice -n 10 python3 tools/floor_input.py --camera brio --map ~/brio.npy --line 0 --pose ~/pose_landmarker_lite.task
 ```
 
-Setup asks you to tap corners 1, 2, 3 and 4. Without a screen on the Pi it prints an address: open it
-on your phone (same Wi-Fi), tap the corners on the camera's picture and press Save. `--camera brio`
-finds the Brio by name; the helper refuses the Pi's own camera port, which the AI Camera is using.
+Setup asks you to tap corners 1, 2, 3 and 4. Without a screen on the Pi it prints a temporary address.
+Open it on your phone over trusted Wi-Fi. Anyone with the address on the network can see the camera
+picture during setup. Tap the corners and press Save. If saving fails, the old map stays in place.
+Check disk space and write permissions, then retry on the same page. New picture clears the taps.
+`--camera brio` finds the Brio by name. The helper refuses the camera port used by the AI Camera.
 `--line 0` turns off the touch strip, which suits a camera this high.
 
 **NoIR, on its own Pi.** Install Picamera2 and OpenCV (`sudo apt install python3-picamera2
@@ -91,14 +93,18 @@ python3 floor_input.py --noir --map noir.npy --setup
 python3 floor_input.py --noir --map noir.npy --pipe | ssh pi@koipond.local 'cd /opt/koi-pond && python3 -m koipond.sensors'
 ```
 
-The touch strip is the line at `--line` (default 0.9 of the way down the picture): a foot crossing it
-is a touch, and the scene reacts there. Test it against shadows and the moving projection. A change
+The touch strip is the line at `--line` (default 0.9 of the way down the picture). Run
+`koi-pond scene test` and step across it. Look for a TOUCH ring under each foot. Two separated
+feet should produce two rings. Test it against shadows and the moving projection. A change
 of over 35 grey levels in the room's light pauses touches until it settles. It also reports the Pi's
 thermal throttling.
 
-Each helper names itself (`--name`, default brio or noir), so the pond keeps their hands apart and
-their health separate: one going quiet shows on its own in the metrics, and the diagnostics count
-it without naming it. The floor test prompts for hands and feet every five seconds and rings each
+Use a different `--name` for each helper (1 to 24 characters, default brio or noir). Raw metrics
+include those names. Shared diagnostics omit them and flag a sensor type when any camera sending it
+falls silent for over three seconds. Camera input can wake a resting floor. During night hours it
+only wakes the floor if `rest.night_wakes` is on.
+
+The floor test prompts for hands and feet every five seconds and rings each
 one it gets. These show where things are on the floor; a hand held up high lands a little further
 away than it is. Measurements use software timestamps through display presentation, excluding
 exposure before capture returns and projector processing.

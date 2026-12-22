@@ -26,8 +26,10 @@ class Sensors:
         self.sock.setblocking(False)
         self.hands, self.feet = {}, {}      # source -> (points, when)
         self.last = {}
+        self.latest_stamp = {}
         self.metrics = {}
         self.pending = {}
+        self.actions = []
         self.latencies = defaultdict(lambda: deque(maxlen=512))
         self.accepted_shake = -math.inf
 
@@ -50,8 +52,11 @@ class Sensors:
         self.latencies.clear()
         return result
 
-    def poll(self, scene):
+    def poll(self, scene, *, defer=False):
+        """Read one frame of input. The app decides whether to wake before playing any effects."""
         now = time.time()
+        self.actions.clear()
+        self.pending.clear()
         for _ in range(64):
             try:
                 raw = self.sock.recv(2048)
@@ -66,37 +71,55 @@ class Sensors:
                 if not isinstance(src, str) or len(src) > 24:
                     continue
                 key = f"{kind}@{src}" if src else kind
-                age = now - float(data["time"])
+                stamp = float(data["time"])
+                age = now - stamp
                 if not -.1 <= age < .4:
                     continue
-                points = [(float(x)*scene.w, float(y)*scene.h) for x, y in data.get("points", [])[:4]
+                if stamp <= self.latest_stamp.get(key, -math.inf) <= now + .1:
+                    continue  # duplicate or older frame from this camera
+                # The helper tracks three poses with two hands and two feet each.
+                points = [(float(x)*scene.w, float(y)*scene.h) for x, y in data.get("points", [])[:6]
                           if 0 <= float(x) <= 1 and 0 <= float(y) <= 1]
                 light = float(data.get("light", 0))
                 if not math.isfinite(light):
                     continue
-                # Heartbeats establish health but must never overwrite the timestamp
-                # of the touch that actually triggered the projected effect.
-                shake = kind == "shake" and now-self.accepted_shake > .5
-                if shake or (points and kind in ("touch", "hand", "foot")):
-                    self.pending[key] = float(data["time"])
+                self.latest_stamp[key] = stamp
                 self.metrics[key] = dict(age_ms=round(age*1000), light=light, drift=bool(data.get("drift")),
                                          throttled=bool(data.get("throttled")))
-                if kind == "hand":
-                    self.hands[src] = (points, now)
-                elif kind == "foot":
-                    self.feet[src] = (points, now)
-                elif kind == "touch":
-                    for point in points:
-                        scene.poke(*point)
-                elif shake:
+                if kind in ("hand", "foot"):
+                    poses = self.hands if kind == "hand" else self.feet
+                    if points and age < FRESH:
+                        poses[src] = (points, min(stamp, now))
+                        self.pending[key] = stamp
+                    else:
+                        poses.pop(src, None)
+                        self.pending.pop(key, None)
+                elif kind == "touch" and points:
+                    # An empty heartbeat must not erase a touch that will be shown this frame.
+                    self.actions.extend(points)
+                    self.pending[key] = stamp
+                elif kind == "shake" and now-self.accepted_shake > .5:
                     self.accepted_shake = now
-                    scene.mash()
+                    self.actions.append(None)
+                    self.pending[key] = stamp
                 self.last[key] = now
             except (ValueError, TypeError, KeyError, OverflowError, AttributeError, RecursionError):
                 continue
         # Everyone's hands and feet, from every camera that has seen them just now
         scene.hands = [p for pts, t in self.hands.values() if now - t < FRESH for p in pts]
         scene.feet = [p for pts, t in self.feet.values() if now - t < FRESH for p in pts]
+        active = bool(self.actions or scene.hands or scene.feet)
+        if not defer:
+            self.dispatch(scene)
+        return active
+
+    def dispatch(self, scene):
+        for point in self.actions:
+            if point is None:
+                scene.mash()
+            else:
+                scene.poke(*point)
+        self.actions.clear()
 
 
 if __name__ == "__main__":

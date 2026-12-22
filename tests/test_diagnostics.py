@@ -88,3 +88,16 @@ def test_adult_download_requires_private_key(monkeypatch, tmp_path):
         finally:
             server.shutdown()
             thread.join()
+
+
+def test_adult_console_shows_the_scene_cooldown(monkeypatch):
+    from io import BytesIO
+    from unittest.mock import Mock
+    from koipond import controls
+
+    body = f"action=scene+lava&key={controls.TOKEN}".encode()
+    handler = Mock(headers={"Content-Length": str(len(body))}, rfile=BytesIO(body))
+    result = subprocess.CompletedProcess([], 1, stdout="Try again in 15 seconds.", stderr="")
+    monkeypatch.setattr(controls.subprocess, "run", Mock(return_value=result))
+    controls.Controls.do_POST(handler)
+    handler.page.assert_called_once_with(result.stdout)

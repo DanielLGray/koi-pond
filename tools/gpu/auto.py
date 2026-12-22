@@ -21,6 +21,12 @@ def cycle(data):
         done = done if isinstance(done, dict) else {}
     except (OSError, ValueError):   # missing, or cut short by a power cut: start again
         done = {}
+    # Keep healthy checkpoints if just one list is damaged. In particular, set.difference
+    # below cannot use null or a list containing objects as its training history.
+    for key in ("analyze.py", "train.py", "waiting_for_labels"):
+        history = done.get(key)
+        if not isinstance(history, list) or not all(isinstance(name, str) for name in history):
+            done.pop(key, None)
     tmp = state.with_suffix(".tmp")
 
     def record(stage, status, duration=0):
@@ -46,6 +52,7 @@ def cycle(data):
                 and 0 <= time.time() - at < RETRY_AFTER_S:
             print(f"{script} failed {times} times in a row: next try in "
                   f"{round((RETRY_AFTER_S - (time.time() - at)) / 60)} min", flush=True)
+            record(stage, "retry_delayed")
             return "waiting"
         start = time.monotonic()
         try:
@@ -53,6 +60,7 @@ def cycle(data):
                             "--device", "0", *args], check=True)
         except (subprocess.CalledProcessError, OSError) as exc:
             if stage == "training" and isinstance(exc, subprocess.CalledProcessError) and exc.returncode == 3:
+                failed.pop(script, None)   # waiting for data breaks the failure streak
                 done["waiting_for_labels"] = names
                 save()
                 record(stage, "waiting_for_labels")
@@ -74,6 +82,7 @@ def cycle(data):
             # (analysis is waiting out its failures: training checks the same pictures with the
             # same GPU, so it waits too - until an analysis of the current pictures has worked)
             print("Training waits for the analysis to work again", flush=True)
+            record("training", "waiting_for_analysis")
             return
     fresh = len(set(names).difference(done.get("train.py", [])))
     print(f"{len(names)} lit pictures, {fresh} new since training", flush=True)

@@ -100,6 +100,9 @@ class TestPattern(Scene):
         self.marks.append([x, y, label, 0.0])
         self.marks = self.marks[-12:]
 
+    def poke(self, x, y):
+        self._mark(x, y, "TOUCH")
+
     def press(self, x, y, button):
         self._mark(x, y, {1: "LEFT", 2: "MIDDLE", 3: "RIGHT"}.get(button, f"BUTTON {button}"))
 

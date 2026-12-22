@@ -71,7 +71,10 @@ class Controls(BaseHTTPRequestHandler):
                 return
             result = subprocess.run(["koi-pond", *action.split()], stdin=subprocess.DEVNULL,
                                     capture_output=True, text=True, timeout=20)
-            self.page((result.stderr or "Command failed") if result.returncode else result.stdout or action)
+            if result.returncode:
+                self.page(result.stderr or result.stdout or "Command failed")
+            else:
+                self.page(result.stdout or action)
         except (OSError, subprocess.TimeoutExpired):
             self.page("Check koi-pond status in the terminal.")
 

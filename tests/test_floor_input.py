@@ -1,5 +1,6 @@
 """The Brio / NoIR helper (tools/floor_input.py) and the pond's side of it (koipond/sensors.py):
 three cameras at once - the AI Camera overhead, a Brio on USB, a NoIR on its own Pi."""
+import argparse
 import json
 import os
 import socket
@@ -25,7 +26,7 @@ import floor_input as fi  # noqa: E402
 def test_it_never_takes_the_pis_own_camera_port(monkeypatch):
     """On the pond Pi /dev/video0 is the AI Camera's port: the old default (--camera 0) opened it."""
     monkeypatch.setattr(fi.os.path, "exists", lambda p: True)
-    monkeypatch.setattr(fi, "v4l2_name", lambda node: "unicam-image")
+    monkeypatch.setattr(fi, "v4l2_name", lambda node: "Unicam-image")
     with pytest.raises(SystemExit, match="camera port"):
         fi.open_capture("0")
 
@@ -58,8 +59,34 @@ class FakeCap:
         return True, np.full((480, 640, 3), 90, np.uint8)
 
 
-def test_setup_from_a_phone_without_a_screen():
-    server, key, done = fi.setup_server(FakeCap(), 16 / 9, port=0)
+def test_camera_that_only_honours_width_still_uses_calibration_geometry():
+    cap = Mock()
+    cap.read.return_value = True, np.zeros((360, 640, 3), np.uint8)
+    assert fi.read_frame(cap).shape == (480, 640, 3)
+
+
+@pytest.mark.parametrize("bad", [(-1, 0), (0, -1), (641, 480), (0, 481), (float("inf"), 0), (float("nan"), 0)])
+def test_invalid_corner_is_rejected(bad):
+    with pytest.raises(ValueError):
+        fi.transform_from([bad, (540, 100), (600, 430), (60, 450)], 16 / 9)
+
+
+def test_camera_settings_fail_early():
+    for value in ("16:0", "16:", "nan"):
+        with pytest.raises(argparse.ArgumentTypeError):
+            fi.aspect_ratio(value)
+    for value in ("nan", "-0.1", "1.2"):
+        with pytest.raises(argparse.ArgumentTypeError):
+            fi.line_height(value)
+    for value in (" ", "x" * 25):
+        with pytest.raises(argparse.ArgumentTypeError):
+            fi.source_name(value)
+    assert fi.line_height("0") == 0 and fi.line_height("1") == 1
+
+
+def test_setup_from_a_phone_without_a_screen(tmp_path):
+    path = tmp_path / "brio-map"
+    server, key, done = fi.setup_server(FakeCap(), 16 / 9, port=0, map_path=path)
     port = server.server_address[1]
     t = threading.Thread(target=lambda: [server.handle_request() for _ in range(4)], daemon=True)
     t.start()
@@ -73,8 +100,46 @@ def test_setup_from_a_phone_without_a_screen():
     body = json.dumps([[100, 120], [540, 100], [600, 430], [60, 450]]).encode()
     reply = urllib.request.urlopen(urllib.request.Request(base + "/corners", data=body), timeout=5).read()
     assert b"Saved" in reply and done["transform"].shape == (3, 3)
+    assert np.allclose(np.load(path), done["transform"])   # use the precise --map name, even without .npy
     t.join(5)
     server.server_close()
+
+
+def test_phone_reports_failed_save_and_allows_retry(tmp_path, monkeypatch):
+    path = tmp_path / "map.npy"
+    np.save(path, np.eye(3))
+    server, key, done = fi.setup_server(FakeCap(), 16 / 9, port=0, map_path=path)
+    url = f"http://127.0.0.1:{server.server_address[1]}{key}/corners"
+    body = json.dumps([[100, 120], [540, 100], [600, 430], [60, 450]]).encode()
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+        with monkeypatch.context() as m:
+            m.setattr(fi.np, "save", Mock(side_effect=OSError("disk full")))
+            with pytest.raises(urllib.error.HTTPError) as exc:
+                urllib.request.urlopen(url, body, timeout=5)
+            assert exc.value.code == 500 and not done
+        assert np.array_equal(np.load(path), np.eye(3)) and list(tmp_path.iterdir()) == [path]
+        assert b"Saved" in urllib.request.urlopen(url, body, timeout=5).read()
+        assert np.allclose(np.load(path), done["transform"])
+    finally:
+        server.shutdown()
+        server.server_close()
+        t.join(5)
+
+
+def test_simultaneous_steps_have_separate_centres_and_only_new_contacts_fire():
+    mask = np.zeros((480, 640), bool)
+    mask[470:, 90:111] = True
+    first, active = fi.strip_contacts(mask, 479, [])
+    assert first == [(100, 479)]
+    mask[470:, 390:411] = True
+    second, active = fi.strip_contacts(mask, 479, active)
+    assert second == [(400, 479)]
+    assert fi.strip_contacts(mask, 479, active)[0] == []
+    assert fi.strip_contacts(mask, 479, [])[0] == first + second
+    mask[470:, :] = True
+    assert not fi.strip_contacts(mask, 479, [])[0]
 
 
 def _video(path, frames=150):
@@ -138,6 +203,58 @@ def test_one_camera_going_quiet_shows_in_its_own_health(monkeypatch):
     assert h["touch@noir"]["silent_s"] == 20.0 and h["touch@brio"]["silent_s"] < 1
 
 
+@pytest.mark.parametrize("kind", ["hand", "foot"])
+def test_three_players_and_expiry_use_camera_time_per_source(monkeypatch, kind):
+    pts = [[x/8, .5] for x in range(1, 7)]
+    r = _reader(monkeypatch, [dict(kind=kind, src="a", time=99.8, points=pts),
+                              dict(kind=kind, src="a", time=99.79, points=[]),   # out of order
+                              dict(kind=kind, src="b", time=99.98, points=[[.5, .25]]),
+                              dict(kind=kind, src="c", time=99.7, points=[[.5, .75]])])
+    scene = Mock(w=960, h=540)
+    r.poll(scene)
+    def positions():
+        return scene.hands if kind == "hand" else scene.feet
+    assert positions() == [(120*i, 270) for i in range(1, 7)] + [(480, 135)]
+    r.presented()
+    assert "present_ms" not in r.health()[f"{kind}@c"]
+    monkeypatch.setattr(time, "time", lambda: 100.1)
+    r.sock.recv.side_effect = [BlockingIOError()]
+    r.poll(scene)
+    assert positions() == [(480, 135)]
+
+
+def test_empty_pose_before_presentation_does_not_count_as_displayed(monkeypatch):
+    r = _reader(monkeypatch, [dict(kind="hand", time=99.9, points=[[.5, .5]]),
+                              dict(kind="hand", time=99.95, points=[])])
+    scene = Mock(w=960, h=540)
+    r.poll(scene)
+    r.presented()
+    assert not scene.hands and "present_ms" not in r.health()["hand"]
+
+
+def test_real_floor_touch_marks_the_test_pattern_once(monkeypatch):
+    from koipond.config import load
+    from koipond.scenes import make_scene
+    scene = make_scene("test", (960, 540), load("/nonexistent"))
+    touch = dict(kind="touch", time=99.95, points=[[.25, .75]])
+    r = _reader(monkeypatch, [touch, touch])
+    r.poll(scene)
+    assert scene.marks == [[240, 405, "TOUCH", 0.0]]
+
+
+def test_dark_floor_drains_touches_without_replaying_them_on_wake(monkeypatch):
+    scene = Mock(w=960, h=540)
+    r = _reader(monkeypatch, [dict(kind="touch", time=99.95, points=[[.25, .75]])])
+    assert r.poll(scene, defer=True)
+    scene.poke.assert_not_called()
+    r.sock.recv.side_effect = [BlockingIOError()]
+    assert not r.poll(scene, defer=True)
+    r.dispatch(scene)
+    r.presented()
+    scene.poke.assert_not_called()
+    assert "present_ms" not in r.health()["touch"]
+
+
 def test_diagnostics_read_per_camera_health_without_naming_cameras():
     from koipond import diagnostics
     row = dict(type="metrics", frames=10, fps=30, target_fps=30,
@@ -147,6 +264,18 @@ def test_diagnostics_read_per_camera_health_without_naming_cameras():
     assert out["flagged_windows"].get("touch_drift") == 1
     assert "hand_to_present_ms" in out["measurements"] and "touch_to_present_ms" in out["measurements"]
     assert "noir" not in json.dumps(out) and "brio" not in json.dumps(out)
+
+
+def test_diagnostics_count_each_issue_once_per_window_and_ignore_idle_phone():
+    from koipond import diagnostics
+    row = dict(type="metrics", sensors={
+        "touch@private1": dict(silent_s=.1, drift=True),
+        "touch@private2": dict(silent_s=.2, drift=True),
+        "touch@private3": dict(silent_s=12, throttled=True),
+        "shake@private4": dict(silent_s=35)})
+    out = diagnostics.summarize([("metrics", row)])
+    assert out["flagged_windows"] == {"touch_drift": 1, "touch_silent": 1}
+    assert "private" not in json.dumps(out)
 
 
 def test_the_relay_passes_lines_from_another_pi(tmp_path):

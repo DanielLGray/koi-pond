@@ -22,6 +22,7 @@ import socket
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import time
 
 import cv2
@@ -76,7 +77,8 @@ def open_capture(spec):
         node = f"/dev/video{spec}"
     else:
         node = spec
-    if os.path.exists(node) and any(n in v4l2_name(node) for n in CSI_NAMES):
+    device = v4l2_name(node).lower() if os.path.exists(node) else ""
+    if any(n in device for n in CSI_NAMES):
         raise SystemExit(f"{node} is the Pi's camera port (the AI Camera on the pond Pi), not a USB camera. "
                          "Use --camera brio (or --noir for a Pi camera on its own Pi).")
     if node.startswith("/dev/") and os.path.exists(node):
@@ -107,17 +109,32 @@ def read_frame(cap):
     ok, frame = cap.read()
     if not ok:
         raise SystemExit("No camera frame")
-    if frame.shape[1] != SIZE[0]:     # (a webcam that ignored the size asked for)
+    if frame.shape[:2] != SIZE[::-1]:     # a webcam can honour the width but ignore the height
         frame = cv2.resize(frame, SIZE)
     return frame
 
 
 # ------------------------------------------------------------------ setup: the four corners
 def transform_from(points, aspect):
-    pts = np.float32(points)
-    if len(pts) != 4 or not cv2.isContourConvex(pts) or cv2.contourArea(pts) < 500:
+    pts = np.asarray(points, dtype=float)
+    if pts.shape != (4, 2) or not np.all((0 <= pts) & (pts <= SIZE)):
+        raise ValueError("Tap four corners inside the picture")
+    pts = pts.astype(np.float32)
+    if not cv2.isContourConvex(pts) or cv2.contourArea(pts) < 500:
         raise ValueError("Corners too close together or out of order: tap 1, 2, 3, 4 going round")
     return cv2.getPerspectiveTransform(pts, corner_targets(aspect))
+
+
+def save_map(path, transform):
+    """Replace a working map only after the new one is complete, using the exact --map path."""
+    path = Path(path)
+    tmp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    try:
+        with tmp:
+            np.save(tmp, transform)
+        os.replace(tmp.name, path)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
 
 
 def corners_window(cap, aspect):
@@ -161,17 +178,17 @@ function draw(){marks.setAttribute('viewBox',`0 0 ${img.naturalWidth} ${img.natu
   `<text x="${p[0]+12}" y="${p[1]-10}" fill="#4f4" font-size="26">${i+1}</text>`).join('');
  say.textContent=pts.length<4?`Tap corner ${pts.length+1}`:'Got all four. Save?';
  document.querySelector('#save').disabled=pts.length<4;}
-img.onclick=e=>{if(pts.length>=4)return;const r=img.getBoundingClientRect();
+img.onclick=e=>{if(!img.complete||!img.naturalWidth||pts.length>=4)return;const r=img.getBoundingClientRect();
  pts.push([(e.clientX-r.left)*img.naturalWidth/r.width,(e.clientY-r.top)*img.naturalHeight/r.height]);draw();};
 document.querySelector('#again').onclick=()=>{pts=[];draw();};
-document.querySelector('#fresh').onclick=()=>{img.src='frame.jpg?'+Date.now();};
+document.querySelector('#fresh').onclick=()=>{pts=[];draw();img.src='frame.jpg?'+Date.now();};
 document.querySelector('#save').onclick=async()=>{const r=await fetch('corners',{method:'POST',body:JSON.stringify(pts)});
  say.textContent=await r.text();if(r.ok)document.querySelector('#save').disabled=true;};
 img.onload=draw;
 </script>"""
 
 
-def setup_server(cap, aspect, port=8768):
+def setup_server(cap, aspect, port=8768, *, map_path):
     """The phone setup page: (server, secret path, result dict that gets "transform")."""
     import secrets
     from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -180,6 +197,8 @@ def setup_server(cap, aspect, port=8768):
     done = {}
 
     class Setup(BaseHTTPRequestHandler):
+        timeout = 3   # an idle browser connection must not hold up other requests indefinitely
+
         def log_message(self, *a):
             pass
 
@@ -205,13 +224,17 @@ def setup_server(cap, aspect, port=8768):
 
         def do_POST(self):
             n = self.headers.get("Content-Length", "")
-            if self.path != key + "/corners" or not n.isdigit() or int(n) > 1000:
+            if self.path != key + "/corners" or len(n) > 4 or not n.isdecimal() or int(n) > 1000:
                 return self.reply(400, b"Bad request")
             try:
-                pts = [(float(x), float(y)) for x, y in json.loads(self.rfile.read(int(n)))]
-                done["transform"] = transform_from(pts, aspect)
-            except (ValueError, TypeError) as e:
-                return self.reply(400, f"Not saved: {e}".encode())
+                transform = transform_from(json.loads(self.rfile.read(int(n))), aspect)
+            except (ValueError, TypeError, OverflowError):
+                return self.reply(400, b"Check the four corners and tap them in order.")
+            try:
+                save_map(map_path, transform)
+            except OSError:
+                return self.reply(500, b"Could not save the map. Check storage and permissions, then retry.")
+            done["transform"] = transform
             self.reply(200, b"Saved. You can close this page.")
 
     server = HTTPServer(("0.0.0.0", port), Setup)
@@ -219,9 +242,9 @@ def setup_server(cap, aspect, port=8768):
     return server, key, done
 
 
-def corners_web(cap, aspect, port=8768):
+def corners_web(cap, aspect, map_path, port=8768):
     """Setup on a Pi without a screen: serve the camera's picture, tap the corners on a phone."""
-    server, key, done = setup_server(cap, aspect, port)
+    server, key, done = setup_server(cap, aspect, port, map_path=map_path)
     print(f"Open http://{socket.gethostname()}.local:{server.server_address[1]}{key} on your phone (same Wi-Fi), "
           "with the floor test showing (koi-pond scene test). Ctrl+C to give up.", file=sys.stderr, flush=True)
     try:
@@ -237,15 +260,28 @@ def has_screen():
 
 
 # ------------------------------------------------------------------ running
+def strip_contacts(mask, row, previous):
+    """Find separate feet along the strip. A moving foot keeps its contact across frames."""
+    columns = mask[max(0, row-4):row+5].sum(axis=0) >= 5
+    if columns.sum() >= mask.shape[1] * .45:   # broad background change
+        return [], []
+    edges = np.flatnonzero(np.diff(columns, prepend=False, append=False))
+    runs = [(int(a), int(b)) for a, b in edges.reshape(-1, 2) if b - a >= 6]
+    new = [((a+b-1)/2, row) for a, b in runs
+           if not any(a <= end + 6 and b >= start - 6 for start, end in previous)]
+    return new[:6], runs
+
+
 def run():
     if args.capture:
         args.capture.mkdir(mode=0o700, parents=True, exist_ok=True)
     saved = 0
     cap = open_noir(int(args.camera) if args.camera.isdigit() else 0) if args.noir else open_capture(args.camera)
     if args.setup:
-        aspect = args.aspect
-        transform = corners_window(cap, aspect) if has_screen() and not args.web else corners_web(cap, aspect)
-        np.save(args.map, transform)
+        if has_screen() and not args.web:
+            save_map(args.map, corners_window(cap, args.aspect))
+        else:
+            corners_web(cap, args.aspect, args.map)
         print(f"Saved {args.map}. Run again without --setup.", file=sys.stderr)
         return
     transform = np.load(args.map)
@@ -257,7 +293,7 @@ def run():
     bg = cv2.createBackgroundSubtractorMOG2(history=300, detectShadows=True)
     last = time.time()
     warm = []       # the first 60 frames (2-3 s): the background model settles, and the room's light
-    active = False
+    active = []
     frames = 0
     throttled = False
     src = args.name or ("noir" if args.noir else "brio" if args.camera == "brio" else "camera")
@@ -299,11 +335,10 @@ def run():
             send("noir", [])
         if args.line > 0:
             # A low side view with the floor at the configured scan line.
-            row = int(h * args.line)
-            xs = np.where(mask[max(0, row-4):row+5].sum(axis=0) >= 5)[0]
-            contact = 6 <= len(xs) < w*.45 and not drift
-            send("touch", [(float(np.median(xs)), row)] if contact and not active else [])
-            if args.capture and contact and not active and saved < 100:
+            row = min(h - 1, int(h * args.line))
+            touches, active = ([], []) if drift else strip_contacts(mask, row, active)
+            send("touch", touches)
+            if args.capture and touches and saved < 100:
                 # Preserve coarse shape and contact pixels without retaining the image.
                 binary = mask.astype(np.uint8)*255
                 silhouette = cv2.resize(binary, (80, 60), interpolation=cv2.INTER_AREA)
@@ -312,23 +347,38 @@ def run():
                 np.savez_compressed(args.capture / f"event-{time.time_ns()}.npz",
                                     silhouette=silhouette, floor=floor, light=light)
                 saved += 1
-            active = contact
 
 
 def aspect_ratio(text):
-    a, _, b = text.partition(":")
-    value = float(a) / float(b) if b else float(a)
+    a, sep, b = text.partition(":")
+    try:
+        value = float(a) / float(b) if sep else float(a)
+    except (ValueError, ZeroDivisionError):
+        raise argparse.ArgumentTypeError("like 16:9") from None
     if not 0.2 < value < 5:
         raise argparse.ArgumentTypeError("like 16:9")
     return value
+
+
+def line_height(text):
+    value = float(text)
+    if not 0 <= value <= 1:
+        raise argparse.ArgumentTypeError("choose a height from 0 to 1")
+    return value
+
+
+def source_name(text):
+    if not text.strip() or len(text) > 24:
+        raise argparse.ArgumentTypeError("choose a camera name of 1 to 24 characters")
+    return text
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--camera", default="0",
                         help='"brio", "usb", a /dev/v4l/by-id path or an index (default 0); with --noir, the Pi camera number')
-    parser.add_argument("--name", help="what this camera is called in the pond's health log (default: noir/brio/camera)")
-    parser.add_argument("--line", type=float, default=.9,
+    parser.add_argument("--name", type=source_name, help="camera name in the pond's health log (default: noir/brio/camera)")
+    parser.add_argument("--line", type=line_height, default=.9,
                         help="the touch strip's height in the picture (0..1); 0 = no touch strip (pose only)")
     parser.add_argument("--map", default="floor.npy")
     parser.add_argument("--setup", action="store_true", help="tap the floor test's four corners")

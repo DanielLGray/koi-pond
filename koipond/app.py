@@ -633,9 +633,11 @@ def run(args):
                 sc.scroll(a[1], a[2], a[3])
             elif kind_ in ("next", "scene", "scene_index"):
                 if kind_ == "next":
-                    scenes.next("input")
+                    changed = scenes.next("input")
                 else:
-                    scenes.switch(a[1] if kind_ == "scene" else SCENES[a[1]], "input")
+                    changed = scenes.switch(a[1] if kind_ == "scene" else SCENES[a[1]], "input")
+                if not changed:
+                    return
                 write_scene_file(state, scenes.scene.name)
                 inter.toast.show(scenes.scene.title, 2.0)
                 if sound:
@@ -832,6 +834,16 @@ def run(args):
             # Someone there - unless they haven't moved at all for longer than the rest time: that's
             # more likely a coat on a chair the camera takes for a person, or someone asleep
             seen = any(p.cls != POINTER and (rest.after <= 0 or now - p.still_since < rest.after) for p in people)
+            # Keep draining camera packets in the dark. Treat them as people for night_wakes,
+            # and only play a touch or shake after the floor has actually woken up.
+            if sensors:
+                seen = sensors.poll(scene, defer=True) or seen
+            else:
+                scene.hands, scene.feet = [], []
+            if time.monotonic() - last_stamp < .3:
+                scene.hands.extend(body_points.get(103, []))
+                scene.feet.extend(body_points.get(104, []))
+                seen = seen or bool(scene.hands or scene.feet)
             # (a lesson, or the test pattern while someone up a ladder focuses the projector: stay on)
             change = rest.update(dt, mono, seen, touched or lesson is not None or scene.name == "test")
             if change:
@@ -845,13 +857,8 @@ def run(args):
 
             t0 = time.perf_counter()
             if not dark:
-                if sensors:
-                    sensors.poll(scene)
-                if not sensors:
-                    scene.hands, scene.feet = [], []
-                if time.monotonic() - last_stamp < .3:
-                    scene.hands = scene.hands + body_points.get(103, [])
-                    scene.feet = scene.feet + body_points.get(104, [])
+                if sensors and rest.state == "awake":
+                    sensors.dispatch(scene)
                 # (the music fades out while resting: nobody's been around for a while)
                 scene.level = sound.update(scene.name if rest.state == "awake" else None) if sound else 0
                 scene.update(dt, people, now)
@@ -893,7 +900,7 @@ def run(args):
                     _overlay(display.canvas, people, status, clock.get_fps(), mapper.calibrated, scene, now)
             t2 = time.perf_counter()
             display.present()
-            if sensors:
+            if sensors and rest.state == "awake":
                 sensors.presented()
             t3 = time.perf_counter()
             full = rest.state == "awake" and rest.level > 0.99

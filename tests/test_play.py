@@ -520,6 +520,15 @@ def test_app_survives_a_long_mash_and_mouse_play(tmp_path, monkeypatch):
     assert ev[-1]["type"] == "session_end" and ev[-1]["reason"] == "frames"
 
 
+def test_scene_cooldown_does_not_write_a_second_scene_change(tmp_path, monkeypatch):
+    monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
+    writes = []
+    monkeypatch.setattr(app, "write_scene_file", lambda state, name: writes.append(name))
+    monkeypatch.setattr(app.Interaction, "tick", lambda *a: [("scene", "lava"), ("next",)])
+    assert app.run(run_args(frames=2, scene="koi")) == 0
+    assert writes == ["lava"]
+
+
 def test_mode_and_teach_requests_via_signal(tmp_path, monkeypatch):
     monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
     real = pygame.event.get
