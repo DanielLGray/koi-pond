@@ -62,6 +62,18 @@ threshold = 0.40     # lower = more sensitive (0.25 helps for top-down views), h
 motion_threshold = 22   # motion mode: brightness change that counts as movement
 motion_min_cells = 2    # motion mode: ignore blobs smaller than this (1 cell ~ 1/300 of the view)
 motion_hold_seconds = 20.0  # motion mode: someone who stops moving stays "there" this long (so koi come)
+feet_fix = true         # from the ceiling people "lean" out from the spot under the camera: put their feet back
+height_m = 2.4          # camera lens to floor in metres (8 ft ceiling ~ 2.4, 9 ft ~ 2.7): makes feet_fix right
+hfov = 66.0             # lens horizontal field of view, degrees (AI Camera: 66)
+follow_moves = true     # notice the camera being knocked and keep mapping the floor right
+
+[align]
+# When nobody's been on the floor for a while, the picture goes black for ~8 s and shows 12 dots, to
+# check the camera and the picture still line up. If either has moved, it realigns by itself.
+enabled = true
+every_minutes = 30
+empty_seconds = 90      # the floor has to have been empty this long first
+tolerance = 0.015       # realign when off by more than this share of the picture height (0.015 ~ 1.5%)
 
 [behaviour]
 scare_radius = 190      # how far a moving person scares the koi (pixels on a 960x540 picture; scaled to yours)

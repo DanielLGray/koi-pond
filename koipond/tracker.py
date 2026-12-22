@@ -18,6 +18,8 @@ class SharedDetections:
         self.photometric = 1.0
         # Counters bumped by the camera thread, read by the metrics logger
         self.counters = {"frames": 0, "dropped_estimate": 0, "inferences": 0, "points": 0, "errors": 0}
+        self._check_frames = {}
+        self._moved = None
 
     def publish(self, points, kind):
         with self._lock:
@@ -36,6 +38,27 @@ class SharedDetections:
     def snapshot(self):
         with self._lock:
             return self._points, self._stamp, self._status, self.kind
+
+    # the alignment check (aligncheck.py): pictures it asked for, and moves the camera noticed
+    def check_frame(self, rid, gray):
+        with self._lock:
+            frames = self._check_frames
+            frames[rid] = gray
+            for old in sorted(frames)[:-4]:    # only the latest few are ever wanted
+                del frames[old]
+
+    def take_check_frame(self, rid):
+        with self._lock:
+            return self._check_frames.pop(rid, None)
+
+    def camera_moved(self, H, info):
+        with self._lock:
+            self._moved = (H, info)
+
+    def take_camera_moved(self):
+        with self._lock:
+            moved, self._moved = self._moved, None
+            return moved
 
 
 SIZE_SAMPLES = 45  # ~3 s of camera frames: enough to average out a bend or a wave

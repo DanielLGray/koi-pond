@@ -1,5 +1,31 @@
 # Changelog
 
+## 2.9.0: staying lined up, feet not heads, and a faster frame
+
+* **Alignment checks.** When the floor has been empty for 90 seconds, at most every 30 minutes and
+  about 2 minutes after start, the picture goes black for about 8 seconds and shows the 12
+  calibration dots. If the camera or the projector has moved, the pond refits the mapping from
+  them, saves it (the old one is kept in `profiles/`) and hands it to the camera. Someone stepping
+  on stops the check at once. After three checks in a row that can't find the dots, the floor asks
+  for setup. `koi-pond align` runs one once the floor is clear. Settings are in `[align]`.
+* **A knocked camera is followed during play.** Every 5 seconds the camera matches textured patches
+  of the room around the picture against how they looked. A turn or slide seen three times running
+  updates the mapping straight away (a camera turning on its mount moves every pixel the same way,
+  floor included), saves it, and asks for a dot check when the floor is clear.
+  `camera.follow_moves`.
+* **Feet, not heads.** Seen from the ceiling, a standing person's box leans out from the spot under
+  the camera, 20-30 cm for a toddler near the edge. The spot under the camera is now worked out from
+  the calibration and the lens, and feet are put back using each class's height against
+  `camera.height_m` (default 2.4 m). Piano keys, moles and lava go off under the foot.
+  `camera.feet_fix`, `camera.hfov`.
+* **The AI Camera's own timing.** The IMX500's per-frame network and DSP times are averaged into
+  the camera log once a minute (`kpi`).
+* **Faster frames.** A ceiling mount mirrors every frame both ways. That's now one pass straight
+  onto the screen instead of a new flipped picture plus a copy: about 40% less time presenting,
+  in every scene. The piano draws its keys from cached images instead of eight full-height rounded
+  rectangles a frame. Moles that are up reuse their turned sprites. Turned koi sprites are kept in
+  the screen's pixel format. Piano and moles take about a quarter less time per frame.
+
 ## 2.8.2: a camera that sends no pictures can't freeze setup
 
 * **Setup froze on the focus checkerboard.** The camera started, but every picture buffer was

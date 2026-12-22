@@ -118,8 +118,13 @@ class Display:
     def present(self):
         pg = self.pg
         if self.canvas is not self.screen:
-            src = pg.transform.flip(self.canvas, *self.flip) if any(self.flip) else self.canvas
-            if src.get_size() == self.screen.get_size():
+            if any(self.flip) and not self._copy_flipped():
+                src = pg.transform.flip(self.canvas, *self.flip)
+            else:
+                src = None if any(self.flip) else self.canvas
+            if src is None:
+                pass                                   # (already on the screen, mirrored)
+            elif src.get_size() == self.screen.get_size():
                 self.screen.blit(src, (0, 0))
             else:
                 pg.transform.scale(src, self.screen.get_size(), self.screen)
@@ -127,6 +132,32 @@ class Display:
             pg.display.flip()
         except pg.error as e:   # the screen went away under us (projector unplugged, driver reset)
             raise DisplayError(f"Lost the display ({e})") from e
+
+    def _copy_flipped(self):
+        """Mirror the canvas straight onto the screen in one pass. A ceiling mount flips both ways,
+        every frame: transform.flip makes a whole new picture and then it's copied again (about
+        2.5x the time of one copy). Only when the two are the same size and pixel layout."""
+        fast = getattr(self, "_fast_flip", None)
+        if fast is False:
+            return False
+        try:
+            if fast is None:
+                ok = (self.canvas.get_size() == self.screen.get_size()
+                      and self.canvas.get_bitsize() == self.screen.get_bitsize() == 32
+                      and self.canvas.get_masks() == self.screen.get_masks())
+                self._fast_flip = fast = ok
+                if not ok:
+                    return False
+            dst = self.pg.surfarray.pixels2d(self.screen)
+            src = self.pg.surfarray.pixels2d(self.canvas)
+            fx, fy = self.flip
+            dst[...] = src[::-1 if fx else 1, ::-1 if fy else 1]
+            del dst, src                                # (unlock both surfaces)
+            return True
+        except Exception:  # noqa: BLE001 - any trouble: the plain way, from now on
+            log.debug("fast flip unavailable", exc_info=True)
+            self._fast_flip = False
+            return False
 
     def close(self):
         self.pg.display.quit()

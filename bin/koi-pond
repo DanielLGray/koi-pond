@@ -35,6 +35,8 @@ Usage: koi-pond <command>
   plug [status|on|off]   the projector's Shelly smart plug
   controls      local adult controls on port 8765
   calibrate     line up the camera with the projection (floor clear, projector on)
+  align         check now that camera and picture still line up (12 dots once the floor is clear;
+                realigns by itself if the camera or projector has moved)
   setup         first-run focus, alignment and color setup
   ssh HOST CMD  run an allowlisted maintenance command on a remote pond host
   preview       run in the foreground with detections + fps drawn on the floor
@@ -376,7 +378,7 @@ PYTHON
   ssh)
     host=${1:?usage: koi-pond ssh HOST COMMAND}; shift
     cmd=${1:?usage: koi-pond ssh HOST COMMAND}
-    case "$cmd" in status|diagnostics|stats|test-camera|snapshot|calibrate|setup|scene|mode|night|study) ;; *) echo "Command is not allowlisted: $cmd"; exit 2 ;; esac
+    case "$cmd" in status|diagnostics|stats|test-camera|snapshot|calibrate|align|setup|scene|mode|night|study) ;; *) echo "Command is not allowlisted: $cmd"; exit 2 ;; esac
     # (a host starting with "-" would be an ssh option; and every word is quoted for the remote
     # shell, so "status; anything" can't run more than the allowlisted command)
     if [[ "$host" == -* ]]; then echo "Not a host name: $host"; exit 2; fi
@@ -498,6 +500,13 @@ PY
   devices) cd "$APP"; exec env STATE_DIRECTORY="$STATE" python3 -m koipond.devicestatus "$@" ;;
   plug) cd "$APP"; exec env KOI_CONFIG="$CONFIG" python3 -m koipond.plug "$@" ;;
   report) KOI_NICE=1 as_pond_user report "$@" ;;
+  align)
+    systemctl is-active --quiet "$SERVICE" || { echo "The pond isn't running."; exit 1; }
+    write_state align-request "1"
+    nudge
+    echo "The pond checks the alignment as soon as the floor is clear (12 dots, about 8 seconds)."
+    echo "Then: koi-pond logs  (look for 'Alignment check')"
+    ;;
   snapshot)
     systemctl is-active --quiet "$SERVICE" || { echo "The pond isn't running."; exit 1; }
     signal_pond USR1

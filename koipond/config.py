@@ -80,6 +80,20 @@ DEFAULTS = {
         "motion_threshold": 22,
         "motion_min_cells": 2,
         "motion_hold_seconds": 20.0,  # motion mode: keep someone who stopped moving this long
+        # Seen from the ceiling, people "lean" away from the spot under the camera (their heads are
+        # nearer it). Put their feet back where they stand, using the camera's height and the lens.
+        "feet_fix": True,
+        "height_m": 2.4,       # camera lens to floor, metres (an 8 ft ceiling is about 2.4)
+        "hfov": 66.0,          # the lens's horizontal field of view, degrees (AI Camera: 66)
+        "follow_moves": True,  # notice the camera being knocked and follow it (from the room round the picture)
+    },
+    "align": {
+        # When the floor's been empty a while, blink 12 dots (about 8 s) to check camera and picture
+        # still line up; realign by itself if the camera or projector moved
+        "enabled": True,
+        "every_minutes": 30,
+        "empty_seconds": 90,   # the floor has to have been empty this long
+        "tolerance": 0.015,    # off by more than this share of the picture's height: realign
     },
     "behaviour": {
         "scare_radius": 190,   # pixels on a 960x540 picture (scaled to the real one)
@@ -195,6 +209,9 @@ RANGES = {
     ("people", "kid_flock_seconds"): (0.0, 120.0), ("weather", "refresh_minutes"): (5, 1440),
     ("weather", "size"): (0.4, 3.0),
     ("rest", "after_minutes"): (0.0, 1440.0), ("rest", "brightness"): (0.0, 1.0), ("rest", "fps"): (1, 30),
+    ("camera", "height_m"): (1.0, 6.0), ("camera", "hfov"): (30.0, 160.0),
+    ("align", "every_minutes"): (2, 1440), ("align", "empty_seconds"): (10, 3600),
+    ("align", "tolerance"): (0.003, 0.1),
 }
 
 

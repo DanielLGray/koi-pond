@@ -194,6 +194,26 @@ class Moles(Scene):
         self.bits.update(dt)
 
     # ------------------------------------------------------------------ drawing
+    def _turned(self, look, deg, k):
+        """The sprite turned and scaled. A mole that's up (most of the time) is turned to the
+        nearest 4 degrees and kept: turning and scaling half a dozen sprites every frame was the
+        scene's biggest cost, and the result wasn't in the screen's pixel format either."""
+        if k < 1.0:
+            return pygame.transform.rotozoom(self.looks[look], deg, k)
+        cache = self.__dict__.setdefault("_turn_cache", {})
+        key = (look, int(round(deg / 4.0)) % 90)
+        img = cache.get(key)
+        if img is None:
+            if len(cache) > 270:
+                cache.clear()
+            img = pygame.transform.rotozoom(self.looks[look], key[1] * 4.0, 1.0)
+            try:
+                img = img.convert_alpha()
+            except pygame.error:     # (no display: tests)
+                pass
+            cache[key] = img
+        return img
+
     def draw(self, surf):
         surf.blit(self.bg, (0, 0))
         t = self.now
@@ -209,7 +229,7 @@ class Moles(Scene):
             else:
                 look = "blink" if (t * 0.7 + m.x) % 3.0 < 0.15 else "open"
             # (the sprite faces up the screen: turn it toward the nearest person)
-            img = pygame.transform.rotozoom(self.looks[look], -math.degrees(m.face) - 90, k)
+            img = self._turned(look, -math.degrees(m.face) - 90, k)
             wob = math.sin(t * 9 + m.x) * 2 * self.unit if m.state == "up" else 0
             surf.blit(img, img.get_rect(center=(int(m.x + wob), int(m.y))))
             if m.state == "bonked":          # stars round its head

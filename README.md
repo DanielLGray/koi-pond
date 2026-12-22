@@ -266,7 +266,9 @@ itself lights them, so a dim room is fine, but a pitch-black one isn't.
    ```
 
    The projector shows 12 white dots one at a time, and the camera finds each one. At the end, a cyan
-   outline shows the area the camera can see. Run it again whenever you move the camera or projector.
+   outline shows the area the camera can see. After that, the pond keeps itself lined up: it follows a
+   knocked camera, and when the floor is empty it re-checks the dots now and then and realigns if
+   the camera or projector has moved ([Staying lined up](docs/ROOM.md#staying-lined-up)).
 
 To update, run the same `curl` line again or `koi-pond update`. Either one refreshes the service and
 settings too, and only runs apt if a package is missing.
@@ -284,6 +286,7 @@ settings too, and only runs apt if a package is missing.
 | `koi-pond weather [place]` | Check the badge's weather, and where it thinks you are. |
 | `koi-pond status` / `logs` | Is it running? Follow the log. |
 | `koi-pond calibrate` | Line up the camera with the projection. |
+| `koi-pond align` | Check now (once the floor is clear) that camera and picture still line up; realigns if needed. |
 | `koi-pond preview` | Run in the foreground with detection circles and fps drawn on the floor. |
 | `koi-pond demo [scene]` | Pretend visitors, no camera. Good for checking the projector. |
 | `koi-pond test-camera` | Print detections in the terminal while you walk under the camera. |
@@ -432,7 +435,7 @@ IMX500 sensor ──boxes──▶ camera process ──pipe──▶ homography
   firmware uploads to the camera.
 * **Fish don't react.** Run `koi-pond test-camera` and walk under the camera. If nothing is printed,
   lower `camera.threshold` or switch to `detector = "motion"`. If detections show up in the wrong place, run
-  `koi-pond calibrate` again.
+  `koi-pond align` (or `koi-pond calibrate`). If they're off toward the edges, set `camera.height_m`.
 * **Mouse does nothing.** `koi-pond doctor` lists the input devices and Bluetooth mice. A trusted
   mouse reconnects by itself after a reboot; if it was paired while the pond was running and the
   ring doesn't appear, `koi-pond restart`. Mice go to sleep: click to wake them.

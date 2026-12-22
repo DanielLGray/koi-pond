@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import time
 
@@ -159,3 +160,52 @@ class Mapper:
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, path)
+
+
+# ---------------------------------------------------------------------------- where people stand
+# From the ceiling, a standing person "leans" away from the point straight under the camera: their
+# head is nearer the camera, so it shows further out (perspective). The middle of their box is
+# then well out from their feet - about 30 cm for a toddler at the edge of the pond. Knowing the
+# point under the camera (from the calibration and the lens) and how tall people are next to the
+# camera's height, the feet can be put back where they are.
+
+AI_CAMERA_HFOV = 66.0   # Raspberry Pi AI Camera: horizontal field of view, degrees (66 +/- 3)
+
+
+def camera_nadir(H, cam_size, hfov_deg=AI_CAMERA_HFOV):
+    """The floor point (pond pixels) straight under the camera, and the camera's height above the
+    floor (pond pixels), from a camera->pond homography and the lens's field of view: (x, y, height).
+    None if the mapping doesn't come apart into a believable camera position."""
+    try:
+        cw, ch = cam_size
+        f = (cw / 2.0) / math.tan(math.radians(float(hfov_deg)) / 2.0)
+        K = np.array([[f, 0, cw / 2.0], [0, f, ch / 2.0], [0, 0, 1.0]])
+        M = np.linalg.inv(K) @ np.linalg.inv(np.asarray(H, dtype=np.float64))   # pond -> camera rays
+    except (np.linalg.LinAlgError, ValueError, TypeError, ZeroDivisionError):
+        return None
+    n1, n2 = np.linalg.norm(M[:, 0]), np.linalg.norm(M[:, 1])
+    if not (np.isfinite(n1) and np.isfinite(n2)) or min(n1, n2) < 1e-12:
+        return None
+    lam = 2.0 / (n1 + n2)
+    r1, r2, t = M[:, 0] * lam, M[:, 1] * lam, M[:, 2] * lam
+    if t[2] < 0:                      # the floor is in front of the camera
+        r1, r2, t = -r1, -r2, -t
+    # Pond pixels are only roughly square on the floor and the lens figure is nominal: allow some
+    # slack, but not a mapping that is nothing like a camera over a floor
+    if abs(n1 - n2) / max(n1, n2) > 0.35 or abs(float(r1 @ r2)) > 0.35:
+        return None
+    R = np.column_stack([r1, r2, np.cross(r1, r2)])
+    U, _, Vt = np.linalg.svd(R)
+    R = U @ Vt
+    C = -R.T @ t
+    if not np.all(np.isfinite(C)) or abs(C[2]) < 1.0:
+        return None
+    return float(C[0]), float(C[1]), abs(float(C[2]))
+
+
+def feet_factor(height_m, camera_height_m):
+    """How far out from the point under the camera (as a fraction of where the middle of the box
+    lands) someone this tall really stands. 1 = no change (lying down, a toy)."""
+    h, c = max(0.0, float(height_m)), max(0.5, float(camera_height_m))
+    h = min(h, 0.8 * c)
+    return 2.0 / (1.0 + c / (c - h))

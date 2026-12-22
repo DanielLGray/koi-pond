@@ -10,15 +10,42 @@ every restart. Run it any time with `koi-pond setup`, or press **Tab, F1, End** 
 the keyboard (nothing else in between): the pond restarts into the setup. A pond that was already
 calibrated before updating doesn't run it by itself.
 
+## Staying lined up
+
+Ceiling mounts get knocked, a projector gets nudged, and both shift a little as the house warms up.
+Three things keep the camera and the picture lined up after calibration:
+
+* **The camera notices being knocked.** Every few seconds it compares the room around the picture
+  (furniture, floorboards, the skirting) with how it looked before. If the camera has turned or
+  slid on its mount, it keeps mapping the floor correctly straight away, even with kids playing.
+  The new mapping is saved, and an alignment check runs once the floor is clear. This needs some
+  room visible around the picture, which a ceiling camera next to the projector usually has.
+  Turn it off with `camera.follow_moves = false`.
+* **Alignment checks.** When nobody has been on the floor for 90 seconds, at most every 30 minutes
+  (and about 2 minutes after the pond starts), the picture goes black for about 8 seconds and shows
+  the 12 calibration dots. If the camera or the projector has moved, the pond realigns from them
+  by itself and saves the result. Anyone stepping on stops the check, and the picture comes
+  straight back. After three checks in a row that can't find the dots, a message on the floor asks
+  for setup (Tab, F1, End). Run one now with `koi-pond align`. Settings are in `[align]`.
+* **Feet, not heads.** From the ceiling, a standing person's head is nearer the camera, so their
+  box leans out from the spot under the camera. For a toddler near the edge of the picture, that's
+  20-30 cm. The pond works out the spot under the camera from the calibration and puts people's
+  feet back where they stand. For best results, set `camera.height_m` to your camera's height
+  above the floor: 2.4 m for an 8 ft ceiling, 2.7 m for 9 ft.
+
+Each check is logged (`align_check` and `camera_moved` in the events log, "Alignment check" in
+`koi-pond logs`). The mapping before each change is kept in `profiles/`, so
+`koi-pond profile restore before-...` can undo one.
+
 ## Start with the Pi AI Camera
 
 Install the same revision on the Pi and the Linux PC. The main pond works without a NoIR, Brio, phone or GPU. The examples use the Pi login `pi@koipond.local`. Substitute the service account and hostname from your installation.
 
 1. The default is upside down for a ceiling-mounted projector. With nobody on the floor, choose `koi-pond orientation normal` for a normal mount or `koi-pond orientation inverted` to restore the upside-down default. For just one axis use `display.flip_x` or `flip_y` in the config.
 2. If you have a working map, save it first with `koi-pond profile save lounge-day`. Use a new name for each snapshot.
-3. Run `koi-pond calibrate --focus --color` with the projector on. Focus the projector first. During the 30-second checkerboard, gently turn the IMX500 focus ring with its lens tool. Watch the current score over SSH. Return to the sharpest position and clear the view. The camera measures 12 dots. The optional color step measures a neutral patch through the camera and reduces strong projector channels by at most 25%. This is approximate white balance. A plain calibration clears the correction.
-4. Run `koi-pond scene test`. Verify the ring at the center and four corners. For a constant error only, `koi-pond profile shift 8 -4` moves detections eight logical pixels right and four up at the saved resolution. This example is not a measurement of your room. If errors vary with position, recalibrate. A floor map cannot remove perspective error from a person's head above the floor.
-5. After a bump run calibration again, then `koi-pond profile compare lounge-day`. It compares nine sample positions and flags changes above 12 pixels. It cannot see physical drift without fresh calibration. Use `koi-pond profile list` and `koi-pond profile restore lounge-day` to roll back. Changes restart a running service. Automatic backups start with `before-`.
+3. Run `koi-pond calibrate --focus --color` with the projector on. Focus the projector first. During the 30-second checkerboard, gently turn the IMX500 focus ring with its lens tool. Watch the score on the floor. Return to the sharpest position and clear the view. The camera measures 12 dots. The optional color step measures a neutral patch through the camera and reduces strong projector channels by at most 25%. This is approximate white balance. A plain calibration clears the correction.
+4. Run `koi-pond scene test`. Verify the ring at the center and four corners. For a constant error only, `koi-pond profile shift 8 -4` moves detections eight logical pixels right and four up at the saved resolution. This example is not a measurement of your room. If errors vary with position, recalibrate. People's feet are worked out from their box seen from above (see "Staying lined up"): set `camera.height_m` for that to be right.
+5. After a bump the pond realigns by itself (see "Staying lined up"), or run `koi-pond align` once the floor is clear. `koi-pond profile compare lounge-day` compares nine sample positions against a saved profile and flags changes above 12 pixels. Use `koi-pond profile list` and `koi-pond profile restore lounge-day` to roll back. Changes restart a running service. Automatic backups start with `before-`.
 
 Use `koi-pond projector` for an SSH shell or `koi-pond projector uptime` for one command. SSH, hostname resolution and a login must already work from the pond Pi. Set `KOI_PROJECTOR=pi@projector.local` if needed. No accounts or keys are created.
 

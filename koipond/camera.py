@@ -330,6 +330,232 @@ class _EventFlag(threading.Event):
         return SNAP_REASONS.get(self.code, "request")
 
 
+# Heights (m) used to put feet back under a box seen from the ceiling (geometry.feet_factor)
+CLASS_HEIGHT_M = {0: 1.2, -1: 1.0, KID: 1.0, ADULT: 1.7, HAND: 0.6, FOOT: 0.0, TOY: 0.15}
+OTHER_HEIGHT_M = 0.35     # pets, balls, teddy bears...
+
+
+class CheckLink:
+    """The app's line to the camera for the alignment check (aligncheck.py), the same whether the
+    camera runs in a thread or its own process: plain shared numbers, no locks (see below).
+
+    req      the app bumps it to ask for one picture; the camera sends it back tagged with the number
+    lock     1 = hold the exposure still (the check compares pictures, so it mustn't drift)
+    hom      a new camera->pond mapping for the camera to use: [seq, 9 numbers]. seq is odd while
+             the app writes, even when done (a seqlock: the camera never takes half a write)"""
+
+    def __init__(self, ctx=None):
+        if ctx is None:
+            import multiprocessing as ctx
+        self.req = ctx.RawValue("i", 0)
+        self.lock = ctx.RawValue("b", 0)
+        self.hom = ctx.RawArray("d", 10)
+
+    # the app's side
+    def request(self):
+        self.req.value += 1
+        return self.req.value
+
+    def hold_exposure(self, on):
+        self.lock.value = 1 if on else 0
+
+    def send_homography(self, H):
+        flat = [float(v) for row in H for v in row]
+        seq = int(self.hom[0])
+        self.hom[0] = seq + 1            # odd: writing
+        for i, v in enumerate(flat):
+            self.hom[1 + i] = v
+        self.hom[0] = seq + 2            # even: done
+
+    # the camera's side
+    def take_homography(self, seen):
+        """(seq, H) if there's a new one since `seen`, else None."""
+        a = int(self.hom[0])
+        if a == seen or a % 2:
+            return None
+        vals = list(self.hom[1:10])
+        if int(self.hom[0]) != a:
+            return None
+        return a, [vals[0:3], vals[3:6], vals[6:9]]
+
+
+class ShiftWatch:
+    """Notices the camera itself being moved (knocked, its mount slipping). The room around the
+    projection - furniture, floorboards, the skirting - stops lining up with how it looked. A few
+    textured patches outside the picture are matched against a reference view every few seconds; a
+    move seen three times running comes back as a 3x3 transform (reference pixels -> now pixels).
+    A camera turning on its mount moves every pixel by the same transform, near or far, which is
+    what makes this work for the floor too."""
+
+    SCALE = 2          # work at half size
+    PATCH = 16
+    SEARCH = 12        # +/- half-size pixels (24 camera pixels)
+    MOVE = 1.0         # half-size pixels: smaller moves are noise
+    CONFIRM = 3
+
+    def __init__(self, H, cam_size, pond_size, every=5.0):
+        self.cam_size, self.pond_size, self.every = tuple(cam_size), tuple(pond_size), float(every)
+        self.last = -1e9
+        self.reset(H)
+
+    def reset(self, H):
+        """A new mapping (or start): the view now is the reference again."""
+        cw, ch = self.cam_size
+        w, h = cw // self.SCALE, ch // self.SCALE
+        ys, xs = np.mgrid[0:h, 0:w]
+        X = (xs + 0.5) * self.SCALE
+        Y = (ys + 0.5) * self.SCALE
+        Hm = np.asarray(H, dtype=np.float64)
+        d = Hm[2, 0] * X + Hm[2, 1] * Y + Hm[2, 2]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            px = (Hm[0, 0] * X + Hm[0, 1] * Y + Hm[0, 2]) / d
+            py = (Hm[1, 0] * X + Hm[1, 1] * Y + Hm[1, 2]) / d
+        pw, ph = self.pond_size
+        m = 0.12      # keep clear of the picture's edge and the light spilling past it
+        inside = (px > -m * pw) & (px < (1 + m) * pw) & (py > -m * ph) & (py < (1 + m) * ph) & (d > 0)
+        self.outside = ~inside
+        self.ref = None
+        self.patches = []
+        self.pending = []
+        self.usable = self.outside.mean() > 0.10
+
+    @staticmethod
+    def _small(gray, s):
+        g = np.asarray(gray, dtype=np.float32)
+        h, w = g.shape[0] // s * s, g.shape[1] // s * s
+        return g[:h, :w].reshape(h // s, s, w // s, s).mean(axis=(1, 3))
+
+    def _pick(self, img):
+        P, S = self.PATCH, self.SEARCH
+        h, w = img.shape
+        gx = np.abs(np.diff(img, axis=1, prepend=img[:, :1]))
+        gy = np.abs(np.diff(img, axis=0, prepend=img[:1, :]))
+        energy = gx + gy
+        cands = []
+        for y in range(S, h - S - P, 6):
+            for x in range(S, w - S - P, 6):
+                if not self.outside[y:y + P, x:x + P].all():
+                    continue
+                e = float(energy[y:y + P, x:x + P].mean())
+                if e > 3.0 and float(img[y:y + P, x:x + P].std()) > 6.0:
+                    cands.append((e, x, y))
+        cands.sort(reverse=True)
+        chosen = []
+        for e, x, y in cands:
+            if all(abs(x - cx) > 2 * P or abs(y - cy) > 2 * P for cx, cy in chosen):
+                chosen.append((x, y))
+            if len(chosen) == 16:
+                break
+        return chosen
+
+    def _match(self, img, x, y):
+        """(dx, dy) of the reference patch at (x, y) in img, or None if it isn't clearly there."""
+        from numpy.lib.stride_tricks import sliding_window_view
+        P, S = self.PATCH, self.SEARCH
+        t = self.ref[y:y + P, x:x + P]
+        t = t - t.mean()
+        tn = float(np.sqrt((t * t).sum()))
+        if tn < 1e-3:
+            return None
+        win = img[y - S:y + S + P, x - S:x + S + P]
+        if win.shape != (2 * S + P, 2 * S + P):
+            return None
+        v = sliding_window_view(win, (P, P))                    # (2S+1, 2S+1, P, P)
+        vm = v - v.mean(axis=(2, 3), keepdims=True)
+        vn = np.sqrt((vm * vm).sum(axis=(2, 3)))
+        ncc = (vm * t).sum(axis=(2, 3)) / (vn * tn + 1e-6)
+        j, i = np.unravel_index(int(np.argmax(ncc)), ncc.shape)
+        best = float(ncc[j, i])
+        if best < 0.75:
+            return None
+        rest = ncc.copy()
+        rest[max(0, j - 2):j + 3, max(0, i - 2):i + 3] = -1
+        if float(rest.max()) > best - 0.08:                     # repeating texture: can't tell
+            return None
+
+        def sub(a, b, c):                                      # parabola through 3 samples
+            den = a - 2 * b + c
+            return 0.0 if abs(den) < 1e-9 else 0.5 * (a - c) / den
+        dx = i - S + (sub(ncc[j, i - 1], best, ncc[j, i + 1]) if 0 < i < 2 * S else 0.0)
+        dy = j - S + (sub(ncc[j - 1, i], best, ncc[j + 1, i]) if 0 < j < 2 * S else 0.0)
+        return float(dx), float(dy)
+
+    @staticmethod
+    def _similarity(src, dst):
+        """Least-squares rotation + scale + shift taking src (Nx2) to dst."""
+        ms, md = src.mean(axis=0), dst.mean(axis=0)
+        a, b = src - ms, dst - md
+        var = float((a * a).sum())
+        if var < 1e-9:
+            return np.array([[1, 0, md[0] - ms[0]], [0, 1, md[1] - ms[1]], [0, 0, 1.0]])
+        c = float((a * b).sum()) / var
+        s = float((a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]).sum()) / var
+        A = np.array([[c, -s], [s, c]])
+        tr = md - A @ ms
+        return np.array([[c, -s, tr[0]], [s, c, tr[1]], [0, 0, 1.0]])
+
+    def update(self, gray, now):
+        """Look again (at most every `every` seconds). Returns a confirmed move as a 3x3 transform
+        in camera pixels (reference -> now), else None."""
+        if not self.usable or now - self.last < self.every or gray is None:
+            return None
+        self.last = now
+        img = self._small(gray, self.SCALE)
+        if img.shape != self.outside.shape:
+            return None
+        if self.ref is None:
+            self.ref = img
+            self.patches = self._pick(img)
+            if len(self.patches) < 5:
+                self.usable = False
+                log.info("Camera move watch off: not enough to see around the picture")
+            return None
+        src, dst = [], []
+        for x, y in self.patches:
+            m = self._match(img, x, y)
+            if m is not None:
+                c = (x + self.PATCH / 2.0, y + self.PATCH / 2.0)
+                src.append(c)
+                dst.append((c[0] + m[0], c[1] + m[1]))
+        if len(src) < max(4, len(self.patches) // 2):
+            self.pending = []                 # someone in the way, the lights changed: try again
+            return None
+        src, dst = np.array(src), np.array(dst)
+        # The patches that agree on one move (turn + shift): every pair proposes one, the one most
+        # agree with wins (someone walking through moves a patch or two, not most of them)
+        best = None
+        n = len(src)
+        for i in range(n):
+            for j in range(i + 1, n):
+                A = self._similarity(src[[i, j]], dst[[i, j]])
+                if not 0.97 < math.hypot(A[0, 0], A[1, 0]) < 1.03:
+                    continue                  # (a camera knock doesn't zoom)
+                fit = src @ A[:2, :2].T + A[:2, 2]
+                keep = np.hypot(*(fit - dst).T) < 1.0
+                if best is None or keep.sum() > best.sum():
+                    best = keep
+        if best is None or best.sum() < max(4, 0.6 * n):
+            self.pending = []
+            return None
+        A = self._similarity(src[best], dst[best])
+        h, w = img.shape
+        corners = np.array([[0, 0, 1], [w, 0, 1], [w, h, 1], [0, h, 1]], dtype=np.float64)
+        moved = float(np.abs((corners @ A.T)[:, :2] - corners[:, :2]).max())
+        if moved < self.MOVE:
+            self.pending = []
+            return None
+        if self.pending:
+            prev = self.pending[-1]
+            if float(np.abs((corners @ prev.T)[:, :2] - (corners @ A.T)[:, :2]).max()) > 1.0:
+                self.pending = []             # still moving (or a person passing): wait for it to settle
+        self.pending.append(A)
+        if len(self.pending) < self.CONFIRM:
+            return None
+        self.pending = []
+        S = np.diag([self.SCALE, self.SCALE, 1.0])
+        return S @ A @ np.linalg.inv(S)       # (in camera pixels)
+
+
 class CameraWorker(threading.Thread):
     """Runs the camera in the background and publishes people positions in pond pixels."""
 
@@ -342,10 +568,49 @@ class CameraWorker(threading.Thread):
         self.dlog = dlog
         self.dcfg = dcfg or {}
         self.snapshot_request = _EventFlag()
+        self.check = CheckLink()      # (a CameraProcess hands its own, shared with the app, to the child)
         self._halt = threading.Event()
+        self._nadir_for = None
+        self._nadir = None
 
     def stop(self):
         self._halt.set()
+
+    # -------------------------------------------------- feet under boxes, and a camera that moved
+    def _feet(self, x, y, cls):
+        """Pond position of someone's feet from where the middle of their box lands (x, y)."""
+        if not self.cfg.get("feet_fix", True) or not self.mapper.calibrated:
+            return x, y
+        key = id(self.mapper.H), tuple(self.mapper.H[2])
+        if key != self._nadir_for:
+            from .geometry import camera_nadir
+            self._nadir_for = key
+            self._nadir = camera_nadir(self.mapper.H, self.mapper.cam_size, self.cfg.get("hfov", 66.0))
+            if self._nadir:
+                log.info("Point under the camera: (%.0f, %.0f) on the picture", *self._nadir[:2])
+        if not self._nadir:
+            return x, y
+        from .geometry import feet_factor
+        k = feet_factor(CLASS_HEIGHT_M.get(cls, OTHER_HEIGHT_M), self.cfg.get("height_m", 2.4))
+        nx, ny = self._nadir[0], self._nadir[1]
+        return nx + (x - nx) * k, ny + (y - ny) * k
+
+    def _use_homography(self, H, why):
+        self.mapper.H = [list(map(float, r)) for r in np.asarray(H, dtype=np.float64)]
+        self.mapper.calibrated = True
+        log.info("Camera mapping updated (%s)", why)
+
+    def _camera_moved(self, A):
+        """ShiftWatch saw the camera move: keep mapping the floor right straight away."""
+        H = np.asarray(self.mapper.H, dtype=np.float64) @ np.linalg.inv(A)
+        H = H / H[2, 2]
+        self._use_homography(H, "camera moved")
+        dx, dy = float(A[0, 2]), float(A[1, 2])
+        rot = math.degrees(math.atan2(A[1, 0], A[0, 0]))
+        log.warning("The camera moved (%.0f, %.0f px, %.1f deg) - following it", dx, dy, rot)
+        moved = getattr(self.shared, "camera_moved", None)
+        if moved:
+            moved(self.mapper.H, {"dx": round(dx, 1), "dy": round(dy, 1), "deg": round(rot, 2)})
 
     def _status(self, status):
         self.shared.set_status(status)
@@ -408,17 +673,47 @@ class CameraWorker(threading.Thread):
         # floor looks, every 2 s. The AI path has no picture otherwise, so it takes one for this.
         photo = bool(self.cfg.get("photometric_compensation"))
         last_photo, photo_level = -1e9, 1.0
+        # the alignment check (aligncheck.py) and a camera that moves (ShiftWatch)
+        check = self.check
+        served = check.req.value
+        locked = False
+        seen_h = int(check.hom[0])
+        watch = (ShiftWatch(self.mapper.H, rig.size, self.mapper.pond_size, self.cfg.get("move_check_seconds", 5.0))
+                 if self.cfg.get("follow_moves", True) and self.mapper.calibrated else None)
+        kpi, last_kpi = [], time.monotonic()
         while not self._halt.is_set():
             now = time.monotonic()
+            got = check.take_homography(seen_h)
+            if got:
+                seen_h, H = got
+                self._use_homography(H, "alignment check")
+                if watch:
+                    watch.reset(H)
+            want_lock = bool(check.lock.value)
+            if want_lock != locked:
+                try:
+                    rig.lock_exposure() if want_lock else rig.unlock_exposure()
+                except Exception:  # noqa: BLE001 - the check copes with a drifting exposure
+                    log.debug("exposure lock failed", exc_info=True)
+                locked = want_lock
+            want_check = check.req.value != served
             want_img = self.snapshot_request.is_set() or (
                 snap_every is not None and now - last_snap >= snap_every)
             want_photo = photo and now - last_photo >= 2.0
+            want_watch = watch is not None and watch.usable and now - watch.last >= watch.every and not locked
             gray = None
             if use_ai:
-                if want_img or want_photo:
+                if want_img or want_photo or want_check or want_watch:
                     md, gray = rig.metadata_and_gray()
                 else:
                     md = rig.metadata()
+                if rig.imx500 is not None:
+                    try:
+                        k = rig.imx500.get_kpi_info(md)
+                        if k:
+                            kpi.append(k)
+                    except Exception:  # noqa: BLE001 - only a measurement
+                        pass
                 counters["frames"] += 1
                 stamp = md.get("SensorTimestamp")
                 if stamp is not None and last_sensor is not None:
@@ -428,6 +723,16 @@ class CameraWorker(threading.Thread):
             else:
                 gray = rig.gray()
                 counters["frames"] += 1
+            if want_check and gray is not None:
+                served = check.req.value
+                send = getattr(self.shared, "check_frame", None)
+                if send:
+                    send(served, np.array(gray, copy=True))
+            if want_watch and gray is not None:
+                A = watch.update(gray, now)
+                if A is not None:
+                    self._camera_moved(A)
+                    watch.reset(self.mapper.H)
             if want_photo:
                 # (measured here, before a frame without inference results is skipped below: one
                 # picture every 2 s whatever the detector is doing - while the IMX500 is still
@@ -450,7 +755,7 @@ class CameraWorker(threading.Thread):
 
             pts, logged = [], []
             for cx, cy, r, cls, score, size in raw:
-                x, y = self.mapper.to_pond(cx, cy)
+                x, y = self._feet(*self.mapper.to_pond(cx, cy), cls)
                 use = usable(cls, score, thr, wanted) and -0.15 * pw < x < 1.15 * pw and -0.15 * ph < y < 1.15 * ph
                 k = self.mapper.scale_at(cx, cy)
                 sz = round(size * k / ph, 4)  # apparent size as a fraction of the picture height
@@ -467,6 +772,13 @@ class CameraWorker(threading.Thread):
             if self.dlog and logged and det_hz > 0 and now - last_det >= (1.0 / det_hz if pts else max(1.0, 1.0 / det_hz)):
                 last_det = now
                 self.dlog.detection(kind=kind, det=sorted(logged, key=lambda d: -d["s"])[:12])
+            if self.dlog and kpi and now - last_kpi >= 60.0:
+                # How long the IMX500 takes per picture (its own figures): the network on the sensor,
+                # and its DSP step. A slow model shows up here before it shows up as a laggy pond
+                last_kpi = now
+                dnn, dsp = (float(np.mean([k[i] for k in kpi])) for i in (0, 1))
+                self.dlog.record("camera", "kpi", dnn_ms=round(dnn, 2), dsp_ms=round(dsp, 2), n=len(kpi))
+                kpi = []
             if self.dlog and now - last_light >= 60.0:
                 # How bright the room is, once a minute: the projection is harder to see when
                 # it's bright, and this shows when that is over a day
@@ -564,6 +876,13 @@ class _ToParent:
 
     def camera_snapshot(self, gray, detections, reason):
         self._put(("snapshot", gray, detections, reason))
+
+    # the alignment check
+    def check_frame(self, rid, gray):
+        self._put(("check", rid, gray))
+
+    def camera_moved(self, H, info):
+        self._put(("moved", H, info))
 
 
 class _ForwardLogs(logging.Handler):
@@ -671,7 +990,7 @@ def free_camera(nodes=None, proc="/proc", kill=os.kill):
     return freed
 
 
-def _child_main(cam_cfg, H, cam_size, pond_size, dcfg, log_detections, conn, stop, snap, verbose):
+def _child_main(cam_cfg, H, cam_size, pond_size, dcfg, log_detections, conn, stop, snap, verbose, check=None):
     import os
     import signal
 
@@ -699,6 +1018,8 @@ def _child_main(cam_cfg, H, cam_size, pond_size, dcfg, log_detections, conn, sto
 
     worker = CameraWorker(cam_cfg, Mapper(cam_size, pond_size, H), link, log_detections, dlog=link, dcfg=dcfg)
     worker.snapshot_request = snap
+    if check is not None:
+        worker.check = check
     worker._halt = stop
     worker.run()
     conn.close()
@@ -725,6 +1046,7 @@ class CameraProcess:
         self.log_detections, self.dlog, self.dcfg, self.verbose = log_detections, dlog, dcfg or {}, verbose
         self.stop_flag = _Flag(self.ctx)
         self.snapshot_request = _Flag(self.ctx)
+        self.check = CheckLink(self.ctx)
         self.proc = None
         self.conn = None
         self.restarts = 0
@@ -747,7 +1069,8 @@ class CameraProcess:
         self.proc = self.ctx.Process(
             target=_child_main, name="koi-camera", daemon=True,
             args=(self.cfg, self.mapper.H, self.mapper.cam_size, self.mapper.pond_size, self.dcfg,
-                  self.log_detections, writer, self.stop_flag, self.snapshot_request, self.verbose))
+                  self.log_detections, writer, self.stop_flag, self.snapshot_request, self.verbose,
+                  self.check))
         self.proc.start()
         writer.close()  # only the child holds the write end, so its death reads as EOF
         self.conn = reader
@@ -767,6 +1090,12 @@ class CameraProcess:
             self.shared.set_status(msg[1])
         elif kind == "photometric":
             self.shared.set_photometric(msg[1])
+        elif kind == "check":
+            self.shared.check_frame(msg[1], msg[2])
+        elif kind == "moved":
+            # (the app's copy too: a restarted camera process starts from it, and it gets saved)
+            self.mapper.H = [list(map(float, r)) for r in msg[1]]
+            self.shared.camera_moved(msg[1], msg[2])
         elif self.dlog is None:
             return
         elif kind == "event":

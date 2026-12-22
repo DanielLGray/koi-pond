@@ -605,6 +605,11 @@ def run(args):
             wcc = dict(cc, photometric_compensation=bool(dc.get("photometric_compensation")))
             worker = kind(wcc, mapper, shared, cfg["debug"]["log_detections"], dlog=dlog, dcfg=lc)
             worker.start()
+        # Checking, when the floor is empty, that camera and picture still line up (aligncheck.py)
+        align = None
+        if worker is not None and cfg["align"]["enabled"]:
+            from .aligncheck import AlignCheck
+            align = AlignCheck(worker.check, shared, mapper, size, cfg["align"], cal_path)
         demo = DemoVisitors(size[0], size[1], random.Random(seed)) if args.demo else None
         debug = bool(cfg["debug"]["overlay"] or args.debug)
 
@@ -819,6 +824,17 @@ def run(args):
                 elif what:
                     lesson = Lesson(what, kinds.detector)
                     log.info("Learning how big a %s looks", what)
+                try:                    # koi-pond align: check as soon as the floor is clear
+                    (state / "align-request").unlink()
+                    if align and mapper.calibrated:
+                        align.check_soon(5.0)
+                        log.info("Alignment check asked for: it runs once the floor is clear")
+                    else:
+                        log.warning("Alignment check asked for, but it needs the camera and a calibration")
+                except FileNotFoundError:
+                    pass
+                except OSError as e:
+                    log.warning("Couldn't read the alignment request (%s)", e)
             if scenes.scene is not scene:  # switched: start the new scene's counters from zero
                 scene = scenes.scene
                 prev_counters = {}
@@ -929,6 +945,33 @@ def run(args):
                     inter.toast.show(f"Night hours until {rest.night_ends()} - press a key or move the mouse", 6.0)
             dark = rest.dark   # night / projector off: nothing to work out or draw
 
+            if worker is not None:
+                knock = shared.take_camera_moved()   # (not `moved`: that's the mouse)
+                if knock:
+                    # The camera noticed it was moved and is following (camera.ShiftWatch): keep that
+                    # for a restart, and confirm it with dots as soon as the floor is free
+                    dlog.event("camera_moved", scene=scene.name, **knock[1])
+                    from .aligncheck import save_mapping
+                    save_mapping(mapper, cal_path, "camera moved")
+                    if align:
+                        align.check_soon()
+            if align:
+                # (in motion mode the check's own dots look like movement: only other signs count)
+                on_floor = sum(1 for p in people if p.cls != POINTER and not (align.active and p.cls == -1))
+                if radar and radar.present(mono, size):
+                    on_floor += 1
+                if align.active:
+                    res = align.step(mono, on_floor)
+                    if res:
+                        dlog.event("align_check", scene=scene.name, **{k: v for k, v in res.items() if k != "H"})
+                        if res.get("moved"):
+                            align.apply(res["H"], "alignment check")
+                        elif not res.get("ok") and not res.get("aborted") and res["failures"] >= 3:
+                            inter.toast.show("The camera can't find the picture - a grown-up can press F1 to set up again", 10.0)
+                elif align.due(mono, on_floor, not dark and rest.state in ("awake", "resting")
+                               and not inter.keys.admin.open and scenes.fade <= 0):
+                    align.start(mono)
+
             t0 = time.perf_counter()
             if not dark:
                 if sensors and rest.state == "awake":
@@ -979,6 +1022,8 @@ def run(args):
                 inter.draw(display.canvas, now, kinds.mode)
                 if debug:
                     _overlay(display.canvas, people, status, clock.get_fps(), mapper.calibrated, scene, now)
+            if align and align.active and not dark:
+                align.draw(display.canvas)     # (black and one dot, over everything)
             t2 = time.perf_counter()
             display.present()
             if sensors and rest.state == "awake":

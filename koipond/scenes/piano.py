@@ -46,11 +46,28 @@ class Piano(Scene):
             self.seen[i] = now
         self.active = keys
 
+    def _key(self, i, lit):
+        """Each key drawn once (lit and unlit), then copied: eight rounded, nearly full-height
+        rectangles and their letters, drawn afresh every frame, cost more than the rest of the frame."""
+        cache = self.__dict__.setdefault("_keys", {})
+        img = cache.get((i, lit))
+        if img is None:
+            w = self.w/8
+            img = pygame.Surface((int(w) + 2, self.h))
+            img.fill((8, 18, 38))
+            pygame.draw.rect(img, (85, 237, 196) if lit else (220, 229, 247),
+                             (i*w+3 - int(i*w), 5, w-6, self.h-10), border_radius=12)
+            text(img, "CDEFGABC"[i], ((i+.5)*w - int(i*w), self.h*.83), 34, (19, 46, 75))
+            try:
+                img = img.convert()
+            except pygame.error:     # (no display: tests)
+                pass
+            cache[(i, lit)] = img
+        return img
+
     def draw(self, surf):
         surf.fill((8, 18, 38))
         w = self.w/8
-        for i, label in enumerate("CDEFGABC"):
+        for i in range(8):
             lit = i in self.active or self.lit[i] > self.now
-            pygame.draw.rect(surf, (85, 237, 196) if lit else (220, 229, 247),
-                             (i*w+3, 5, w-6, self.h-10), border_radius=12)
-            text(surf, label, ((i+.5)*w, self.h*.83), 34, (19, 46, 75))
+            surf.blit(self._key(i, lit), (int(i*w), 0))

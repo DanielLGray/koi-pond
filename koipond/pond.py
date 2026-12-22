@@ -236,9 +236,18 @@ class LilyPad:
 
     def _rotate(self):
         if self._cache_angle is None or abs(self.angle - self._cache_angle) > 1.5:
-            self._rot = pygame.transform.rotozoom(self.sprite, self.angle, 1.0)
-            self._rot_shadow = pygame.transform.rotozoom(self.shadow, self.angle, 1.0)
+            self._rot = _screen_format(pygame.transform.rotozoom(self.sprite, self.angle, 1.0))
+            self._rot_shadow = _screen_format(pygame.transform.rotozoom(self.shadow, self.angle, 1.0))
             self._cache_angle = self.angle
+
+
+def _screen_format(img):
+    """rotozoom's output isn't in the screen's pixel format, which makes each blit several times
+    slower; these are drawn every frame until they turn again."""
+    try:
+        return img.convert_alpha()
+    except pygame.error:     # (no display yet: tests)
+        return img
 
 
 # ---------------------------------------------------------------------------- the pond
