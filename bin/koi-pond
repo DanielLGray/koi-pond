@@ -192,7 +192,7 @@ pair_mouse() {
   for i in $(seq 1 30); do
     sleep 1
     while read -r _ mac _; do
-      if bluetoothctl info "$mac" 2>/dev/null | grep -q "Icon: input-mouse"; then found=$mac; break; fi
+      if bluetoothctl info "$mac" 2>/dev/null | grep "Icon: input-mouse" >/dev/null; then found=$mac; break; fi
     done < <(bluetoothctl devices 2>/dev/null || true)
     [ -n "$found" ] && break
   done
@@ -221,7 +221,7 @@ pair_mouse() {
   bluetoothctl --timeout=15 connect "$found" || true
   kill "$scan" 2>/dev/null || true
   bluetoothctl scan off >/dev/null 2>&1 || true
-  if [ "$ok" = 1 ] && bluetoothctl info "$found" 2>/dev/null | grep -q "Paired: yes"; then
+  if [ "$ok" = 1 ] && bluetoothctl info "$found" 2>/dev/null | grep "Paired: yes" >/dev/null; then
     echo "Done: ${name:-the mouse} is paired and trusted, and reconnects by itself after a reboot."
     echo "Move it - a ring should follow it on the floor. (If not: koi-pond restart)"
   else
@@ -336,7 +336,7 @@ cmd=${1:-help}
 case "$cmd" in
   status) systemctl status "$SERVICE" --no-pager || true ;;
   logs)
-    if id -nG | grep -qwE 'adm|systemd-journal' || [ "$(id -u)" -eq 0 ]; then
+    if id -nG | grep -wE 'adm|systemd-journal' >/dev/null || [ "$(id -u)" -eq 0 ]; then
       journalctl -u "$SERVICE" -f -n 100 "$@"
     else
       sudo journalctl -u "$SERVICE" -f -n 100 "$@"
@@ -472,7 +472,7 @@ PY
         *) days=$a ;;
       esac
     done
-    if [ "$what" = off ] && ! as_pond_user study status | grep -q "on until"; then
+    if [ "$what" = off ] && ! as_pond_user study status | grep "on until" >/dev/null; then
       as_pond_user study status      # (nothing to stop: no restart)
       exit 0
     fi

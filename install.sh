@@ -238,7 +238,7 @@ main() {
     warn "No HDMI display connected right now (that's fine if the projector is off)."
   fi
   if command -v rpicam-hello >/dev/null; then
-    if timeout 20 rpicam-hello --list-cameras 2>/dev/null | grep -qi imx500; then
+    if timeout 20 rpicam-hello --list-cameras 2>/dev/null | grep -i imx500 >/dev/null; then
       printf '   AI Camera (imx500) ......... found\n'
     else
       warn "No IMX500 camera seen yet. Check the ribbon cable, then reboot."

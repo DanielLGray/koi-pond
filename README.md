@@ -448,7 +448,7 @@ IMX500 sensor ──boxes──▶ camera process ──pipe──▶ homography
 ## Develop on a laptop
 
 ```bash
-pip install pygame numpy pytest
+pip install pygame numpy pytest pillow opencv-python
 python3 -m koipond run --windowed --demo      # the mouse and keys work as on the Pi
 python3 -m koipond run --windowed --scene race   # hold Esc 3 s for the menu (or set input.kid_proof = false)
 python3 -m pytest tests                       # includes an end-to-end calibration with a simulated camera
