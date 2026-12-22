@@ -5,9 +5,10 @@
 On a fresh install the pond starts with a setup screen: clear the floor and press any key (or click). It
 focuses the camera (30 seconds: turn the focus ring for the highest score), lines the camera up with
 the projection and checks the projector's colour. If nobody presses a key within a minute, or there's
-no camera, or calibration fails, the pond starts anyway. Run it again any time with `koi-pond setup`,
-or press **Tab, F1, End** one after another on the keyboard (nothing else in between): the pond
-restarts into the setup. A pond that was already calibrated before updating doesn't run it by itself.
+no camera, or calibration fails, the pond starts anyway, and setup doesn't offer itself again at
+every restart. Run it any time with `koi-pond setup`, or press **Tab, F1, End** one after another on
+the keyboard (nothing else in between): the pond restarts into the setup. A pond that was already
+calibrated before updating doesn't run it by itself.
 
 ## Start with the Pi AI Camera
 

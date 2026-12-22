@@ -388,15 +388,13 @@ class CameraWorker(threading.Thread):
                     elapsed = (stamp-last_sensor) / 1e9
                     counters["dropped_estimate"] += max(0, round(elapsed*self.cfg["fps"])-1)
                 last_sensor = stamp
-                raw = ai_points(rig, md, floor)
-                if raw is None:
-                    continue
             else:
                 gray = rig.gray()
                 counters["frames"] += 1
-                raw = motion.points(gray)
-            counters["inferences"] += 1
-            if want_photo and gray is not None:
+            if want_photo:
+                # (measured here, before a frame without inference results is skipped below: one
+                # picture every 2 s whatever the detector is doing - while the IMX500 is still
+                # loading its model that's every frame for a while, and each is a full copy)
                 last_photo = now
                 try:
                     mean = float(gray.mean())
@@ -405,6 +403,13 @@ class CameraWorker(threading.Thread):
                         self.shared.set_photometric(photo_level)
                 except (AttributeError, TypeError, ValueError):
                     pass
+            if use_ai:
+                raw = ai_points(rig, md, floor)
+                if raw is None:
+                    continue
+            else:
+                raw = motion.points(gray)
+            counters["inferences"] += 1
 
             pts, logged = [], []
             for cx, cy, r, cls, score, size in raw:
@@ -549,6 +554,11 @@ def _child_main(cam_cfg, H, cam_size, pond_size, dcfg, log_detections, conn, sto
     setup(verbose)
     signal.signal(signal.SIGINT, signal.SIG_IGN)            # the app decides when we stop
     signal.signal(signal.SIGTERM, lambda *_: stop.set())     # systemd stop: close the camera cleanly
+    # `koi-pond scene` / `snapshot` signal the app (USR2 / USR1). Should one ever reach this
+    # process too (`systemctl kill` signals the whole service unless told otherwise), the default
+    # action would end it: the camera would drop out until the app noticed and started a new one.
+    signal.signal(signal.SIGUSR1, signal.SIG_IGN)
+    signal.signal(signal.SIGUSR2, signal.SIG_IGN)
     link = _ToParent(conn)
     logging.getLogger().addHandler(_ForwardLogs(link))
     parent = os.getppid()

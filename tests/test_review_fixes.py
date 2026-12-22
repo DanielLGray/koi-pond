@@ -71,7 +71,8 @@ def test_a_failed_setup_still_starts_the_pond(tmp_path, monkeypatch):
     monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
     calls = []
 
-    def broken_setup(args, wait=None, ping=None, stop=None):
+    def broken_setup(args, wait=None, stop=None, service=False):
+        assert service
         calls.append(wait)
         raise ImportError("No module named 'picamera2'")
     monkeypatch.setattr(app, "setup", broken_setup)
@@ -298,3 +299,189 @@ def test_auto_cycle_waits_after_a_failure(tmp_path, monkeypatch):
     (tmp_path / "auto.json").write_text("{not json")
     with pytest.raises(subprocess.CalledProcessError):
         auto.cycle(tmp_path)          # a damaged state file starts afresh instead of crashing
+
+
+# ------------------------------------------------------------------ second review (v2.6.1)
+def test_camera_process_survives_the_scene_and_snapshot_signals(tmp_path, monkeypatch):
+    """`systemctl kill` signals every process in the service by default: SIGUSR1/SIGUSR2 used to
+    end the camera process (their default action)."""
+    import signal
+    from test_pi4 import FAKES, wait_until
+    from koipond import datalog
+    from koipond.camera import CameraProcess
+    from koipond.geometry import Mapper
+    from koipond.tracker import SharedDetections
+
+    monkeypatch.syspath_prepend(FAKES)
+    for m in [m for m in sys.modules if m.startswith("picamera2")]:
+        monkeypatch.delitem(sys.modules, m)
+    cfg = load("/nonexistent")
+    dlog = datalog.DataLog(cfg["datalog"], tmp_path)
+    shared = SharedDetections()
+    cam = CameraProcess(cfg["camera"], Mapper((640, 480), (960, 540)), shared, dlog=dlog, dcfg=cfg["datalog"])
+    cam.start()
+    try:
+        assert wait_until(lambda: shared.snapshot()[1] > 0)
+        pid = cam.proc.pid
+        os.kill(pid, signal.SIGUSR2)
+        os.kill(pid, signal.SIGUSR1)
+        time.sleep(1.0)
+        assert cam.proc.pid == pid and cam.proc.is_alive()
+    finally:
+        cam.stop()
+        cam.join(5)
+        dlog.close()
+
+
+def test_cli_signals_only_the_main_process():
+    src = (REPO / "bin" / "koi-pond").read_text()
+    assert "--kill-whom=main" in src and "--kill-who=main" in src
+    plain = [ln for ln in src.splitlines() if "systemctl kill" in ln and "kill-who" not in ln
+             and not ln.lstrip().startswith("#")]
+    assert not plain, plain
+
+
+def test_keepalive_feeds_the_watchdog_but_not_for_ever():
+    sent = []
+    notifier = types.SimpleNamespace(send=lambda *lines: sent.append(lines))
+    with app.KeepAlive(notifier, "guided setup", limit_s=0.35, every=0.05):
+        time.sleep(0.8)        # a blocking camera start-up that outlasts the limit
+    n = len(sent)
+    assert 4 <= n <= 10 and sent[0][0] == "WATCHDOG=1"
+    time.sleep(0.2)
+    assert len(sent) == n      # stopped at the limit: a real hang still trips the watchdog
+
+
+def test_setup_passed_by_doesnt_come_back_at_every_restart(tmp_path):
+    assert setup_mod.due(tmp_path)
+    with pytest.raises(setup_mod.Skipped):
+        setup_mod.run(_Display(), None, tmp_path, None, app.text, wait=0.1)
+    assert not setup_mod.due(tmp_path)          # passed by once: the next restart starts the pond
+    setup_mod.request(tmp_path)
+    assert setup_mod.due(tmp_path)              # Tab, F1, End still brings it back
+
+
+def test_setup_that_failed_after_a_key_isnt_offered_again(tmp_path, monkeypatch):
+    monkeypatch.setattr(pygame.event, "get", lambda: [types.SimpleNamespace(type=pygame.KEYDOWN)])
+
+    class Cal:
+        @staticmethod
+        def run(*a, **k):
+            raise RuntimeError("Saw 3 dots")
+    with pytest.raises(RuntimeError):
+        setup_mod.run(_Display(), None, tmp_path, Cal, app.text, focus=False, wait=5)
+    assert not setup_mod.due(tmp_path)
+    # ...but stopping the service midway isn't a "no thanks"
+    other = tmp_path / "other"
+    other.mkdir()
+    with pytest.raises(setup_mod.Skipped):
+        setup_mod.run(_Display(), None, other, None, app.text, wait=5, stop=lambda: True)
+    assert setup_mod.due(other)
+
+
+def test_training_waits_while_the_analysis_waits_out_its_failures(tmp_path, monkeypatch):
+    sys.path.insert(0, str(REPO / "tools" / "gpu"))
+    import auto
+
+    pics = [({"t": i}, tmp_path / f"camera-{i}.jpg") for i in range(210)]
+    monkeypatch.setattr(auto.analyze, "camera_pictures", lambda logs: pics)
+    monkeypatch.setattr(auto.analyze, "dark_at", lambda times, events: [False] * len(times))
+    monkeypatch.setattr(auto.analyze, "read_events", lambda logs: [])
+    runs = []
+
+    def analysis_fails(cmd, check):
+        runs.append(Path(cmd[1]).name)
+        if Path(cmd[1]).name == "analyze.py":
+            raise subprocess.CalledProcessError(1, cmd)
+    monkeypatch.setattr(auto.subprocess, "run", analysis_fails)
+    for _ in range(2):
+        with pytest.raises(subprocess.CalledProcessError):
+            auto.cycle(tmp_path)
+    auto.cycle(tmp_path)        # the third check: analysis waiting, and training must wait too
+    assert runs == ["analyze.py", "analyze.py"]
+
+
+def test_only_people_on_the_keys_play_the_piano():
+    from koipond.camera import ADULT, KID
+    from koipond.scenes.piano import Piano
+    from koipond.tracker import Person
+
+    p = Piano((960, 540), load("/nonexistent"), seed=1)
+    ball = Person(1, 960 * 1.5 / 8, 300, 20, 0, cls=36)
+    cat = Person(2, 960 * 2.5 / 8, 300, 30, 0, cls=16)
+    beyond = Person(3, 960 * 3.5 / 8, -40, 40, 0)           # past the top edge of the projection
+    below = Person(4, 960 * 4.5 / 8, 560, 40, 0)            # past the bottom edge
+    for i in range(10):
+        p.update(1 / 30, [ball, cat, beyond, below], i / 30)
+    assert p.counters.get("notes", 0) == 0
+    p.update(1 / 30, [Person(5, 960 * 5.5 / 8, 300, 40, 0, cls=KID),
+                      Person(6, 960 * 6.5 / 8, 300, 40, 0, cls=ADULT)], 1.0)
+    assert p.counters["notes"] == 2
+    p.hands = [(960 * 0.5 / 8, 600)]                          # a hand off the projection: no
+    p.update(1 / 30, [], 2.0)
+    assert p.counters["notes"] == 2
+
+
+def test_the_app_acknowledges_scene_requests(tmp_path):
+    app.write_scene_ack(tmp_path, "space", True)
+    assert (tmp_path / app.SCENE_ACK).read_text() == "space ok\n"
+    app.write_scene_ack(tmp_path, "piano", False)
+    assert (tmp_path / app.SCENE_ACK).read_text() == "piano refused\n"
+
+
+def _cli(tmp_path, answer):
+    """bin/koi-pond with its state folder in tmp_path, and a pretend systemd whose "pond" answers
+    a scene request with `answer` (ok / refused / nothing)."""
+    state = tmp_path / "state"
+    state.mkdir(exist_ok=True)
+    src = (REPO / "bin" / "koi-pond").read_text().replace("STATE=/var/lib/koi-pond", f"STATE={state}")
+    cli = tmp_path / "koi-pond"
+    cli.write_text(src)
+    bindir = tmp_path / "bin"
+    bindir.mkdir(exist_ok=True)
+    reply = {"ok": 'echo "$(cat $S/scene) ok" > $S/scene-ack',
+             "refused": 'echo "$(cat $S/scene) refused" > $S/scene-ack', "none": ":"}[answer]
+    (bindir / "systemctl").write_text(f"""#!/bin/bash
+S={state}
+case "$1" in
+  is-active) exit 0 ;;
+  show) echo "$(id -un)" ;;
+  kill) ( sleep 0.3; {reply} ) & ;;
+esac
+""")
+    (bindir / "sudo").write_text('#!/bin/bash\nwhile [[ "$1" == -* ]]; do [[ "$1" == -u ]] && shift; shift; done\nexec "$@"\n')
+    for f in ("systemctl", "sudo"):
+        (bindir / f).chmod(0o755)
+    env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}")
+    return subprocess.run(["bash", str(cli), "scene", "space"], capture_output=True, text=True, env=env, timeout=20)
+
+
+@pytest.mark.parametrize("answer, code, says", [("ok", 0, "Switched to: space"),
+                                                ("refused", 1, "Not switched"),
+                                                ("none", 0, "hasn't confirmed")])
+def test_koi_pond_scene_reports_what_the_pond_did(tmp_path, answer, code, says):
+    out = _cli(tmp_path, answer)
+    assert out.returncode == code and says in out.stdout, (out.stdout, out.stderr)
+
+
+def test_photometric_sampling_doesnt_take_every_frame_while_inference_is_missing(monkeypatch):
+    from test_camera_mock import FakeIMX500, FakePicamera2, install_fakes
+    install_fakes(monkeypatch)
+    monkeypatch.setattr(FakeIMX500, "get_outputs", lambda self, md, add_batch=False: None)
+    grabs = []
+    real = FakePicamera2.capture_request
+    monkeypatch.setattr(FakePicamera2, "capture_request", lambda self: grabs.append(1) or real(self))
+    from koipond.camera import CameraWorker
+    from koipond.geometry import Mapper
+    from koipond.tracker import SharedDetections
+
+    cfg = load("/nonexistent")
+    shared = SharedDetections()
+    w = CameraWorker(dict(cfg["camera"], photometric_compensation=True), Mapper((640, 480), (960, 540)),
+                     shared, dcfg=cfg["datalog"])
+    w.start()
+    time.sleep(1.0)
+    w.stop()
+    w.join(2)
+    assert shared.counters["frames"] > 20      # plenty of frames, none with inference results...
+    assert len(grabs) == 1                     # ...and one picture for the brightness, not one each

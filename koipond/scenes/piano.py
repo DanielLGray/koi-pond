@@ -2,9 +2,12 @@ import numpy as np
 import pygame
 
 from .common import Scene
-from ..people import POINTER
+from ..camera import ADULT, KID
 from ..sound import waveform
 from ..ui import text
+
+
+PLAYERS = (0, -1, KID, ADULT)   # a person, a motion blob, a kid or a grown-up (a reviewed model)
 
 
 class Piano(Scene):
@@ -32,10 +35,12 @@ class Piano(Scene):
     def update(self, dt, people, now):
         self.now = now
         # Hands (sensors or a reviewed model), feet, and anyone the camera sees standing on a key:
-        # with the stock camera there are no hands, and a floor piano is for stepping on
+        # with the stock camera there are no hands, and a floor piano is for stepping on. Only
+        # people play (not a rolling ball, a toy or the cat; the mouse plays by clicking), and only
+        # on the keys: the camera sees past the edges of the projection.
         spots = list(getattr(self, "hands", [])) + list(getattr(self, "feet", []))
-        spots += [(p.x, p.y) for p in people if p.cls != POINTER]   # (the mouse plays by clicking)
-        keys = {int(8*x/self.w) for x, y in spots if 0 <= x < self.w}
+        spots += [(p.x, p.y) for p in people if p.cls in PLAYERS]
+        keys = {int(8*x/self.w) for x, y in spots if 0 <= x < self.w and 0 <= y < self.h}
         for i in sorted(keys):
             # A key plays when something arrives on it - not again while someone stays, and not
             # every time a detection jitters back and forth across the line between two keys

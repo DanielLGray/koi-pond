@@ -1,5 +1,29 @@
 # Changelog
 
+## 2.6.1: fixes from a second review
+
+* **`koi-pond scene` and `koi-pond snapshot` could kill the camera on a Pi 4.** They signal the
+  pond with `systemctl kill`, which reaches every process in the service, and the camera process
+  died of the signal (tracking dropped out until it was restarted). Older bug, since 2.0. The
+  signal now goes to the main process only, and the camera process ignores it anyway.
+* **The guided setup could still be killed by the watchdog** while the camera started (the
+  IMX500 can take minutes to load its model the first time) or while calibration ran. The
+  watchdog is now fed from a thread for up to 10 minutes of setup, so a real hang is still caught.
+* **GPU training ran while the analysis was waiting out its failures.** After two failed analyses
+  the third check skipped the analysis but went straight on to training. Training now waits until
+  an analysis of the current pictures has worked.
+* **A ball, a toy, the cat, or someone past the edge of the projection played the piano.** Only
+  people (kids and grown-ups included) on the keys play it now, and hands and feet off the
+  projection don't count.
+* **A setup screen nobody answered came back at every restart**, holding the pond up for a
+  minute each time. Passed by (or tried and failed), it no longer offers itself; Tab, F1, End or
+  `koi-pond setup` still run it.
+* **`koi-pond scene` could say "Switched" before the pond had dealt with it.** The pond now
+  answers each request ("ok" or "refused"), and the command reports that, or says the pond hasn't
+  confirmed yet (starting up, in setup, waiting for the projector).
+* **Photometric dimming took a full picture every frame while the AI Camera had no results yet**
+  (loading its model). It measures once every 2 s whatever the detector is doing.
+
 ## 2.6.0: room setup, sound, new scenes, carpet floors (improve-pond branch)
 
 New on this branch: guided first-run setup (`koi-pond setup`, or Tab, F1, End), calibration

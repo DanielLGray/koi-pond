@@ -94,20 +94,34 @@ write_state() {
 }
 
 # tell the running pond to re-read the scene / mode / teach files
-nudge() { systemctl is-active --quiet "$SERVICE" && sudo systemctl kill -s USR2 "$SERVICE"; }
+# Signal only the pond's main process. `systemctl kill` reaches every process in the service by
+# default, and on a Pi 4 that includes the camera process. (--kill-whom is systemd 252's name for
+# --kill-who; older systemd only knows --kill-who.)
+signal_pond() {
+  sudo systemctl kill --kill-whom=main -s "$1" "$SERVICE" 2>/dev/null ||
+    sudo systemctl kill --kill-who=main -s "$1" "$SERVICE"
+}
+nudge() { systemctl is-active --quiet "$SERVICE" && signal_pond USR2; }
 
 set_scene() {
+  # The running pond answers in $STATE/scene-ack with "<scene> ok" or "<scene> refused" (it takes
+  # one scene change every 15 seconds): report that, not a switch it never made
+  write_state scene-ack ""
   write_state scene "$1"
   if ! nudge; then echo "Will show '$1' when the pond starts."; return; fi
-  # The pond takes one scene change every 15 seconds, and puts back the current scene when it
-  # turns one down: say so, instead of claiming a switch that didn't happen
-  sleep 1
-  if [ "$(cat "$STATE/scene" 2>/dev/null || true)" = "$1" ]; then
-    echo "Switched to: $1"
-  else
-    echo "Not switched: the pond changes scene at most once every 15 seconds. Try again in a moment."
-    return 1
-  fi
+  local ack="" i
+  for i in $(seq 30); do
+    ack=$(cat "$STATE/scene-ack" 2>/dev/null || true)
+    [[ "$ack" == "$1 "* ]] && break
+    sleep 0.1
+  done
+  case "$ack" in
+    "$1 ok") echo "Switched to: $1" ;;
+    "$1 refused")
+      echo "Not switched: the pond changes scene at most once every 15 seconds. Try again in a moment."
+      return 1 ;;
+    *) echo "Asked for '$1', but the pond hasn't confirmed it yet (starting up, in setup, or waiting for the projector)." ;;
+  esac
 }
 
 show_learned() {
@@ -477,7 +491,7 @@ PY
   report) KOI_NICE=1 as_pond_user report "$@" ;;
   snapshot)
     systemctl is-active --quiet "$SERVICE" || { echo "The pond isn't running."; exit 1; }
-    sudo systemctl kill -s USR1 "$SERVICE"
+    signal_pond USR1
     sleep 2
     echo "Saved. Latest snapshots:"
     find "$STATE/logs/snapshots" -type f -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -2 | cut -d' ' -f2-

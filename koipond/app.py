@@ -27,6 +27,7 @@ SCENE_FILE = "scene"  # in the state folder; written by `koi-pond scene <name>`
 
 
 CAMERA_STALL = 90.0
+SETUP_LIMIT_S = 600.0   # the guided setup may block the main loop this long before the watchdog may act
 # Left click moves on to the next scene, except in these, where the click is the point: the piano's
 # keys, and the floor test (which shows where each click lands, to check the mouse)
 CLICK_SCENES = ("piano", "test")
@@ -57,6 +58,34 @@ def apply_edge_fade(surface, fraction):
     b = int(min(w, h) * fraction) + 2
     for area in ((0, 0, w, b), (0, h - b, w, b), (0, b, b, h - 2 * b), (w - b, b, b, h - 2 * b)):
         surface.blit(overlay, area[:2], area)
+
+
+class KeepAlive:
+    """Feed systemd's watchdog from a thread while the main thread does something long and blocking
+    - but only for limit_s, so that a real hang is still caught (the watchdog acts 2 minutes later)."""
+
+    def __init__(self, notifier, status, limit_s, every=5.0):
+        import threading
+
+        self.notifier, self.status, self.limit_s, self.every = notifier, status, float(limit_s), every
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self._feed, name="keepalive", daemon=True)
+
+    def _feed(self):
+        end = time.monotonic() + self.limit_s
+        while time.monotonic() < end:
+            self.notifier.send("WATCHDOG=1", f"STATUS={self.status}")
+            if self.done.wait(self.every):
+                return
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.done.set()
+        self.thread.join(timeout=2)
+        return False
 
 
 class Tint:
@@ -178,6 +207,18 @@ def write_scene_file(state, name):
         (state / SCENE_FILE).write_text(name + "\n")
     except OSError as e:
         log.warning("Couldn't remember the scene choice: %s", e)
+
+
+SCENE_ACK = "scene-ack"   # "<scene> ok|refused": how `koi-pond scene` learns what became of its request
+
+
+def write_scene_ack(state, wanted, ok):
+    try:
+        tmp = state / (SCENE_ACK + ".tmp")
+        tmp.write_text(f"{wanted} {'ok' if ok else 'refused'}\n")
+        tmp.replace(state / SCENE_ACK)
+    except OSError as e:
+        log.warning("Couldn't confirm the scene request: %s", e)
 
 
 class SceneManager:
@@ -451,18 +492,16 @@ def run(args):
             # bonus, not a gate: no camera, nobody pressing a key or a failed calibration must still
             # leave a working pond (a crash here would restart into the same setup, over and over).
             display.close()
-            pinged = [0.0]
-
-            def ping():
-                if time.monotonic() - pinged[0] >= 5.0:
-                    pinged[0] = time.monotonic()
-                    notifier.send("WATCHDOG=1", "STATUS=guided setup")
             try:
-                rms, dots = setup(args, wait=setup_mod.WAIT_S, ping=ping, stop=lambda: not running)
+                # (the watchdog is fed from a thread: opening the camera blocks for as long as the
+                # IMX500 takes to load its model - minutes, the first time - and calibration runs
+                # for half a minute without a break)
+                with KeepAlive(notifier, "guided setup", SETUP_LIMIT_S):
+                    rms, dots = setup(args, wait=setup_mod.WAIT_S, stop=lambda: not running, service=True)
                 dlog.event("setup", ok=True, rms_error_px=round(rms, 2), dots_seen=dots)
             except Exception as e:  # noqa: BLE001 - see above
                 log.warning("Guided setup didn't finish (%s) - starting the pond. "
-                            "Run 'koi-pond setup' to try again.", e)
+                            "Run 'koi-pond setup' (or press Tab, F1, End) to try again.", e)
                 dlog.event("setup", ok=False, error=str(e)[:200])
             if not running:
                 return 0
@@ -701,6 +740,7 @@ def run(args):
                 if wanted:
                     if not scenes.switch(wanted, "request") and wanted != scenes.scene.name:
                         write_scene_file(state, scenes.scene.name)
+                    write_scene_ack(state, wanted, scenes.scene.name == wanted)
                 mode = people_mod.read_mode(state)
                 if mode:
                     set_mode(mode, "request")
@@ -1024,9 +1064,9 @@ def calibrate(args):
     return 0
 
 
-def setup(args, wait=None, ping=None, stop=None):
+def setup(args, wait=None, stop=None, service=False):
     """The guided setup: `koi-pond setup` (waits for a key for as long as it takes), or the service
-    at start-up (wait/ping/stop given; returns (rms, dots), raises if it didn't finish)."""
+    at start-up (service=True: returns (rms, dots), raises if it didn't finish)."""
     cfg = config_mod.load(args.config)
     from .ui import set_font_bold
     set_font_bold(cfg["display"].get("font_bold", False))
@@ -1041,15 +1081,15 @@ def setup(args, wait=None, ping=None, stop=None):
         display = Display(size, windowed=getattr(args, "windowed", False),
                           flip_x=cfg["display"]["flip_x"], flip_y=cfg["display"]["flip_y"])
         try:
-            rms, dots = setup_mod.run(display, rig, state, cal, text, wait=wait, ping=ping, stop=stop)
+            rms, dots = setup_mod.run(display, rig, state, cal, text, wait=wait, stop=stop)
         finally:
             display.close()
     finally:
         rig.close()
-    if ping is None:
-        print(f"Setup complete: {dots}/12 dots, RMS error {rms:.1f}px")
-        return 0
-    return rms, dots
+    if service:
+        return rms, dots
+    print(f"Setup complete: {dots}/12 dots, RMS error {rms:.1f}px")
+    return 0
 
 
 def weather_check(args):

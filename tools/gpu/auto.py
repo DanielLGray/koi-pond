@@ -46,7 +46,7 @@ def cycle(data):
                 and 0 <= time.time() - at < RETRY_AFTER_S:
             print(f"{script} failed {times} times in a row: next try in "
                   f"{round((RETRY_AFTER_S - (time.time() - at)) / 60)} min", flush=True)
-            return
+            return "waiting"
         start = time.monotonic()
         try:
             subprocess.run([sys.executable, str(Path(__file__).with_name(script)), str(data),
@@ -56,7 +56,7 @@ def cycle(data):
                 done["waiting_for_labels"] = names
                 save()
                 record(stage, "waiting_for_labels")
-                return
+                return "waiting"
             record(stage, "failed", round(time.monotonic()-start))
             done["failed"] = {**failed, script: {"at": time.time(), "times": (times if isinstance(times, int) else 0) + 1}}
             save()
@@ -67,9 +67,14 @@ def cycle(data):
         failed.pop(script, None)
         done["failed"] = failed
         save()
+        return "ok"
 
     if names and names != done.get("analyze.py"):
-        run("analyze.py", "--quiet")
+        if run("analyze.py", "--quiet") != "ok":
+            # (analysis is waiting out its failures: training checks the same pictures with the
+            # same GPU, so it waits too - until an analysis of the current pictures has worked)
+            print("Training waits for the analysis to work again", flush=True)
+            return
     fresh = len(set(names).difference(done.get("train.py", [])))
     print(f"{len(names)} lit pictures, {fresh} new since training", flush=True)
     if names == done.get("waiting_for_labels"):
