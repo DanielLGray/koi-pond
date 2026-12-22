@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.8.1: setup shows that it's working; left click leaves the piano
+
+* **Setup and calibration looked stuck.** The projector went blank while the AI Camera loaded its
+  model (minutes, the first time). Now the picture comes on first and shows "Starting the camera"
+  with dots going round and the time so far. Calibration shows "Dot 5 of 12" and a progress bar
+  between dots, and focus shows the time left. Each step is in `koi-pond logs`.
+* **A camera that stops can't hang setup.** Calibration gives up after 10 seconds without a
+  picture and says to check the cable. A camera that hasn't started after 5 minutes is let go, the
+  pond starts, and setup waits to be asked again (Tab, F1, End or `koi-pond setup`) instead of
+  holding up every restart.
+* **Left click in the piano played a key instead of moving on.** It now moves to the next scene,
+  like everywhere but the floor test and the toddler scenes. Right click, the keyboard and feet
+  play the keys.
+
 ## 2.8.0: radar, light sensor and smart plug
 
 All optional, each in its own thread (a missing or slow one never holds up the picture), and

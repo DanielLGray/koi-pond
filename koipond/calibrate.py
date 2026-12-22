@@ -5,7 +5,10 @@ each dot; a homography maps camera pixels to pond pixels from then on.
 """
 from __future__ import annotations
 
+import inspect
 import logging
+import math
+import threading
 import time
 
 import numpy as np
@@ -19,8 +22,31 @@ class CalibrationError(RuntimeError):
     pass
 
 
+FRAME_TIMEOUT = 10.0    # seconds without a camera frame: the camera has stopped
+CAMERA_START_S = 300.0  # the AI Camera's first model load can take a few minutes; longer is a fault
+STOPPED = "The camera stopped sending pictures. Check its cable, then restart the pond."
+
+
+def _timed(fn):
+    """Call a camera method with a frame timeout when it takes one: CalibrationError if the camera
+    has stopped, instead of waiting for ever."""
+    try:
+        takes = "timeout" in inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        takes = False
+    try:
+        return fn(timeout=FRAME_TIMEOUT) if takes else fn()
+    except TimeoutError:
+        log.error("No picture from the camera for %.0f s", FRAME_TIMEOUT)
+        raise CalibrationError(STOPPED) from None
+
+
+def _gray(rig):
+    return _timed(rig.gray)
+
+
 def _grab(rig, n=2):
-    return np.mean([rig.gray().astype(np.float32) for _ in range(n)], axis=0)
+    return np.mean([_gray(rig).astype(np.float32) for _ in range(n)], axis=0)
 
 
 def _wait(display, rig, seconds):
@@ -28,7 +54,90 @@ def _wait(display, rig, seconds):
     end = time.monotonic() + seconds
     while time.monotonic() < end:
         display.pg.event.pump()
-        rig.gray()
+        _gray(rig)
+
+
+def busy(display, say, title, detail="", t=None, progress=None, bg=(8, 22, 30)):
+    """A "still working" screen: a title, a line of detail, dots going round, and a progress bar
+    when there's a count to show. Drawn and shown at once."""
+    pg, canvas = display.pg, display.canvas
+    W, H = display.size
+    t = time.monotonic() if t is None else t
+    canvas.fill(bg)
+    u = min(W, H) / 540
+    say(canvas, title, (W // 2, H // 2 - 70 * u), 34)
+    if detail:
+        say(canvas, detail, (W // 2, H // 2 - 28 * u), 22, (170, 200, 205))
+    for i in range(10):            # dots going round: they keep moving while it works
+        a = t * 4.0 + i * math.tau / 10
+        k = (i + 1) / 10
+        pg.draw.circle(canvas, (int(90 + 150 * k), int(120 + 120 * k), int(130 + 110 * k)),
+                       (W // 2 + math.cos(a) * 30 * u, H // 2 + 40 * u + math.sin(a) * 30 * u),
+                       max(2, int((2 + 4 * k) * u)))
+    if progress is not None:
+        bw, bh = W * 0.5, max(6, int(10 * u))
+        x0, y0 = (W - bw) / 2, H // 2 + 95 * u
+        pg.draw.rect(canvas, (60, 80, 88), (x0, y0, bw, bh), border_radius=bh // 2)
+        pg.draw.rect(canvas, (120, 220, 200), (x0, y0, bw * max(0.0, min(1.0, progress)), bh),
+                     border_radius=bh // 2)
+    display.present()
+
+
+def _close(opened):
+    """Close what an opener gave back: a rig, or open_rig's (rig, use_ai)."""
+    rig = opened[0] if isinstance(opened, tuple) else opened
+    try:
+        rig.close()
+    except Exception:  # noqa: BLE001 - best effort
+        log.debug("closing an abandoned camera failed", exc_info=True)
+
+
+def start_camera(display, say, opener, limit_s=CAMERA_START_S, stop=None):
+    """Open the camera in a thread while the projector shows that it's working. The AI Camera loads
+    its model while starting - minutes, the first time - and until now the floor just went blank.
+    stop: returns True to give up (the service is stopping)."""
+    box = {}
+    lock = threading.Lock()
+
+    def go():
+        try:
+            rig = opener()
+        except BaseException as e:  # noqa: BLE001 - handed to the main thread below
+            box["error"] = e
+            return
+        with lock:
+            if box.get("gave_up"):   # nobody is waiting for it any more: let the camera go
+                _close(rig)
+            else:
+                box["rig"] = rig
+
+    th = threading.Thread(target=go, name="camera-start", daemon=True)
+    th.start()
+    t0 = time.monotonic()
+    log.info("Starting the camera (the AI Camera's first model load can take a few minutes)")
+    def give_up(why):
+        with lock:
+            box["gave_up"] = True
+            rig = box.pop("rig", None)
+        if rig is not None:
+            _close(rig)
+        raise CalibrationError(why)
+
+    while th.is_alive():
+        took = time.monotonic() - t0
+        if stop and stop():
+            give_up("stopped while the camera was starting")
+        if took > limit_s:
+            give_up(f"The camera didn't start within {limit_s / 60:.0f} minutes. "
+                    "Check its cable, then restart the pond.")
+        display.pg.event.pump()
+        busy(display, say, "Starting the camera",
+             f"Loading the AI Camera's model - the first time can take a few minutes ({int(took) // 60}:{int(took) % 60:02d})")
+        th.join(1 / 15)
+    if "error" in box:
+        raise box["error"]
+    log.info("Camera ready after %.0f s", time.monotonic() - t0)
+    return box["rig"]
 
 
 def find_dot(diff, min_peak=20.0):
@@ -91,18 +200,19 @@ def run(display, rig, out_path, text=None, color=False):
         display.present()
 
     log.info("Calibrating: settling exposure")
-    show(lambda: say(canvas, "Calibrating - keep the floor clear", (W // 2, H // 2), 34), bg=(GREY, GREY, GREY))
+    show(lambda: say(canvas, "Lining the camera up with the picture - keep the floor clear",
+                     (W // 2, H // 2), 34), bg=(GREY, GREY, GREY))
     _wait(display, rig, 2.5)
-    rig.lock_exposure()
+    _timed(rig.lock_exposure)
     try:
         show(bg=(GREY, GREY, GREY))
         _wait(display, rig, 0.6)
         grey = _grab(rig, 3)
-        lit = rig.rgb_sample() if color else None
+        lit = _timed(rig.rgb_sample) if color else None
         show()
         _wait(display, rig, 1.0)
         ref = _grab(rig, 3)
-        gain = neutral_gain(lit, rig.rgb_sample()) if color else None
+        gain = neutral_gain(lit, _timed(rig.rgb_sample)) if color else None
         contrast = estimate_contrast(grey, ref)
         log.info("Projector contrast on this floor: %s (%s)",
                  f"{contrast:.0f}:1" if contrast else "?", contrast_verdict(contrast))
@@ -113,6 +223,12 @@ def run(display, rig, out_path, text=None, color=False):
         radius = max(16, int(min(W, H) * 0.045))  # big enough to stand out on a dark, grainy floor
         found, results, dots = [], [], []
         for k, (tx, ty) in enumerate(targets):
+            # Between dots, a moment of "dot 5 of 12" so it's plain that it's working. (Not while the
+            # camera looks: the frames are drained before each grab, so this never reaches a picture.)
+            busy(display, say, "Lining up the camera", f"Dot {k + 1} of {len(targets)} - keep the floor clear",
+                 progress=k / len(targets), bg=(0, 0, 0))
+            _wait(display, rig, 0.35)
+
             def draw_dot(tx=tx, ty=ty):
                 for (px, py), ok in results:
                     pg.draw.circle(canvas, (0, 140, 60) if ok else (150, 30, 30), (px, py), 6)
@@ -207,7 +323,8 @@ def focus(display, rig, say, seconds=30, ping=None, stop=None):
     width, height = display.size
     canvas = display.canvas
     start = time.monotonic()
-    best = 0
+    best = score = 0.0
+    log.info("Focus: %d s with the checkerboard", seconds)
     while time.monotonic() - start < seconds:
         if ping:
             ping()
@@ -219,13 +336,15 @@ def focus(display, rig, say, seconds=30, ping=None, stop=None):
             for j in range(8):
                 if (i+j) % 2:
                     canvas.fill((235, 235, 235), (width*(i+1)//16, height*(j+2)//11, width//16, height//11))
-        say(canvas, f"Turn camera focus ring slowly. Keep highest score {best:.1f}", (width//2, 30), 24)
+        left = max(0, int(seconds - (time.monotonic() - start)) + 1)
+        say(canvas, f"Focus: turn the camera's focus ring slowly. Score {score:.1f}, best {best:.1f} - {left} s left",
+            (width//2, 30), 24)
         display.present()
         frame = _grab(rig, 3)
         edges = np.diff(frame, axis=1)
         score = float(np.percentile(abs(edges), 99))
         best = max(best, score)
-        print(f"Focus {score:.1f}  best {best:.1f}", flush=True)
+    log.info("Focus: best score %.1f", best)
 
 
 def neutral_gain(lit, dark):

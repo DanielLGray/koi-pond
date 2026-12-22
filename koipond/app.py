@@ -28,10 +28,10 @@ SCENE_FILE = "scene"  # in the state folder; written by `koi-pond scene <name>`
 
 CAMERA_STALL = 90.0
 SETUP_LIMIT_S = 600.0   # the guided setup may block the main loop this long before the watchdog may act
-# Left click moves on to the next scene, except in these, where the click is the point: the piano's
-# keys, the floor test (which shows where each click lands, to check the mouse), and the toddler
-# scenes (pop, bonk, paint...)
-CLICK_SCENES = ("piano", "test", "bubblewrap", "followme", "colorpop", "fireflies", "paint", "lava", "moles")
+# Left click moves on to the next scene, except in these, where the click is the point: the floor
+# test (which shows where each click lands, to check the mouse) and the toddler scenes (pop, bonk,
+# paint...). The piano isn't one: left click moves on there too (right click, keys and feet play it).
+CLICK_SCENES = ("test", "bubblewrap", "followme", "colorpop", "fireflies", "paint", "lava", "moles")
 _EDGE_CACHE = {}
 
 
@@ -1109,20 +1109,23 @@ def calibrate(args):
     state = config_mod.state_dir()
     out = state / CALIBRATION_FILE
     dlog = datalog.DataLog(cfg["datalog"], state / "logs")
-    rig, use_ai = open_rig(cc)
+    # The projector first, so it can show the camera starting (minutes, the first time on the AI
+    # Camera) instead of going blank and looking stuck.
+    display = Display(size, windowed=args.windowed, flip_x=dc["flip_x"], flip_y=dc["flip_y"])
+    rig, use_ai = None, False
     try:
-        display = Display(size, windowed=args.windowed, flip_x=dc["flip_x"], flip_y=dc["flip_y"])
         try:
+            rig, use_ai = cal.start_camera(display, text, lambda: open_rig(cc))
             if args.focus:
                 cal.focus(display, rig, text)
             rms, n = cal.run(display, rig, out, text=text, color=args.color)
         except cal.CalibrationError as e:
             dlog.event("calibration", ok=False, error=str(e), ai=use_ai)
             raise
-        finally:
-            display.close()
     finally:
-        rig.close()
+        display.close()
+        if rig is not None:
+            rig.close()
         dlog.close()  # flushes the failure event too
     dlog = datalog.DataLog(cfg["datalog"], state / "logs")
     dlog.event("calibration", ok=True, ai=use_ai, **(_calibration_info(out) or {}))
@@ -1145,16 +1148,25 @@ def setup(args, wait=None, stop=None, service=False):
     from . import calibrate as cal
     from .camera import open_rig
     from .display import Display
-    rig, _ = open_rig(cfg["camera"])
+    # The projector first: it shows the camera starting (minutes, the first time on the AI Camera)
+    # rather than going blank while the model loads, which looked like setup had got stuck.
+    display = Display(size, windowed=getattr(args, "windowed", False),
+                      flip_x=cfg["display"]["flip_x"], flip_y=cfg["display"]["flip_y"])
+    rig = None
     try:
-        display = Display(size, windowed=getattr(args, "windowed", False),
-                          flip_x=cfg["display"]["flip_x"], flip_y=cfg["display"]["flip_y"])
         try:
-            rms, dots = setup_mod.run(display, rig, state, cal, text, wait=wait, stop=stop)
-        finally:
-            display.close()
+            rig, _ = cal.start_camera(display, text, lambda: open_rig(cfg["camera"]), stop=stop)
+        except cal.CalibrationError as e:
+            if not (stop and stop()):
+                # A camera that won't start shouldn't hold up every restart for minutes: setup waits
+                # for a grown-up's Tab, F1 or End (or `koi-pond setup`) from now on.
+                setup_mod.dismiss(state, e)
+            raise
+        rms, dots = setup_mod.run(display, rig, state, cal, text, wait=wait, stop=stop)
     finally:
-        rig.close()
+        display.close()
+        if rig is not None:
+            rig.close()
     if service:
         return rms, dots
     print(f"Setup complete: {dots}/12 dots, RMS error {rms:.1f}px")

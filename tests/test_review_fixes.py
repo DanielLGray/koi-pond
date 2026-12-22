@@ -134,8 +134,36 @@ def test_setup_keys_need_tab_f1_end_on_their_own():
 
 
 # ------------------------------------------------------------------ left click, piano
-def test_left_click_keeps_piano_keys_and_floor_test_marks():
-    assert "piano" in app.CLICK_SCENES and "test" in app.CLICK_SCENES
+def test_left_click_moves_on_from_the_piano_but_keeps_floor_test_marks():
+    assert "piano" not in app.CLICK_SCENES and "test" in app.CLICK_SCENES
+
+
+def test_in_the_piano_left_click_changes_scene_and_right_click_plays(tmp_path, monkeypatch):
+    """Left click in the piano played a key instead of moving on to the next scene."""
+    monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
+    writes, played = [], []
+    monkeypatch.setattr(app, "write_scene_file", lambda state, name: writes.append(name))
+    from koipond.scenes.piano import Piano
+    real_poke = Piano.poke
+    monkeypatch.setattr(Piano, "poke", lambda self, x, y: (played.append((x, y)), real_poke(self, x, y)))
+    real = pygame.event.get
+    n = [0]
+
+    def fake():
+        out = list(real())
+        n[0] += 1
+        if n[0] == 10:      # a right click plays the key under it
+            out.append(pygame.event.Event(pygame.MOUSEBUTTONDOWN, pos=(100, 300), button=3))
+            out.append(pygame.event.Event(pygame.MOUSEBUTTONUP, pos=(100, 300), button=3))
+        if n[0] == 20:      # a left click moves on
+            out.append(pygame.event.Event(pygame.MOUSEBUTTONDOWN, pos=(400, 300), button=1))
+            out.append(pygame.event.Event(pygame.MOUSEBUTTONUP, pos=(400, 300), button=1))
+        return out
+    monkeypatch.setattr(pygame.event, "get", fake)
+    args = _run_args(no_camera=True, demo=True, windowed=False, frames=40, scene="piano")
+    assert app.run(args) == 0
+    assert len(played) == 1, "only the right click plays"
+    assert writes and writes[-1] != "piano", "left click moved on to the next scene"
 
 
 def test_piano_plays_when_someone_steps_on_a_key_once_not_on_jitter():

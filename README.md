@@ -60,9 +60,9 @@ and the koi come to it, cars steer round it, it pops bubbles, and it can pick up
 | `bowling` | pick up the ball; drag toward the pins and let go to bowl | a fresh rack of pins | steer a rolling ball |
 
 A left click also moves on to the next scene, at most once every 15 seconds (a shrinking bar shows
-the wait). While that bar is showing, left click does what the table says. In `piano`, the floor test
-and the toddler scenes, left click always plays instead (plays a key, marks the spot, pops, bonks,
-paints...).
+the wait). While that bar is showing, left click does what the table says. In `piano`, right click
+plays the key under the pointer. In the floor test and the toddler scenes, left click always plays
+instead (marks the spot, pops, bonks, paints...).
 
 Hold the **wheel button** for a second to move to the next scene (at most every 5 seconds; set
 `input.mouse_next_scene = false` if small hands keep finding it). Pair a Bluetooth mouse with

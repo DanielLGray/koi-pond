@@ -91,20 +91,39 @@ class CameraRig:
         self.size = tuple(self.picam2.camera_configuration()["main"]["size"])
         log.info("Camera started: %s %s", self.size, "IMX500 AI" if use_ai else "motion")
 
-    def gray(self):
-        w, h = self.size
-        return self.picam2.capture_array("main")[:h, :w]
+    @staticmethod
+    def _within(start, timeout):
+        """Finish a capture started with wait=False, but give up after `timeout` seconds: a camera
+        that has stopped sending frames would otherwise wait for ever (and calibration would just
+        sit there, looking stuck)."""
+        import concurrent.futures
+        job = start()
+        try:
+            return job.get_result(timeout=timeout)
+        except concurrent.futures.TimeoutError:        # (the same as TimeoutError from Python 3.11)
+            raise TimeoutError(f"no camera frame for {timeout:.0f} s") from None
 
-    def rgb_sample(self):
+    def gray(self, timeout=None):
+        w, h = self.size
+        if timeout is None:
+            return self.picam2.capture_array("main")[:h, :w]
+        return self._within(lambda: self.picam2.capture_array("main", wait=False), timeout)[:h, :w]
+
+    def rgb_sample(self, timeout=None):
         """One RGB sample per chroma cell of the YUV420 preview."""
         w, h = self.size
-        buf = self.picam2.capture_array("main")
+        if timeout is None:
+            buf = self.picam2.capture_array("main")
+        else:
+            buf = self._within(lambda: self.picam2.capture_array("main", wait=False), timeout)
         y = buf[:h:2, :w:2].astype(float)
         u, v = buf[h:].reshape(2, h//2, -1)[:, :, :w//2].astype(float) - 128
         return np.stack([y+1.402*v, y-.344*u-.714*v, y+1.772*u], axis=2)
 
-    def metadata(self):
-        return self.picam2.capture_metadata()
+    def metadata(self, timeout=None):
+        if timeout is None:
+            return self.picam2.capture_metadata()
+        return self._within(lambda: self.picam2.capture_metadata(wait=False), timeout)
 
     def metadata_and_gray(self):
         """Metadata and image from the same frame (for snapshots with matching boxes)."""
@@ -115,8 +134,8 @@ class CameraRig:
         finally:
             req.release()
 
-    def lock_exposure(self):
-        md = self.metadata()
+    def lock_exposure(self, timeout=None):
+        md = self.metadata(timeout)
         self.picam2.set_controls({"AeEnable": False,
                                   "ExposureTime": int(md.get("ExposureTime", 20000)),
                                   "AnalogueGain": float(md.get("AnalogueGain", 2.0))})
