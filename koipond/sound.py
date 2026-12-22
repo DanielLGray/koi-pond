@@ -79,6 +79,7 @@ class Sound:
     def __init__(self, config):
         self.mic = self.track = self.scene = None
         self.level = self.last = self.clips = 0
+        self.damp = 1.0         # on top of the volume setting: calm mode turns it down, quiet to 0
         self.music = {}
         self.effects = {}
         self.configure(config)
@@ -118,7 +119,7 @@ class Sound:
             except pygame.error as exc:
                 logging.warning("Audio unavailable: %s", exc)
         for sample in (*self.music.values(), *self.effects.values()):
-            sample.set_volume(self.volume)
+            sample.set_volume(self.volume * self.damp)
 
     def measure(self, data, frames, timestamp, status):
         self.clips += int(np.abs(data).max() >= .99)
@@ -134,6 +135,18 @@ class Sound:
             if self.track:
                 self.track.play(-1, fade_ms=450)
         return self.level if time.monotonic()-self.last < .5 else 0
+
+    def set_damp(self, v):
+        """Calm mode and quiet: a share of the volume setting (1 = as set)."""
+        v = max(0.0, min(1.0, float(v)))
+        if v != self.damp:
+            self.damp = v
+            for sample in (*self.music.values(), *self.effects.values()):
+                sample.set_volume(self.volume * v)
+
+    @property
+    def playing_volume(self):
+        return self.volume * self.damp
 
     def effect(self, name, volume=1.0):
         sound = self.effects.get(name)

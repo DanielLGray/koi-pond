@@ -14,7 +14,7 @@ import time
 
 import numpy as np
 
-from .geometry import Mapper, apply, find_homography, homography_problem, reprojection_errors
+from .geometry import Mapper, find_homography, fit_lens, homography_problem, reprojection_errors, undistort
 
 log = logging.getLogger("koipond.calibrate")
 
@@ -412,13 +412,22 @@ def run(display, rig, out_path, text=None, color=False):
             except ValueError as e:
                 fail(str(e))
             errs = np.array(reprojection_errors(Hm, cam, pond))
+    # The lens bends straight lines a little: with enough dots, straighten them out too (and keep
+    # the bend only when it clearly fits better)
+    k1, Hk, rms_k = fit_lens(cam, pond, rig.size)
+    if k1:
+        rms0 = float(np.sqrt((errs ** 2).mean()))
+        log.info("Lens correction %+.3f: error %.1f px -> %.1f px", k1, rms0, rms_k)
+        Hm = Hk
+        ux, uy = undistort(cam[:, 0], cam[:, 1], k1, rig.size)
+        errs = np.array(reprojection_errors(Hm, np.column_stack([ux, uy]), pond))
     why = homography_problem(Hm, rig.size, (W, H))
     if why:
         fail(why)
     rms = float(np.sqrt((errs ** 2).mean()))
     if rms > .025 * min(W, H):
         fail(f"the remaining error is {rms:.1f}px")
-    mapper = Mapper(rig.size, (W, H), Hm)
+    mapper = Mapper(rig.size, (W, H), Hm, k1)
     from .alignment import regional_gain
     grid = regional_gain(grey, ref, mapper) if color else None
     mapper.save(out_path, {"flip": list(getattr(display, "flip", (False, False))), "grid": grid,
@@ -430,7 +439,7 @@ def run(display, rig, out_path, text=None, color=False):
     cw, ch = rig.size
     edge = [(x, 0) for x in np.linspace(0, cw, 20)] + [(cw, y) for y in np.linspace(0, ch, 15)] + \
            [(x, ch) for x in np.linspace(cw, 0, 20)] + [(0, y) for y in np.linspace(ch, 0, 15)]
-    outline = [apply(mapper.H, x, y) for x, y in edge]
+    outline = [mapper.to_pond(x, y) for x, y in edge]
 
     def draw_result():
         pg.draw.lines(canvas, (0, 220, 255), True, outline, 3)

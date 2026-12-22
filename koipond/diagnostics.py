@@ -10,7 +10,8 @@ from pathlib import Path
 
 from . import __version__, stats
 
-EVENTS = ("camera_stall", "camera_process_exit", "no_display", "previous_session_unclean", "camera_moved")
+EVENTS = ("camera_stall", "camera_process_exit", "no_display", "previous_session_unclean", "camera_moved",
+          "keystone", "lidar_mapped", "calm_mode")
 ALIGN = ("align_ok", "align_realigned", "align_failed", "align_stopped")   # aligncheck.py's checks
 SENSORS = ("touch", "hand", "foot", "shake", "noir")
 GPU_STAGES = ("pull", "analysis", "training", "cycle")

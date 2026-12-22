@@ -18,6 +18,11 @@ Someone stepping onto the floor stops the check at once and the picture comes st
 
 A camera that is knocked during play is handled in the camera itself (camera.ShiftWatch): it
 follows the move at once from the room around the picture, then asks for a check here to confirm.
+
+The dots also time the projector. While the check runs the camera sends a small picture of every
+frame with the moment it was taken; the time from a dot being handed to the projector to the
+camera seeing it light up is how far behind the picture on the floor is. The pond draws people
+that much further along their way (tracker.PeopleTracker.predict).
 """
 from __future__ import annotations
 
@@ -54,6 +59,7 @@ class AlignCheck:
         self.failures = 0
         self.run = None
         self.last = None       # the last result (for status and tests)
+        self.lags = []         # this check's projector timings (s)
 
     @property
     def active(self):
@@ -83,11 +89,23 @@ class AlignCheck:
     def start(self, now):
         log.info("Alignment check: the floor has been empty - showing %d dots", len(self.targets))
         self.link.hold_exposure(True)
-        self.run = {"phase": "settle", "t": now, "rid": None, "ref": None, "i": 0, "seen": []}
+        self._timing(True)
+        self.lags = []
+        self.run = {"phase": "settle", "t": now, "rid": None, "ref": None, "i": 0, "seen": [],
+                    "drawn": None, "shown": None, "frames": []}
+
+    def _timing(self, on):
+        fn = getattr(self.link, "time_frames", None)
+        if fn:
+            fn(on)
 
     def _finish(self, now, result):
         self.link.hold_exposure(False)
+        self._timing(False)
         self.run = None
+        if len(self.lags) >= 4 and not result.get("aborted"):
+            result["display_lag_ms"] = round(1000 * float(np.median(self.lags)), 1)
+            result["lag_samples"] = len(self.lags)
         self.soon = False
         result["t"] = time.time()
         self.last = result
@@ -113,6 +131,10 @@ class AlignCheck:
             return None
         if people:
             return self.abort(now, "someone came onto the floor")
+        take = getattr(self.shared, "take_lag_frames", None)
+        if take:
+            r["frames"].extend(take())
+            del r["frames"][:-60]
         if r["rid"] is not None:                      # waiting for a picture
             gray = self.shared.take_check_frame(r["rid"])
             if gray is None:
@@ -128,8 +150,12 @@ class AlignCheck:
                 from .calibrate import find_dot
                 pos, peak = find_dot(np.clip(img - r["ref"], 0, None), min_peak=15.0)
                 r["seen"].append((pos, self.targets[r["i"]], round(float(peak))))
+                lag = self._lag(r, pos)
+                if lag is not None:
+                    self.lags.append(lag)
                 r["i"] += 1
                 r["t"] = now
+                r["drawn"] = r["shown"] = None      # (the pictures are kept: they're the next dot's "before")
                 if r["i"] >= len(self.targets):
                     return self._finish(now, self._evaluate(r["seen"]))
             return None
@@ -148,6 +174,62 @@ class AlignCheck:
         canvas.fill((0, 0, 0))
         if r["phase"] == "dot" and r["i"] < len(self.targets):
             pygame.draw.circle(canvas, (255, 255, 255), [int(v) for v in self.targets[r["i"]]], self.radius)
+            if r["drawn"] is None:
+                r["drawn"] = r["i"]
+
+    def presented(self, t):
+        """The app has just handed a frame to the projector (time.monotonic()). The first one with
+        the current dot on it starts that dot's clock."""
+        r = self.run
+        if r is not None and r["phase"] == "dot" and r["drawn"] == r["i"] and r["shown"] is None:
+            r["shown"] = t
+
+    # ------------------------------------------------------------------ how late the projector is
+    def _lag(self, r, pos):
+        """Seconds from handing dot i to the projector to it lighting up on the floor, from the
+        small pictures the camera sent around then (each with when it was taken), or None."""
+        shown, frames = r["shown"], sorted(r["frames"], key=lambda f: f[1])
+        if shown is None or len(frames) < 4:
+            return None
+        if pos is not None:
+            cx, cy = pos
+        else:
+            return None                    # (not seen at all: nothing to time)
+        small = frames[0][0]
+        sh, sw = small.shape[:2]
+        fh, fw = self.mapper.cam_size[1], self.mapper.cam_size[0]
+        kx, ky = sw / float(fw), sh / float(fh)
+        x, y = int(round(cx * kx)), int(round(cy * ky))
+        rad = 2
+        if not (rad <= x < sw - rad and rad <= y < sh - rad):
+            return None
+        stamps = [f[1] for f in frames]
+        gaps = np.diff(stamps)
+        period = float(np.median(gaps)) if len(gaps) else 1 / 30
+        readout = 0.8 * period              # rolling shutter: lower rows are read later
+        mids, levels = [], []
+        for img, stamp, exposure in frames:
+            patch = np.asarray(img[y - rad:y + rad + 1, x - rad:x + rad + 1], dtype=np.float32)
+            levels.append(float(patch.mean()))
+            mids.append(stamp + exposure / 2.0 + (cy / fh) * readout)
+        levels = np.array(levels)
+        before = levels[[i for i, m in enumerate(mids) if shown - 0.4 < m < shown]]
+        if not len(before):
+            return None
+        base = float(np.median(before))
+        lv = levels - base
+        top = float(lv.max())
+        if top < 8.0:
+            return None
+        half = 0.5 * top
+        for i in range(1, len(lv)):
+            if lv[i] >= half and mids[i] > shown - 0.02:
+                a, b = lv[i - 1], lv[i]
+                f = (half - a) / (b - a) if b > a else 1.0
+                t50 = mids[i - 1] + f * (mids[i] - mids[i - 1])
+                lag = t50 - shown
+                return lag if 0.0 <= lag <= 0.5 else None
+        return None
 
     # ------------------------------------------------------------------ verdict
     def _evaluate(self, seen):
@@ -160,6 +242,9 @@ class AlignCheck:
             return dict(res, ok=False, why=f"saw only {len(found)} of {len(seen)} dots")
         cam = np.array([f[0] for f in found], dtype=np.float64)
         pond = np.array([f[1] for f in found], dtype=np.float64)
+        # (through the lens correction: the mapping works on straightened camera pixels)
+        ux, uy = self.mapper.undistort(cam[:, 0], cam[:, 1])
+        cam = np.column_stack([ux, uy])
         errs = np.array([np.hypot(*np.subtract(apply(self.mapper.H, *c), t)) for c, t in zip(cam, pond)])
         med = float(np.median(errs))
         tol = float(self.cfg.get("tolerance", 0.015)) * min(W, H)

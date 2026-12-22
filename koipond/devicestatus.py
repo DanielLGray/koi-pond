@@ -1,4 +1,4 @@
-"""`koi-pond devices [--watch]`: what the radar, light sensor and smart plug say right now.
+"""`koi-pond devices [--watch]`: what the radar, lidar, light sensor and smart plug say right now.
 
 The running pond writes $STATE/devices.json every 2 seconds. --watch keeps it on screen, which is
 how to read off the radar's coordinates of the floor test's corners for radar.floor: stand on each
@@ -26,6 +26,15 @@ def describe(data, now=None):
         lines.append(f"Radar ({r.get('port') or 'no port'}): {state}, {r.get('frames', 0)} frames")
         for i, t in enumerate(r.get("targets") or [], 1):
             lines.append(f"  person {i}: x {t['x_mm']:+5d} mm, y {t['y_mm']:5d} mm, moving {t['speed_cm_s']:+4d} cm/s")
+    ld = data.get("lidar")
+    if ld is not None:
+        mapped = {"config": "placed by lidar.floor", "learned": "knows where the picture is"}.get(
+            ld.get("mapped"), f"learning where the picture is ({ld.get('pairs', 0)} sightings so far)")
+        state = ld.get("error") or f"{len(ld.get('legs') or [])} leg(s), {mapped}"
+        lines.append(f"Lidar ({ld.get('model') or 'no lidar'} on {ld.get('port') or 'no port'}): {state}, "
+                     f"{ld.get('sweeps', 0)} sweeps")
+        for i, leg in enumerate(ld.get("legs") or [], 1):
+            lines.append(f"  leg {i}: x {leg['x_mm']:+5d} mm, y {leg['y_mm']:5d} mm")
     li = data.get("light")
     if li is not None:
         lux = li.get("lux")
@@ -43,7 +52,7 @@ def describe(data, now=None):
             state = ("on" if pl["on"] else "off") + ("" if watts is None else f", {watts:g} W")
         lines.append(f"Smart plug: {state}" + (" (switches off for the night)" if pl.get("night_off") else ""))
     if len(lines) == (1 if age > 10 else 0):
-        lines.append("No radar, light sensor or smart plug is turned on (see docs/ROOM.md).")
+        lines.append("No radar, lidar, light sensor or smart plug is turned on (see docs/ROOM.md).")
     return "\n".join(lines)
 
 
@@ -56,7 +65,7 @@ def main(argv=None):
         try:
             text = describe(json.loads(path.read_text()))
         except (OSError, ValueError):
-            text = "No device status yet: turn on radar, light or plug in the config and restart the pond."
+            text = "No device status yet: turn on radar, lidar, light or plug in the config and restart the pond."
         if args.watch:
             sys.stdout.write("\033[2J\033[H" + text + "\n")
             sys.stdout.flush()

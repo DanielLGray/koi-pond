@@ -373,16 +373,29 @@ class FeetLocator:
         return self._pose
 
     def locate(self, cx, cy, bw, bh, cls):
+        return self.measure(cx, cy, bw, bh, cls)[:2]
+
+    def measure(self, cx, cy, bw, bh, cls):
+        """(x, y, height_m): where it stands (pond pixels), and how tall it is (metres; 0 when the
+        picture can't tell - right under the camera, a box cut off by the edge of the picture)."""
         if not self.cfg.get("feet_fix", True) or not self.mapper.calibrated or cls == HAND:
-            return self.mapper.to_pond(cx, cy)      # (a hand isn't on the floor: its middle is the best guess)
+            return (*self.mapper.to_pond(cx, cy), 0.0)  # (a hand isn't on the floor: its middle is the best guess)
         if self.cfg.get("mount", "auto") == "wall":
-            return self.mapper.to_pond(cx, cy + (0.5 - self.WALL_INSET) * bh)
+            return (*self.mapper.to_pond(cx, cy + (0.5 - self.WALL_INSET) * bh), 0.0)
         pose = self.pose()
         if not pose:
-            return self.mapper.to_pond(cx, cy)
-        from .geometry import foot_point
+            return (*self.mapper.to_pond(cx, cy), 0.0)
+        from .geometry import foot_point, standing_height, undistort_box
         per_m = pose["height"] / max(0.5, float(self.cfg.get("height_m", 2.4)))
-        return foot_point(self.mapper.H, pose, (cx, cy, bw, bh), FOOT_IN_M.get(cls, OTHER_FOOT_IN_M) * per_m)
+        box = undistort_box(cx, cy, bw, bh, self.mapper.k1, self.mapper.cam_size)
+        x, y = foot_point(self.mapper.H, pose, box, FOOT_IN_M.get(cls, OTHER_FOOT_IN_M) * per_m)
+        h = 0.0
+        cw, ch = self.mapper.cam_size
+        cut = cx - bw / 2 < 2 or cy - bh / 2 < 2 or cx + bw / 2 > cw - 2 or cy + bh / 2 > ch - 2
+        if (cls in BODY or cls in (16, 17)) and not cut:
+            h = standing_height(pose, box, (x, y), radius=0.1 * per_m) / per_m
+            h = round(h, 2) if 0.3 <= h <= 2.3 else 0.0
+        return x, y, h
 
 
 class CheckLink:
@@ -392,13 +405,16 @@ class CheckLink:
     req      the app bumps it to ask for one picture; the camera sends it back tagged with the number
     lock     1 = hold the exposure still (the check compares pictures, so it mustn't drift)
     hom      a new camera->pond mapping for the camera to use: [seq, 9 numbers]. seq is odd while
-             the app writes, even when done (a seqlock: the camera never takes half a write)"""
+             the app writes, even when done (a seqlock: the camera never takes half a write)
+    lag      1 = send a small picture of every frame, with when it was taken: the check times how
+             long the projector takes to show something (aligncheck.py)"""
 
     def __init__(self, ctx=None):
         if ctx is None:
             import multiprocessing as ctx
         self.req = ctx.RawValue("i", 0)
         self.lock = ctx.RawValue("b", 0)
+        self.lag = ctx.RawValue("b", 0)
         self.hom = ctx.RawArray("d", 10)
 
     # the app's side
@@ -408,6 +424,9 @@ class CheckLink:
 
     def hold_exposure(self, on):
         self.lock.value = 1 if on else 0
+
+    def time_frames(self, on):
+        self.lag.value = 1 if on else 0
 
     def send_homography(self, H):
         flat = [float(v) for row in H for v in row]
@@ -735,6 +754,7 @@ class CameraWorker(threading.Thread):
                     log.debug("exposure lock failed", exc_info=True)
                 locked = want_lock
             want_check = check.req.value != served
+            want_lag = bool(check.lag.value) and locked
             # (not while the alignment check holds the exposure: its black screen with one dot would
             # count as a dark floor for the brightness, and be saved as a study's timed picture)
             requested = self.snapshot_request.is_set()
@@ -752,7 +772,7 @@ class CameraWorker(threading.Thread):
             want_watch = watch is not None and watch.usable and now - watch.last >= watch.every and not locked
             gray = None
             if use_ai:
-                if want_img or want_photo or want_check or want_watch:
+                if want_img or want_photo or want_check or want_watch or want_lag:
                     md, gray = rig.metadata_and_gray()
                 else:
                     md = rig.metadata()
@@ -770,8 +790,19 @@ class CameraWorker(threading.Thread):
                     counters["dropped_estimate"] += max(0, round(elapsed*self.cfg["fps"])-1)
                 last_sensor = stamp
             else:
-                gray = rig.gray()
+                if want_lag:
+                    md, gray = rig.metadata_and_gray()
+                else:
+                    md, gray = None, rig.gray()
                 counters["frames"] += 1
+            captured = None
+            stamp = md.get("SensorTimestamp") if md else None
+            if stamp is not None:
+                captured = stamp / 1e9      # (the kernel's monotonic clock: the same as time.monotonic)
+            if want_lag and gray is not None and stamp is not None:
+                send = getattr(self.shared, "lag_frame", None)
+                if send:
+                    send(np.ascontiguousarray(gray[::4, ::4]), captured, float(md.get("ExposureTime", 0)) / 1e6)
             if want_check and gray is not None:
                 served = check.req.value
                 send = getattr(self.shared, "check_frame", None)
@@ -804,18 +835,19 @@ class CameraWorker(threading.Thread):
 
             pts, logged = [], []
             for cx, cy, r, cls, score, size, bw, bh in raw:
-                x, y = self.locator.locate(cx, cy, bw, bh, cls)
+                x, y, tall = self.locator.measure(cx, cy, bw, bh, cls)
                 use = usable(cls, score, thr, wanted) and -0.15 * pw < x < 1.15 * pw and -0.15 * ph < y < 1.15 * ph
                 k = self.mapper.scale_at(cx, cy)
                 sz = round(size * k / ph, 4)  # apparent size as a fraction of the picture height
                 if use:
                     rr = min(160.0, max(25.0, r * k * 0.6))
-                    pts.append((x, y, rr, cls, sz))
+                    pts.append((x, y, rr, cls, sz, tall))
                 logged.append({"c": cls, "s": round(score, 3), "cam": [round(cx), round(cy)], "r": round(r),
-                               "sz": sz, "pond": [round(x), round(y)], "use": bool(use)})
+                               "sz": sz, "pond": [round(x), round(y)], "use": bool(use),
+                               **({"m": tall} if tall else {})})
             counters["points"] += len(pts)
             self.shared.confidence = max((d["s"] for d in logged if d["use"]), default=None) if use_ai else None
-            self.shared.publish(pts, kind)
+            self.shared.publish(pts, kind, captured)
 
             # (with nobody really there, only weak guesses: at most one record a second, and never
             # more than the 12 best boxes - an empty room would otherwise fill the card with them)
@@ -909,8 +941,8 @@ class _ToParent:
             self.broken = True  # the app has gone
 
     # SharedDetections
-    def publish(self, points, kind):
-        self._put(("publish", points, kind, dict(self.counters), getattr(self, "confidence", None)))
+    def publish(self, points, kind, captured=None):
+        self._put(("publish", points, kind, dict(self.counters), getattr(self, "confidence", None), captured))
 
     def set_status(self, status):
         self._put(("status", status))
@@ -934,6 +966,9 @@ class _ToParent:
     # the alignment check
     def check_frame(self, rid, gray):
         self._put(("check", rid, gray))
+
+    def lag_frame(self, small, stamp, exposure):
+        self._put(("lag", small, stamp, exposure))
 
     def camera_moved(self, H, info):
         self._put(("moved", H, info))
@@ -1048,7 +1083,8 @@ def free_camera(nodes=None, proc="/proc", kill=os.kill):
     return freed
 
 
-def _child_main(cam_cfg, H, cam_size, pond_size, dcfg, log_detections, conn, stop, snap, verbose, check=None):
+def _child_main(cam_cfg, H, cam_size, pond_size, dcfg, log_detections, conn, stop, snap, verbose, check=None,
+                k1=0.0):
     import os
     import signal
 
@@ -1074,7 +1110,7 @@ def _child_main(cam_cfg, H, cam_size, pond_size, dcfg, log_detections, conn, sto
                 stop.set()
     threading.Thread(target=watchdog, daemon=True).start()
 
-    worker = CameraWorker(cam_cfg, Mapper(cam_size, pond_size, H), link, log_detections, dlog=link, dcfg=dcfg)
+    worker = CameraWorker(cam_cfg, Mapper(cam_size, pond_size, H, k1), link, log_detections, dlog=link, dcfg=dcfg)
     worker.snapshot_request = snap
     if check is not None:
         worker.check = check
@@ -1128,7 +1164,7 @@ class CameraProcess:
             target=_child_main, name="koi-camera", daemon=True,
             args=(self.cfg, self.mapper.H, self.mapper.cam_size, self.mapper.pond_size, self.dcfg,
                   self.log_detections, writer, self.stop_flag, self.snapshot_request, self.verbose,
-                  self.check))
+                  self.check, getattr(self.mapper, "k1", 0.0)))
         self.proc.start()
         writer.close()  # only the child holds the write end, so its death reads as EOF
         self.conn = reader
@@ -1139,9 +1175,9 @@ class CameraProcess:
     def _handle(self, msg):
         kind = msg[0]
         if kind == "publish":
-            _, pts, k, counters, self.shared.confidence = msg
+            _, pts, k, counters, self.shared.confidence, captured = (*msg, None, None)[:6]
             self.last_result, self.had_result = time.monotonic(), True
-            self.shared.publish(pts, k)
+            self.shared.publish(pts, k, captured)
             for key, v in counters.items():
                 self.shared.counters[key] = self._base.get(key, 0) + v
         elif kind == "status":
@@ -1150,6 +1186,8 @@ class CameraProcess:
             self.shared.set_photometric(msg[1])
         elif kind == "check":
             self.shared.check_frame(msg[1], msg[2])
+        elif kind == "lag":
+            self.shared.lag_frame(msg[1], msg[2], msg[3])
         elif kind == "moved":
             # (the app's copy too: a restarted camera process starts from it, and it gets saved)
             self.mapper.H = [list(map(float, r)) for r in msg[1]]

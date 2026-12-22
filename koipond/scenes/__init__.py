@@ -8,18 +8,19 @@
     space    planets and shooting stars
     piano    eight big keys to step on
     toddler scenes (toys.py): bubblewrap, followme, colorpop, fireflies, paint, lava, moles
+    learn    find it! colours, shapes, letters and numbers, with a voice
     test     a floor test pattern for setting up the projector (not in the rotation)
 """
 from __future__ import annotations
 
 # The rotation ("next"; the grown-up menu's keys 1-9 and 0 pick the first ten)
 SCENES = ("koi", "bubbles", "race", "trains", "bowling", "space", "piano",
-          "bubblewrap", "followme", "colorpop", "fireflies", "paint", "lava", "moles")
+          "bubblewrap", "followme", "colorpop", "fireflies", "paint", "lava", "moles", "learn")
 EXTRA = ("test",)                                           # can be chosen, but not in the rotation
 TITLES = {"koi": "Koi pond", "bubbles": "Bubbles", "race": "Race track", "trains": "Trains", "bowling": "Bowling",
           "space": "Space", "piano": "Piano", "bubblewrap": "Bubble wrap", "followme": "Follow-me bubbles",
           "colorpop": "Color pop", "fireflies": "Fireflies", "paint": "Paint trails", "lava": "Floor is lava",
-          "moles": "Stomp the moles",
+          "moles": "Stomp the moles", "learn": "Find it!",
           "test": "Floor test"}
 
 
@@ -58,6 +59,8 @@ def make_scene(name, size, cfg, seed=None):
         from .lava import Lava as cls
     elif name == "moles":
         from .moles import Moles as cls
+    elif name == "learn":
+        from .learn import Learn as cls
     elif name == "test":
         from .test import TestPattern as cls
     else:

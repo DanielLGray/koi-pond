@@ -32,7 +32,7 @@ SETUP_LIMIT_S = 600.0   # the guided setup may block the main loop this long bef
 # Left click moves on to the next scene, except in these, where the click is the point: the floor
 # test (which shows where each click lands, to check the mouse) and the toddler scenes (pop, bonk,
 # paint...). The piano isn't one: left click moves on there too (right click, keys and feet play it).
-CLICK_SCENES = ("test", "bubblewrap", "followme", "colorpop", "fireflies", "paint", "lava", "moles")
+CLICK_SCENES = ("test", "bubblewrap", "followme", "colorpop", "fireflies", "paint", "lava", "moles", "learn")
 _EDGE_CACHE = {}
 
 
@@ -235,10 +235,12 @@ NIGHT_WOKEN = "night-woken"   # when a key last woke the pond at night (Unix tim
 DEVICES = "devices.json"       # radar / light / plug, for `koi-pond devices`
 
 
-def write_device_status(state, radar, light, plug, now):
+def write_device_status(state, radar, light, plug, now, lidar=None):
     data = {"time": round(time.time(), 1)}
     if radar:
         data["radar"] = radar.status(now)
+    if lidar:
+        data["lidar"] = lidar.status(now)
     if light:
         data["light"] = light.health(now)
     if plug:
@@ -280,6 +282,7 @@ class SceneManager:
         self.fade = 0.0
         self.black = pygame.Surface(size)
         self.black.fill((0, 0, 0))
+        self.calm = None        # calm mode: only these scenes
         self.scene = self._build(first, "start")
         self.pending = None
 
@@ -295,10 +298,13 @@ class SceneManager:
         self.dlog.event("scene", name=name, reason=reason, build_ms=ms)
         return scene
 
-    def switch(self, name, reason):
+    def switch(self, name, reason, force=False):
+        """force: a grown-up's choice (calm mode), not the 15-second limit's business."""
         if name not in SCENES + EXTRA or name == self.selected or self.pending:
             return False
-        if time.monotonic() < self.unlock:
+        if self.calm and name in SCENES and name not in self.calm and reason != "request":
+            return False        # (only the gentle scenes in calm mode - unless a grown-up asks by name)
+        if time.monotonic() < self.unlock and not force:
             return False
         self.previous = self.canvas.copy() if self.canvas is not None else None
         if self.previous is None:
@@ -311,7 +317,7 @@ class SceneManager:
         return True
 
     def next(self, reason):
-        return self.switch(next_scene(self.selected, self.playlist), reason)
+        return self.switch(next_scene(self.selected, self.calm or self.playlist), reason)
 
     def tick(self, dt):
         self.since += dt
@@ -519,8 +525,18 @@ def run(args):
     console = None
     weather = None
     sound = sensors = None
-    radar = light = plug = None
+    radar = light = plug = lidar = None
+    phone = voc = None
     started = False
+    from .alerts import Alerts, count_start
+    alerts = Alerts(cfg["alerts"], state)
+    healthy_at = time.monotonic() + 30.0     # (mark_healthy once it has run this long)
+    if night_hours_apply(args, headless):
+        starts = count_start(state)
+        if starts >= 5:
+            log.warning("The pond has started %d times in 10 minutes", starts)
+            alerts.send("crash", f"The pond has restarted {starts} times in 10 minutes. "
+                        "koi-pond logs shows why.")
     frame = 0
     visitors = 0
     now = 0.0  # the scenes' own clock (sum of frame steps): consistent in live, demo and test runs
@@ -555,7 +571,11 @@ def run(args):
                 # the Pi logs in by itself) - perhaps all night if the projector stays off
                 console = _mute_console(state)
             def waiting():
+                nonlocal healthy_at
                 notifier.send("WATCHDOG=1", "STATUS=waiting for the projector")
+                if time.monotonic() >= healthy_at:
+                    mark_healthy(state)          # (waiting for the projector is working as it should)
+                    healthy_at = float("inf")
                 if plug and plug_cfg["night_off"] and (state / "plug-night-off").exists():
                     now = time.monotonic()
                     if not rest.waiting_for_morning(state, now):
@@ -585,6 +605,7 @@ def run(args):
                 # Ending the process frees it; systemd starts the pond again (setup won't come back).
                 log.error("%s", e)
                 dlog.event("setup", ok=False, error=str(e)[:200])
+                alerts.send("camera", "The camera got stuck during setup; the pond restarted to free it.", wait=True)
                 reason = "camera_stuck"
                 return 1
             except Exception as e:  # noqa: BLE001 - see above
@@ -596,6 +617,11 @@ def run(args):
             display = Display(size, windowed=args.windowed, flip_x=dc["flip_x"], flip_y=dc["flip_y"],
                               headless=headless)
         watch = ProjectorWatch(*display.output) if display.output else None
+        from .keystone import Keystone
+        ks = Keystone(state, size)
+        if not ks.square:
+            display.set_keystone(ks.matrix())
+        ks_edit = None          # squaring up the picture: {"corner", "backup", "last"}
         seed = cfg["pond"]["seed"] or None
         from .effects import Effects
         from .sound import Sound
@@ -603,6 +629,9 @@ def run(args):
         tint = Tint()
         if not headless:
             sound = Sound(cfg["audio"])
+            from .voice import Voice
+            voc = Voice(state / "voice", cfg["learn"]["voice_name"],
+                        enabled=bool(cfg["learn"]["voice"] and sound.effects)).start()
             if cfg["sensors"]["enabled"]:
                 from .sensors import Sensors
                 try:
@@ -619,9 +648,12 @@ def run(args):
         if cfg["light"]["enabled"]:
             from .lightsensor import LightSensor
             light = LightSensor(cfg["light"]).start()
+        if cfg["lidar"]["enabled"]:
+            from .lidar import Lidar
+            lidar = Lidar(cfg["lidar"], size, state / "lidar.json").start()
         if not headless and (state / DEVICES).exists():
             # Clear old positions even when the last device was disabled in the config.
-            write_device_status(state, radar, light, plug, time.monotonic())
+            write_device_status(state, radar, light, plug, time.monotonic(), lidar)
         last_status = 0.0
         scenes = SceneManager(size, cfg, seed, dlog, first)
         unit = min(size) / 540.0      # the tuning below was done on a 960x540 picture
@@ -656,6 +688,22 @@ def run(args):
             align = AlignCheck(worker.check, shared, mapper, size, cfg["align"], cal_path)
         demo = DemoVisitors(size[0], size[1], random.Random(seed)) if args.demo else None
         debug = bool(cfg["debug"]["overlay"] or args.debug)
+        from .calm import Calm
+        from .camera import BODY
+        from .glare import GlareShield
+        from .lag import Lag
+        glare = GlareShield(cfg["glare"], cc, mapper, size) if cfg["glare"]["enabled"] else None
+        lag = Lag(cfg["predict"], state)
+        predicting = bool(cfg["predict"]["enabled"] and worker is not None)
+        calm = Calm(cfg["calm"], state)
+        calm_on = calm_move = False
+        calm_level = 1.0        # brightness, eased toward calm.brightness / 1
+        quiet = False
+        if cfg["phone"]["enabled"]:
+            from .phone import PhoneServer
+            phone = PhoneServer(state, cfg["phone"]["port"], SCENES, TITLES).start()
+        last_phone_status = 0.0
+        align_alerted = False
 
         # Keyboard, mouse, kids and grown-ups, the weather badge
         inter = Interaction(size, cfg, random.Random(seed), unit, display.to_canvas)
@@ -689,6 +737,8 @@ def run(args):
             "people_mode": kinds.mode, "adult_threshold": round(kinds.threshold, 4),
             "console_muted": console is not None, "weather": bool(weather),
             "study": study, "input_devices": devices,
+            "glare": bool(glare), "predict": predicting, "lidar": bool(lidar), "phone": bool(phone),
+            "keystone": not ks.square, "calm": calm.describe(), "alerts": alerts.on,
         }))
         if study:
             log.info("%s", study_mod.describe(study))
@@ -720,6 +770,61 @@ def run(args):
                 inter.toast.show(people_mod.TITLES[mode], 3.0)
                 dlog.event("mode", mode=mode, reason=why)
                 log.info("Mode: %s (%s)", mode, why)
+
+        def move_keystone(change):
+            """Change the corners (change() does), then move the picture and everything mapped onto it."""
+            import numpy as np
+            old = ks.matrix()
+            if change() is False:
+                return False
+            new = ks.matrix()
+            display.set_keystone(None if ks.square else new)
+            M = np.linalg.inv(new) @ old          # old canvas pixels -> new canvas pixels
+            H = M @ np.asarray(mapper.H, dtype=np.float64)
+            mapper.H = [list(map(float, row)) for row in H / H[2, 2]]
+            if worker is not None:
+                worker.check.send_homography(mapper.H)
+            if lidar is not None:
+                lidar.fit.reshape(M)
+            return True
+
+        def keystone(op):
+            nonlocal ks_edit
+            mono_ = time.monotonic()
+            if op == "start":
+                if ks_edit is None:
+                    ks_edit = {"corner": 0, "backup": [list(c) for c in ks.corners], "last": mono_}
+                    inter.keys.keystone = True
+                    inter.toast.show("Square up the picture: 1-4 picks a corner, arrows move it", 5.0)
+                    dlog.event("keystone", what="start")
+                return
+            if ks_edit is None:
+                return
+            ks_edit["last"] = mono_
+            if op in ("1", "2", "3", "4"):
+                ks_edit["corner"] = int(op) - 1
+            elif op in ("up", "down", "left", "right"):
+                dx, dy = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}[op]
+                if not move_keystone(lambda: ks.nudge(ks_edit["corner"], dx, dy)):
+                    inter.toast.show("That corner can't go further", 2.0)
+            elif op == "reset":
+                move_keystone(ks.reset)
+            elif op in ("done", "cancel"):
+                if op == "cancel":
+                    move_keystone(lambda: setattr(ks, "corners", [list(c) for c in ks_edit["backup"]]))
+                ks.save()
+                from .aligncheck import save_mapping
+                if mapper.calibrated:
+                    save_mapping(mapper, cal_path, "keystone")
+                inter.keys.keystone = False
+                ks_edit = None
+                inter.toast.show("Picture kept" if op == "done" else "Picture put back as it was", 3.0)
+                dlog.event("keystone", what=op, corners=ks.corners)
+                log.info("Keystone %s: %s", "kept" if op == "done" else "undone", ks.describe())
+
+        def set_calm(what, why):
+            calm.set(what)
+            dlog.event("calm", what=what, reason=why)
 
         def act(a):
             """Carry out one action from the keyboard, the mouse or the grown-up menu."""
@@ -781,6 +886,10 @@ def run(args):
                     inter.toast.show("No night hours are set", 3.0)
                 else:
                     skip_night(not rest.skipping(), "menu")
+            elif kind_ == "calm_toggle":
+                set_calm("off" if calm_on else "on", "menu")
+            elif kind_ == "keystone":
+                keystone(a[1])
 
         t_start = time.monotonic() if not headless else 0.0
         resumed_night = False
@@ -823,6 +932,7 @@ def run(args):
         moved = 0.0   # recent mouse movement in pixels, fading: a mouse on a shiny floor can twitch
                       # by itself now and then, but a hand moves it steadily
         last_input = align_warned = -1e9
+        poked = False
         notifier.send("READY=1")
         last_ping = -1e9
         while running:
@@ -836,13 +946,14 @@ def run(args):
                 notifier.send("WATCHDOG=1", f"STATUS={scenes.scene.name}, {fps} fps, {kinds.mode} mode, {rest.state}")
             draw_fps = rest.fps(fps)
             frame_ms = (1000.0 / draw_fps) if headless else float(clock.tick(draw_fps))
+            frame_t0 = time.perf_counter()
             dt = min(frame_ms / 1000.0, 0.1)
             # (the scenes step at most 0.1 s at a time, but while dark at 4 fps the clock mustn't
             # fall behind: timeouts and the session's run time are kept by it)
             now += min(frame_ms / 1000.0, 1.0) if rest.dark else dt
             rest_s[rest.state] = rest_s.get(rest.state, 0.0) + frame_ms / 1000.0
             scene = scenes.scene
-            touched = False
+            touched, poked = poked, False
             resumed_night = False
             moved *= 0.5 ** (frame_ms / 300.0)
             for ev in pygame.event.get():
@@ -870,6 +981,20 @@ def run(args):
                     set_mode(mode, "request")
                 kinds.reload()   # `koi-pond teach reset` may have cleared what was learned
                 read_night_skip()
+                calm.read()      # koi-pond calm on|off|auto
+                try:             # koi-pond keystone reset
+                    if (state / "keystone-request").read_text().strip() == "reset":
+                        move_keystone(ks.reset)
+                        ks.save()
+                        if mapper.calibrated:
+                            from .aligncheck import save_mapping
+                            save_mapping(mapper, cal_path, "keystone reset")
+                        inter.toast.show("Picture corners put back", 3.0)
+                    (state / "keystone-request").unlink()
+                except FileNotFoundError:
+                    pass
+                except OSError as e:
+                    log.warning("Couldn't read the keystone request (%s)", e)
                 what = people_mod.take_teach_request(state)
                 if what and worker is None:
                     inter.toast.show("Teaching kids and grown-ups needs the camera", 4.0)
@@ -903,6 +1028,8 @@ def run(args):
                     silent = time.monotonic() - stamp
                     log.error("The camera has sent nothing for %.0f s (hung?) - restarting to reset it", silent)
                     dlog.event("camera_stall", silent_s=round(silent, 1), had_frames=True)
+                    alerts.send("camera", "The camera stopped sending pictures; the pond restarted to reset it.",
+                                wait=True)
                     running, reason = False, "camera_stalled"   # systemd starts us again
                 if stamp > last_stamp:
                     last_stamp = stamp
@@ -916,9 +1043,21 @@ def run(args):
                     pts = [p for p in pts if p[3] not in (103, 104)]
                     if lesson:
                         lesson.feed(pts)
-                    people = tracker.update(pts, now)
+                    if lidar and cfg["lidar"]["snap"]:
+                        pts = lidar.snap(pts, 0.15 * min(size))     # (the lidar sees legs exactly)
+                    mono_now = time.monotonic()
+                    lag.camera_result(mono_now)
+                    people = tracker.update(pts, now, lag=max(0.0, mono_now - shared.captured))
+                    if lidar and worker is not None:
+                        # One person alone, walking about: teaches the lidar where the picture is
+                        alone = [p for p in people if p.cls in BODY and p.seen == now]
+                        if len(alone) == 1 and len(people) == 1 and lidar.learn((alone[0].x, alone[0].y)):
+                            dlog.event("lidar_mapped", pairs=len(lidar.fit.pairs))
                 else:
                     people = tracker.expire(now)
+                if predicting:
+                    people = tracker.predict(now, lag.ahead(tracker.smoothing_lag(lag.interval)),
+                                             float(cfg["predict"]["max_ms"]) / 1000.0)
             kinds.classify(people)
             for p in tracker.departed:
                 visitors += 1
@@ -978,6 +1117,9 @@ def run(args):
                 seen = seen or bool(scene.hands or scene.feet)
             if radar and radar.present(mono, size):
                 seen = True    # (in the room - or on the floor, with radar.floor set)
+            if lidar:
+                scene.feet.extend(lidar.feet())          # (the piano plays each foot)
+                seen = seen or lidar.present()
             woken = rest.woken_at_night
             # (a lesson, or the test pattern while someone up a ladder focuses the projector: stay on)
             # The resume key or command is not a request to wake the floor for another ten minutes.
@@ -1028,9 +1170,19 @@ def run(args):
                         if res.get("moved"):
                             align.apply(res["H"], "alignment check")
                             check.result = {"state": "realigned"}
+                        if res.get("display_lag_ms") is not None:
+                            lag.save_measured(res["display_lag_ms"])
+                            log.info("The projector shows a frame %.0f ms after it's handed over (%d dots)",
+                                     res["display_lag_ms"], res["lag_samples"])
+                        if res.get("ok"):
+                            align_alerted = False
+                        elif align.failures >= 3 and not align_alerted:
+                            align_alerted = True
+                            alerts.send("align", "The alignment check keeps failing: the camera can't find the "
+                                        "picture. Press Tab, F1, End on the pond's keyboard to set up again.")
                 elif not check.active and not check.requested and align.due(
                         mono, on_floor, can_show and not inter.keys.admin.open and scenes.fade <= 0
-                        and scene.name != "test" and lesson is None):
+                        and scene.name != "test" and lesson is None and ks_edit is None):
                     # (not over the floor test or a lesson: a grown-up is setting something up)
                     align.start(mono)
                 # Checks keep failing (they only run on an empty floor): tell the next person who
@@ -1039,13 +1191,85 @@ def run(args):
                     align_warned = mono
                     inter.toast.show("The camera can't find the picture - a grown-up can press Tab, F1, End to set up again", 10.0)
 
+            # Calm mode: the gentle scenes only, slower, dimmer, quieter
+            now_calm = calm.active(mono)
+            if now_calm != calm_on:
+                calm_on = now_calm
+                scenes.calm = list(cfg["calm"]["scenes"]) if calm_on else None
+                log.info("Calm mode %s (%s)", "on" if calm_on else "off", calm.describe())
+                dlog.event("calm_mode", on=calm_on, why=calm.describe())
+                calm_move = calm_on        # (to a gentle scene, once - a grown-up may then pick any)
+                if not dark:
+                    inter.toast.show("Calm mode" if calm_on else "Calm mode off", 3.0)
+            if calm_move:
+                if scenes.selected in scenes.calm or scenes.selected == "test":
+                    calm_move = False
+                elif not scenes.pending and scenes.switch(scenes.calm[0], "calm", force=True):
+                    write_scene_file(state, scenes.selected)
+                    calm_move = False
+            want_level = float(cfg["calm"]["brightness"]) if calm_on else 1.0
+            calm_level += max(-dt / 4.0, min(dt / 4.0, want_level - calm_level))   # (over a few seconds)
+            if sound:
+                sound.set_damp(0.0 if quiet else float(cfg["calm"]["volume"]) if calm_on else 1.0)
+                if hasattr(scene, "set_volume") and getattr(scene, "_volume", None) != sound.playing_volume:
+                    scene.set_volume(sound.playing_volume)       # (the piano's own notes)
+                    scene._volume = sound.playing_volume
+            if voc:
+                voc.volume = sound.playing_volume if sound else 0.0
+                voc.tick()
+            if ks_edit is not None and time.monotonic() - ks_edit["last"] > 180.0:
+                keystone("done")         # (left half-way: keep what was done)
+
+            # The phone page: requests queued by its thread, carried out here between frames
+            if phone:
+                for what, arg in phone.take():
+                    dlog.event("phone", action=what, arg=arg)
+                    poked = True             # someone's there, doing something: wake up (next frame)
+                    if what == "scene":
+                        if scenes.switch(arg, "request", force=True):
+                            write_scene_file(state, scenes.selected)
+                            inter.toast.show(TITLES[scenes.selected], 2.0)
+                    elif what == "next":
+                        if scenes.next("phone"):
+                            write_scene_file(state, scenes.selected)
+                            inter.toast.show(TITLES[scenes.selected], 2.0)
+                    elif what == "calm":
+                        set_calm(arg, "phone")
+                    elif what == "mode":
+                        set_mode(arg, "phone")
+                    elif what == "night":
+                        if rest.night:
+                            skip_night(arg == "skip", "phone")
+                    elif what == "quiet":
+                        quiet = arg == "on"
+                        inter.toast.show("Quiet" if quiet else "Sound on", 2.0)
+                    elif what == "align":
+                        if align and mapper.calibrated:
+                            align.check_soon(5.0)
+                            inter.toast.show("Checking the alignment once the floor is clear", 3.0)
+                    elif what == "keystone":
+                        keystone(arg)
+                if mono - last_phone_status >= 1.0:
+                    last_phone_status = mono
+                    lastcheck = align.last if align else None
+                    phone.status = {
+                        "scene": scenes.selected, "scenes": list(SCENES), "calm": calm_on,
+                        "calm_how": calm.describe(), "mode": kinds.mode, "rest": rest.state, "fps": fps,
+                        "people": sum(1 for p in people if p.cls != POINTER), "quiet": quiet,
+                        "camera": "off" if worker is None else shared.snapshot()[2],
+                        "lag_ms": round(lag.display * 1000) if worker is not None else None,
+                        "alignment": None if not lastcheck else ("ok" if lastcheck.get("ok") else "failed"),
+                        "keystone_editing": ks_edit is not None, "night_skipped": rest.skipping(),
+                    }
+            scene.calm = calm_on
+
             t0 = time.perf_counter()
             if not dark:
                 if sensors and rest.state == "awake":
                     sensors.dispatch(scene)
                 # (the music fades out while resting: nobody's been around for a while)
                 scene.level = sound.update(scene.name if rest.state == "awake" else None) if sound else 0
-                scene.update(dt, people, now)
+                scene.update(dt * (float(cfg["calm"]["speed"]) if calm_on else 1.0), people, now)
                 if scene.toast:
                     inter.toast.show(*scene.toast)
                     scene.toast = None
@@ -1071,6 +1295,9 @@ def run(args):
                     for point in radar.on_floor(size, mono):
                         pygame.draw.circle(display.canvas, (90, 200, 255), point, int(40 * unit), 4)
                         text(display.canvas, "RADAR", (point[0], point[1] - 55 * unit), 20, (90, 200, 255))
+                if lidar and scene.name == "test":       # each leg the lidar sees
+                    for point in lidar.feet(mono):
+                        pygame.draw.circle(display.canvas, (80, 255, 120), point, int(18 * unit), 3)
                 if scene.name != "test":
                     effects.draw(display.canvas, people, now, scene.level)
                 if badge:
@@ -1081,6 +1308,7 @@ def run(args):
                     k = max(0.85, min(1.0, float(getattr(shared, "photometric", 1.0))))
                 if light:
                     k = light.brightness(dt, mono, fallback=k)
+                k *= calm_level
                 tint.apply(display.canvas, [c * k for c in (gain or (255, 255, 255))])
                 apply_edge_fade(display.canvas, dc.get("edge_fade", 0.0))
                 rest.dim_canvas(display.canvas)
@@ -1090,6 +1318,14 @@ def run(args):
                 inter.draw(display.canvas, now, kinds.mode)
                 if debug:
                     _overlay(display.canvas, people, status, clock.get_fps(), mapper.calibrated, scene, now)
+                if ks_edit is not None:
+                    from .keystone import draw_grid
+                    draw_grid(display.canvas, unit, ks_edit["corner"])
+                    inter.toast.draw(display.canvas, inter.unit)
+                if glare:
+                    # last of all: nothing bright where someone's head is (red rings in the floor test)
+                    glare.update(people)
+                    glare.draw(display.canvas, show=scene.name == "test")
             if align and align.active and not dark:
                 align.draw(display.canvas)     # (black and one dot, over everything)
             t2 = time.perf_counter()
@@ -1104,6 +1340,9 @@ def run(args):
                     dlog.event("alignment", **result)
                     inter.toast.show("Alignment " + result["state"], 3)
             display.present()
+            if align and align.active:
+                align.presented(time.monotonic())
+            lag.drew(time.perf_counter() - frame_t0)
             if sensors and rest.state == "awake":
                 sensors.presented()
             t3 = time.perf_counter()
@@ -1155,7 +1394,8 @@ def run(args):
                             cfg["audio"][field] = fresh["audio"][field]
                         sound.configure(cfg["audio"])
                         if hasattr(scene, "set_volume"):
-                            scene.set_volume(sound.volume)
+                            scene.set_volume(sound.playing_volume)
+                            scene._volume = sound.playing_volume
                     except OSError as exc:
                         log.warning("Live settings unavailable: %s", exc)
                 requested = state / "verify-request"
@@ -1174,8 +1414,8 @@ def run(args):
             if t_now - last_poll >= 1.0:
                 health.poll()
                 last_poll = t_now
-            if (radar or light or plug) and t_now - last_status >= 2.0:
-                write_device_status(state, radar, light, plug, mono)
+            if (radar or light or plug or lidar) and t_now - last_status >= 2.0:
+                write_device_status(state, radar, light, plug, mono, lidar)
                 last_status = t_now
             if t_now - last_metrics >= metrics_every:
                 span = t_now - last_metrics
@@ -1196,12 +1436,21 @@ def run(args):
                             "dropped_estimate": d_cam["dropped_estimate"],
                             "inference_hz": round(d_cam["inferences"] / span, 1),
                             "points": d_cam["points"], "errors": d_cam["errors"]},
-                    sys=health.sample(),
+                    sys=(health_sample := health.sample()),
                     log={"dropped": dlog.dropped, "write_errors": dlog.write_errors},
+                    lag=lag.summary(tracker.smoothing_lag(lag.interval)) if predicting else None,
+                    glare={"patches": len(glare.patches), "on": glare.geometry() is not None} if glare else None,
+                    calm=calm_on,
+                    **({"lidar": lidar.health(mono)} if lidar else {}),
                     **({"radar": radar.health(mono)} if radar else {}),
                     **({"light": light.health(mono)} if light else {}),
                     **({"plug": plug.health(mono)} if plug else {}),
                 )
+                sysh = health_sample
+                if (sysh.get("undervolt") or int(sysh.get("throttled", 0) or 0) & 0x5
+                        or float(sysh.get("temp_c", 0) or 0) >= 82.0):
+                    alerts.send("power", "The Pi is short of power or too hot, so it's slowing down. It needs the "
+                                "official 5.1 V 3 A supply, and air around it (koi-pond stats shows more).")
                 prev_cam, prev_counters = cam, dict(scene.counters)
                 rest_s = {}
                 frames.reset()
@@ -1216,6 +1465,9 @@ def run(args):
                 if scenes.selected != selected:
                     write_scene_file(state, scenes.selected)
             frame += 1
+            if frame >= 30 and time.monotonic() >= healthy_at:
+                mark_healthy(state)
+                healthy_at = float("inf")
             if headless and frame >= args.frames:
                 reason = "frames"
                 break
@@ -1246,9 +1498,11 @@ def run(args):
     finally:
         if sensors:
             sensors.sock.close()
-        for device in (radar, light, plug):
+        for device in (radar, light, plug, lidar, phone):
             if device:
                 device.stop()
+        if voc:
+            voc.close()
         if sound:
             sound.close()
         if console:
@@ -1269,6 +1523,26 @@ def run(args):
         if reason == "camera_stuck":
             _hard_exit(1)
     return 0
+
+
+def _squared_up(display, state, size):
+    """Draw calibration and setup through the same keystone as the pond (the dots must land where
+    the pond's picture is)."""
+    from .keystone import Keystone
+    ks = Keystone(state, size)
+    if not ks.square:
+        display.set_keystone(ks.matrix())
+    return display
+
+
+def mark_healthy(state):
+    """The pond came up and has run for a while: `koi-pond update` waits for this before keeping
+    a new version (and rolls back to the old one if it never comes)."""
+    from . import __version__
+    try:
+        (state / "healthy").write_text(f"{__version__} {int(time.time())}\n")
+    except OSError as e:
+        log.debug("couldn't write the health marker: %s", e)
 
 
 def _hard_exit(code):
@@ -1296,7 +1570,8 @@ def calibrate(args):
     display = rig = None
     use_ai = False
     try:
-        display = Display(size, windowed=args.windowed, flip_x=dc["flip_x"], flip_y=dc["flip_y"])
+        display = _squared_up(Display(size, windowed=args.windowed, flip_x=dc["flip_x"], flip_y=dc["flip_y"]),
+                              state, size)
         rig, use_ai = cal.start_camera(display, text, lambda: open_rig(cc))
         if args.focus:
             cal.focus(display, rig, text)
@@ -1345,8 +1620,8 @@ def setup(args, wait=None, stop=None, service=False):
     from .camera import open_rig
     from .display import Display
     # Start the projector first so it can show progress during the camera's initial model load.
-    display = Display(size, windowed=getattr(args, "windowed", False),
-                      flip_x=cfg["display"]["flip_x"], flip_y=cfg["display"]["flip_y"])
+    display = _squared_up(Display(size, windowed=getattr(args, "windowed", False),
+                                  flip_x=cfg["display"]["flip_x"], flip_y=cfg["display"]["flip_y"]), state, size)
     rig = None
     try:
         try:

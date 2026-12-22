@@ -36,7 +36,7 @@ DEFAULTS = {
     },
     "scene": {
         "name": "koi",         # koi | bubbles | race | trains | bowling | space | piano | bubblewrap | followme
-                               # | colorpop | fireflies | paint | lava | moles   (koi-pond scene <name> overrides)
+                               # | colorpop | fireflies | paint | lava | moles | learn   (koi-pond scene <name> overrides)
         "playlist": [],        # e.g. ["koi", "bubbles", "trains"]: scenes to rotate through
         "rotate_minutes": 0.0,  # 0 = don't rotate
     },
@@ -96,6 +96,57 @@ DEFAULTS = {
         "every_minutes": 30,
         "empty_seconds": 90,   # the floor has to have been empty this long
         "tolerance": 0.015,    # off by more than this share of the picture's height: realign
+    },
+    "predict": {
+        # The camera's picture is a moment old by the time the pond has drawn it and the projector
+        # shows it: draw people where they'll be by then, not where they were
+        "enabled": True,
+        "display_ms": 0.0,     # how late the projector is; 0 = measured by the alignment check (50 until then)
+        "extra_ms": 0.0,       # add (or take off) this much, if effects still trail (or overshoot) a runner
+        "max_ms": 200.0,       # never further ahead than this
+    },
+    "glare": {
+        # Black out the bit of picture that would shine on someone's face (glare.py)
+        "enabled": True,
+        "projector_height_m": 0.0,   # projector lens to floor; 0 = the same as camera.height_m
+        "projector_out_m": 0.0,      # how much further toward the picture's middle the projector is than the camera
+        "projector_at": [],          # or say outright: [x, y], fractions of the picture ([0.5, -0.1])
+    },
+    "lidar": {
+        # A spinning 2D lidar on the floor at ankle height (RPLIDAR A1/C1, LDROBOT LD06/LD19): exact feet
+        "enabled": False,
+        "model": "auto",       # auto | rplidar | ld06
+        "port": "auto",
+        "max_range_m": 6.0,
+        "floor": [],           # the lidar's [x, y] (mm) of the floor test's corners 1-4; [] = learned from the camera
+        "snap": True,          # put the camera's people on the feet the lidar sees
+    },
+    "calm": {
+        # A slower, dimmer, quieter pond, with only the gentle scenes
+        "enabled": False,      # (koi-pond calm on|off, or the grown-up menu's C)
+        "hours": "",           # every day at these times too, e.g. "6pm-7pm" (winding down for bed)
+        "scenes": ["koi", "bubbles", "space", "fireflies", "followme", "paint"],
+        "speed": 0.6,          # everything moves at this share of its speed
+        "brightness": 0.75,
+        "volume": 0.5,
+    },
+    "learn": {
+        # The "find it" game: colours, shapes, letters and numbers, with a voice
+        "topics": ["colors", "shapes", "letters", "numbers"],
+        "targets": 4,          # things on the floor at once
+        "voice": True,         # say the words (espeak-ng; the installer adds it)
+        "voice_name": "en-us",
+    },
+    "phone": {
+        # Pond controls on a phone on your home Wi-Fi (koi-pond phone on: shows the link)
+        "enabled": False,
+        "port": 8780,
+    },
+    "alerts": {
+        # Tell a phone when something needs a grown-up (camera stopped, alignment failing, update rolled back)
+        "ntfy": "",            # an ntfy.sh topic: install the ntfy app and subscribe to the same name
+        "server": "https://ntfy.sh",
+        "every_minutes": 360,  # the same problem at most this often
     },
     "behaviour": {
         "scare_radius": 190,   # pixels on a 960x540 picture (scaled to the real one)
@@ -180,13 +231,14 @@ DEFAULTS = {
 CHOICES = {("pond", "style"): ("water", "dark"), ("camera", "detector"): ("ai", "motion"),
            ("display", "profile"): ("auto", "pi4", "pi5", "pi3", "desktop"),
            ("scene", "name"): ("koi", "bubbles", "race", "trains", "bowling", "space", "piano", "bubblewrap",
-                               "followme", "colorpop", "fireflies", "paint", "lava", "moles"),
+                               "followme", "colorpop", "fireflies", "paint", "lava", "moles", "learn"),
            ("bowling", "mode"): ("game", "spots"), ("bowling", "lane"): ("wood", "lines"),
            ("floor", "surface"): ("carpet", "hardwood", "dark", "light", "white"),
            ("display", "backdrop"): ("full", "minimal"), ("input", "mouse_rotate"): (0, 90, 180, 270),
            ("people", "mode"): ("auto", "kid", "adult"), ("weather", "show"): ("adults", "always"),
            ("weather", "units"): ("auto", "imperial", "metric"),
-           ("light", "sensor"): ("auto", "bh1750", "tsl2591"), ("camera", "mount"): ("auto", "wall")}
+           ("light", "sensor"): ("auto", "bh1750", "tsl2591"), ("camera", "mount"): ("auto", "wall"),
+           ("lidar", "model"): ("auto", "rplidar", "ld06")}
 RANGES = {
     ("display", "verify_idle_minutes"): (0, 1440),
     ("audio", "volume"): (0, 100), ("audio", "sensitivity"): (10, 300),
@@ -218,6 +270,11 @@ RANGES = {
     ("camera", "height_m"): (1.0, 6.0), ("camera", "hfov"): (30.0, 160.0),
     ("align", "every_minutes"): (2, 1440), ("align", "empty_seconds"): (10, 3600),
     ("align", "tolerance"): (0.003, 0.1),
+    ("predict", "display_ms"): (0.0, 500.0), ("predict", "extra_ms"): (-200.0, 300.0), ("predict", "max_ms"): (0.0, 500.0),
+    ("glare", "projector_height_m"): (0.0, 6.0), ("glare", "projector_out_m"): (-4.0, 4.0),
+    ("lidar", "max_range_m"): (0.5, 12.0),
+    ("calm", "speed"): (0.2, 1.0), ("calm", "brightness"): (0.2, 1.0), ("calm", "volume"): (0.0, 1.0),
+    ("learn", "targets"): (2, 6), ("phone", "port"): (1024, 65535), ("alerts", "every_minutes"): (1, 10080),
 }
 
 
@@ -275,13 +332,31 @@ def _validate(cfg):
             fixed = type(v)(math.ceil(fixed) if isinstance(v, int) else fixed)
             log.warning("Config %s.%s = %r is outside %s..%s - using %r", sec, key, v, lo, hi, fixed)
             cfg[sec][key] = fixed
-    floor = cfg["radar"]["floor"]
-    ok = isinstance(floor, list) and (not floor or (len(floor) == 4 and all(
-        isinstance(c, list) and len(c) == 2 and all(isinstance(v, (int, float)) and not isinstance(v, bool)
-                                                    and math.isfinite(v) for v in c) for c in floor)))
-    if not ok:
-        log.warning("Config radar.floor should be four [x, y] pairs (mm), corners 1-4 - not mapping positions")
-        cfg["radar"]["floor"] = []
+    def number(v):
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+    for dev in ("radar", "lidar"):
+        floor = cfg[dev]["floor"]
+        ok = isinstance(floor, list) and (not floor or (len(floor) == 4 and all(
+            isinstance(c, list) and len(c) == 2 and all(number(v) for v in c) for c in floor)))
+        if not ok:
+            log.warning("Config %s.floor should be four [x, y] pairs (mm), corners 1-4 - not using it", dev)
+            cfg[dev]["floor"] = []
+    at = cfg["glare"]["projector_at"]
+    if at and not (len(at) == 2 and all(number(v) and -3 <= v <= 4 for v in at)):
+        log.warning("Config glare.projector_at should be [x, y] (fractions of the picture) - working it out instead")
+        cfg["glare"]["projector_at"] = []
+    from .scenes import SCENES as _names
+    calm = [s for s in cfg["calm"]["scenes"] if isinstance(s, str) and s in _names]
+    if len(calm) != len(cfg["calm"]["scenes"]) or not calm:
+        log.warning("Config calm.scenes should name scenes (%s) - using %s", ", ".join(_names),
+                    calm or DEFAULTS["calm"]["scenes"])
+        cfg["calm"]["scenes"] = calm or list(DEFAULTS["calm"]["scenes"])
+    topics = [s for s in cfg["learn"]["topics"] if s in ("colors", "shapes", "letters", "numbers")]
+    if len(topics) != len(cfg["learn"]["topics"]) or not topics:
+        log.warning("Config learn.topics can be colors, shapes, letters, numbers - using %s",
+                    topics or DEFAULTS["learn"]["topics"])
+        cfg["learn"]["topics"] = topics or list(DEFAULTS["learn"]["topics"])
     if cfg["light"]["bright_lux"] <= cfg["light"]["dark_lux"]:
         log.warning("Config light.bright_lux must be above light.dark_lux - using the defaults")
         cfg["light"]["dark_lux"], cfg["light"]["bright_lux"] = DEFAULTS["light"]["dark_lux"], DEFAULTS["light"]["bright_lux"]
@@ -292,6 +367,11 @@ def _validate(cfg):
     except ValueError as e:
         log.warning("Config %s - no night hours", e)
         cfg["rest"]["night"] = ""
+    try:
+        parse_window(cfg["calm"]["hours"])
+    except ValueError as e:
+        log.warning("Config calm.hours: %s - no calm hours", str(e).replace("rest.night", "calm.hours"))
+        cfg["calm"]["hours"] = ""
 
 
 def _apply(base, over):

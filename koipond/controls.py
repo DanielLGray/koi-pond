@@ -22,7 +22,8 @@ GROUPS = {
                "profile shift 0 -4": "↑ Up", "profile shift 0 4": "↓ Down"},
     "SETTINGS": {"mode auto": "Auto", "mode adult": "Adults", "mode kid": "Kids",
                  "night skip": "Skip tonight", "night resume": "Resume schedule",
-                 "orientation normal": "Upright", "orientation inverted": "Inverted"},
+                 "orientation normal": "Upright", "orientation inverted": "Inverted",
+                 "calm on": "Calm on", "calm off": "Calm off", "calm auto": "Calm as set up"},
     "PRIVACY": {"diagnostics": "Download diagnostics JSON", "study off": "Stop study"},
 }
 ACTIONS = {action for group in GROUPS.values() for action in group} | {"scene next"}

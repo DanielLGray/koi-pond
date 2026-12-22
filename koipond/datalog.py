@@ -568,6 +568,9 @@ def session_info(cfg, extra=None):
     if "plug" in cfg:
         public = ("enabled", "poll_seconds", "night_off", "off_after_minutes")
         cfg = dict(cfg, plug={k: cfg["plug"][k] for k in public if k in cfg["plug"]})
+    if "alerts" in cfg:     # (an ntfy topic is as good as a password: anyone who knows it can read the notes)
+        cfg = dict(cfg, alerts={"on": bool(cfg["alerts"].get("ntfy")),
+                                "every_minutes": cfg["alerts"].get("every_minutes")})
     info = {
         "version": __version__,
         "commit": git_commit(Path(__file__).resolve().parent.parent),

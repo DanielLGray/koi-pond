@@ -118,6 +118,27 @@ def test_camera_process_publishes_and_logs(fake_picamera2, tmp_path):
     assert list(tmp_path.glob("detections-*.jsonl"))
 
 
+def test_capture_times_and_timing_pictures_cross_the_process_line(fake_picamera2, tmp_path):
+    from koipond.camera import CameraProcess
+
+    cfg = config.load("/nonexistent")
+    shared = SharedDetections()
+    cam = CameraProcess(cfg["camera"], Mapper((640, 480), (960, 540)), shared, dcfg=cfg["datalog"])
+    cam.check.hold_exposure(True)
+    cam.check.time_frames(True)
+    cam.start()
+    frames = []
+    try:
+        assert wait_until(lambda: shared.snapshot()[1] > 0)
+        assert wait_until(lambda: frames.extend(shared.take_lag_frames()) or len(frames) >= 3)
+    finally:
+        cam.stop()
+        cam.join(5)
+    assert 0.015 < shared.snapshot()[1] - shared.captured < 1.0, "taken 20 ms before it was sent"
+    small, stamp, exposure = frames[0]
+    assert small.shape == (120, 160) and exposure == 0.01
+
+
 def test_camera_process_is_restarted_after_a_crash(fake_picamera2, tmp_path, monkeypatch):
     from koipond.camera import CameraProcess
 

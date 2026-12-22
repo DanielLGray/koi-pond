@@ -1,5 +1,46 @@
 # Changelog
 
+## 2.11.0: what the best systems do
+
+* **Eye safety: the glare shield.** The bit of picture that would shine in someone's eyes is
+  blacked out. The light that lands on a head would otherwise have lit the floor where that head's
+  shadow falls, so the pond blacks out a short streak there for each person: from below the eyes to
+  above the head, wider when they run. On the floor it's mostly inside their own shadow. It works
+  out where the projector is from the calibration (`glare.projector_out_m` for a projector on an
+  arm, or `projector_at`). The camera now measures how tall people are when it can see their whole
+  height. The floor test shows the patches as red rings, to check them against your shadow.
+* **Flash safety.** `tools/flashcheck.py` runs every scene with pretend visitors and key mashing,
+  and counts flashes the way the web's accessibility rule (WCAG 2.3.1) does, red flashes
+  included: no part of the floor may flash more than three times a second. All scenes pass, and a
+  test keeps it that way.
+* **Keeping up with runners.** The camera's picture is about a tenth of a second old by the time
+  the projector shows it. Its age is now measured on every picture (the camera's own timestamps),
+  the alignment check's dots time the projector, and people are drawn where they'll be when the
+  light lands (`[predict]`). People standing still aren't moved.
+* **Squaring up the picture (keystone).** A trapezoid from an angled projector can be squared up
+  from the grown-up menu (K: 1-4 picks a corner, arrows move it) or the phone page. The camera's
+  mapping moves with it: nothing to calibrate again. `koi-pond keystone reset` undoes it.
+* **Lens correction.** Calibration also fits the lens's slight barrel bend when the dots show
+  one, so the corners of the floor are as accurate as the middle.
+* **Floor lidar.** RPLIDAR A1/A2/C1 and LDROBOT LD06/LD19 at ankle height (`[lidar]`): it learns
+  the room, finds legs, and learns where the picture is from the camera while one person walks
+  about. People are put exactly on their legs, the piano plays each foot, and the floor test shows
+  the legs.
+* **Calm mode.** Slower, dimmer, quieter, only the gentle scenes: `koi-pond calm on|off|auto`, the
+  grown-up menu's C, the phone page, or every day at `calm.hours` (winding down before bed).
+* **"Find it!" (`learn`).** A learning game with a voice (espeak-ng): colours, shapes, letters and
+  numbers. It only talks when someone's there, and nothing is ever wrong.
+* **The phone page.** `koi-pond phone on` prints a private link (and a QR code) for controls on a
+  phone on your Wi-Fi: scenes, calm, kids/grown-ups, quiet, night hours, alignment, keystone.
+* **Alerts.** Notes to your phone through the ntfy app (`koi-pond alerts`) when the camera stops,
+  alignment keeps failing, the pond keeps restarting, power or heat is a problem, or an update was
+  rolled back. At most every 6 hours each; the topic never goes into logs or reports.
+* **Updates roll back.** `koi-pond update` waits for the new version to start properly and goes
+  back to the one before if it doesn't.
+* `koi-pond stats` shows the projector's lag, how far ahead people are drawn, the glare shield,
+  calm mode hours and phone use. `koi-pond devices` shows the lidar. The installer adds espeak-ng
+  and qrencode.
+
 ## 2.10.0
 
 * Study expiry stops automatic study pictures in both camera modes. Visitor arrivals leave the

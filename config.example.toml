@@ -79,6 +79,23 @@ every_minutes = 30
 empty_seconds = 90      # the floor has to have been empty this long first
 tolerance = 0.015       # realign when off by more than this share of the picture height (0.015 ~ 1.5%)
 
+[predict]
+# The camera's picture is a moment old by the time the projector shows the pond: people are drawn
+# where they'll be by then (ripples, popped bubbles and piano keys keep up with a running child).
+enabled = true
+display_ms = 0.0        # how late the projector is; 0 = measured by the alignment check (50 until then)
+extra_ms = 0.0          # add (or take off) this much if effects still trail (or overshoot) a runner
+max_ms = 200.0          # never further ahead than this
+
+[glare]
+# Black out the small part of the picture that would shine in someone's eyes (it lands in their own
+# shadow, so it's hardly seen). The floor test shows it as red rings: your head's shadow should be inside.
+enabled = true
+projector_height_m = 0.0   # projector lens to floor; 0 = the same as camera.height_m
+projector_out_m = 0.0      # how much further out toward the picture's middle the projector is than the
+                           # camera (projector on an arm 18 in from the wall, camera on the wall: 0.46)
+projector_at = []          # or say where it is outright: [x, y], fractions of the picture ([0.5, -0.1])
+
 [behaviour]
 scare_radius = 190      # how far a moving person scares the koi (pixels on a 960x540 picture; scaled to yours)
 calm_seconds = 2.5      # stand still this long and the boldest koi come and circle you
@@ -206,3 +223,38 @@ password = ""         # Gen1 plugs only; leave the login off on Gen2 and later
 poll_seconds = 15     # how often to read the projector's power
 night_off = false     # off for the night, on in the morning - only if the projector starts by itself
 off_after_minutes = 2.0   # ...this long after the pond goes dark for the night
+
+[lidar]               # RPLIDAR A1/C1 or LDROBOT LD06/LD19 on the floor at ankle height, on a USB serial adapter
+enabled = false
+model = "auto"        # auto | rplidar | ld06
+port = "auto"
+max_range_m = 6.0
+floor = []            # its [x, y] (mm) of the floor test's corners 1-4; [] = learned from the camera by itself
+snap = true           # put the camera's people exactly on the legs the lidar sees
+
+[calm]
+# Calm mode: slower, dimmer, quieter, only the gentle scenes (koi-pond calm on|off|auto, menu C, phone)
+enabled = false
+hours = ""            # every day at these times too, e.g. "6pm-7pm" to wind down before bed
+scenes = ["koi", "bubbles", "space", "fireflies", "followme", "paint"]
+speed = 0.6           # everything moves at this share of its speed
+brightness = 0.75
+volume = 0.5
+
+[learn]
+# The "Find it!" game (scene learn): colours, shapes, letters and numbers, with a voice
+topics = ["colors", "shapes", "letters", "numbers"]
+targets = 4           # things on the floor at once (2-6)
+voice = true          # say the words (espeak-ng)
+voice_name = "en-us"  # espeak-ng voice: en-us, en-gb, es, fr, de...
+
+[phone]
+# Pond controls on a phone on your home Wi-Fi: koi-pond phone on (shows the link and a QR code)
+enabled = false
+port = 8780
+
+[alerts]
+# Notes to your phone when the pond needs a grown-up (ntfy app): koi-pond alerts shows how
+ntfy = ""             # your ntfy topic (keep it unguessable: it's the only key)
+server = "https://ntfy.sh"
+every_minutes = 360   # the same problem at most this often

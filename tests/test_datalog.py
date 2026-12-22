@@ -206,10 +206,12 @@ def test_the_report_leaves_the_plug_password_and_address_behind(tmp_path, monkey
     monkeypatch.setenv("STATE_DIRECTORY", str(state))
     conf = tmp_path / "config.toml"
     conf.write_text('[camera]\nthreshold = 0.3\n\n[plug]\nenabled = true\nhost = "192.168.1.50"\n'
-                    'password = "hunter2"   # gen1\npoll_seconds = 15\n\n[rest]\nnight = ""\n')
+                    'password = "hunter2"   # gen1\npoll_seconds = 15\n\n[rest]\nnight = ""\n'
+                    '\n[alerts]\nntfy = "koi-secret-topic"\n')
     day = time.strftime('%Y-%m-%d')
     old = {"ts": time.time(), "type": "session_start",
            "config": {"plug": {"enabled": True, "host": "192.168.1.50", "password": "hunter2"},
+                      "alerts": {"ntfy": "koi-secret-topic", "every_minutes": 360},
                       "camera": {"threshold": 0.3}}}
     _write(state / "logs" / f"events-{day}.jsonl", [old, {"ts": time.time(), "type": "visitor", "dwell_s": 3}])
     yesterday = time.strftime('%Y-%m-%d', time.localtime(time.time() - 86400))
@@ -221,6 +223,7 @@ def test_the_report_leaves_the_plug_password_and_address_behind(tmp_path, monkey
     tar = tarfile.open(out)
     everything = b"".join(tar.extractfile(m).read() for m in tar.getmembers() if m.isfile())
     assert b"hunter2" not in everything and b"192.168.1.50" not in everything
+    assert b"koi-secret-topic" not in everything, "the alerts topic is as good as a password"
     cfg = next(tar.extractfile(m).read().decode() for m in tar.getmembers() if m.name.endswith("/config.toml"))
     assert "threshold = 0.3" in cfg and "poll_seconds = 15" in cfg and 'night = ""' in cfg
     ev = next(tar.extractfile(m).read().decode() for m in tar.getmembers() if m.name.endswith(f"events-{day}.jsonl"))

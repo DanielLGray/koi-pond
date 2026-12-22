@@ -214,6 +214,7 @@ def summarise(log_dir, days=7):
     light = defaultdict(lambda: array("d"))   # hour of the day -> the camera's lux readings
     devices = []
     checks, knocks, dnn_ms = [], [], []       # alignment checks, camera knocks, IMX500 network time
+    extras = Counter()                          # phone page, calm mode, keystone, lidar
 
     for stream, r in iter_records(log_dir, days):
         ts = r.get("ts")
@@ -264,8 +265,27 @@ def summarise(log_dir, days=7):
                 checks.append(r)
             elif t == "camera_moved":
                 knocks.append(r)
+            elif t == "phone":
+                extras["phone_actions"] += 1
+            elif t == "calm_mode" and r.get("on"):
+                extras["calm_starts"] += 1
+            elif t == "keystone" and r.get("what") == "done":
+                extras["keystone_changes"] += 1
+            elif t == "lidar_mapped":
+                extras["lidar_mapped"] += 1
         elif stream == "metrics":
             metrics.add(r)
+            lg = r.get("lag")
+            if isinstance(lg, dict) and _num(lg.get("ahead_ms")):
+                extras["lag_n"] += 1
+                extras["ahead_ms_sum"] += lg["ahead_ms"]
+            gl = r.get("glare")
+            if isinstance(gl, dict):
+                extras["glare_metrics"] += 1
+                extras["glare_busy"] += bool(gl.get("patches"))
+                extras["glare_off"] += not gl.get("on", True)
+            if r.get("calm") and _num(r.get("window_s")):
+                extras["calm_s"] += r["window_s"]
         elif stream == "camera":
             if r.get("type") == "light" and _num(r.get("lux")) and _num(r.get("ts")):
                 light[time.localtime(r["ts"]).tm_hour].append(r["lux"])
@@ -362,6 +382,15 @@ def summarise(log_dir, days=7):
         "last": ({"at": _iso(done[-1].get("ts")), "ok": done[-1].get("ok"), "moved": done[-1].get("moved"),
                   "error_px": done[-1].get("error_px"), "why": done[-1].get("why")} if done else None),
         "camera_knocks": len(knocks),
+        "projector_lag_ms": _median([c["display_lag_ms"] for c in done if _num(c.get("display_lag_ms"))]),
+    }
+    out["extras"] = {
+        "drawn_ahead_ms_mean": round(extras["ahead_ms_sum"] / extras["lag_n"], 1) if extras["lag_n"] else None,
+        "glare_shield_active_pct": _pct(extras["glare_busy"], extras["glare_metrics"]) if extras["glare_metrics"] else None,
+        "glare_shield_off": bool(extras["glare_off"]) and extras["glare_off"] == extras["glare_metrics"],
+        "calm_hours": round(extras["calm_s"] / 3600, 1), "calm_starts": extras["calm_starts"],
+        "phone_actions": extras["phone_actions"], "keystone_changes": extras["keystone_changes"],
+        "lidar_mapped": extras["lidar_mapped"],
     }
 
     # Time and visitors per scene
@@ -552,6 +581,9 @@ def suggestions(s, config):
     if we.get("failed", 0) >= 3 and not we.get("fetched"):
         tips.append(f"The weather badge never got the weather ({we.get('last_error')}). Check the internet "
                     "connection, or set weather.place (try 'koi-pond weather').")
+    if (s.get("extras") or {}).get("glare_shield_off"):
+        tips.append("The glare shield is off because the calibration doesn't say where the camera is: set "
+                    "glare.projector_at to where the projector is (see docs/ROOM.md).")
     al = s.get("alignment") or {}
     if al.get("failed", 0) >= 3 and al["failed"] > al.get("checks", 0) / 2:
         tips.append(f"{al['failed']} of {al['checks']} alignment checks couldn't find the dots: has the camera or "
@@ -647,6 +679,23 @@ def format_text(s):
           f"camera knocked {al['camera_knocks']} time(s)"
           + (f"; last {last['at']}: " + ("realigned" if last.get("moved") else "lined up" if last.get("ok")
                                          else f"failed ({last.get('why')})") if last else ""))
+    ex = s.get("extras") or {}
+    bits = []
+    if al.get("projector_lag_ms") is not None:
+        bits.append(f"projector lag {al['projector_lag_ms']} ms")
+    if ex.get("drawn_ahead_ms_mean") is not None:
+        bits.append(f"people drawn {ex['drawn_ahead_ms_mean']} ms ahead")
+    if ex.get("glare_shield_active_pct") is not None:
+        bits.append(f"glare shield busy {ex['glare_shield_active_pct']}% of the time"
+                    + (" (off: no camera position)" if ex.get("glare_shield_off") else ""))
+    if ex.get("calm_hours"):
+        bits.append(f"calm mode {ex['calm_hours']} h")
+    for key, words in (("phone_actions", "phone page actions"), ("keystone_changes", "keystone changes"),
+                       ("lidar_mapped", "lidar mappings learned")):
+        if ex.get(key):
+            bits.append(f"{ex[key]} {words}")
+    if bits:
+        w("Extras     " + ", ".join(bits))
     if s.get("scenes"):
         w("Scenes     " + ", ".join(f"{k} {v['hours']} h / {v['visitors']} visitors"
                                    for k, v in sorted(s["scenes"].items(), key=lambda kv: -kv[1]["hours"])))

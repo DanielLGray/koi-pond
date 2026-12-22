@@ -46,8 +46,11 @@ low ceiling mount: the same settings apply.
   whose picture is a clear trapezoid, if feet come out wrong with `"auto"`. In `koi-pond scene
   test`, the ring should sit under your feet, not under your chest.
 * A picture that's slightly wider at the far end is fine: calibration lines up where people
-  stand with what's drawn, whatever its shape. If the shapes look stretched, use the projector's
-  keystone setting, then run `koi-pond calibrate` again (keystone moves the picture).
+  stand with what's drawn, whatever its shape. If the shapes look stretched, square it up from
+  the grown-up menu or the phone page ([below](#squaring-up-the-picture)): the camera's mapping
+  moves with it, so there's nothing to calibrate again.
+* Set `glare.projector_out_m` to how much further out from the wall the projector is than the
+  camera (18 in = 0.46), so the [glare shield](#eye-safety-the-glare-shield) knows where the lens is.
 * Shadows. Anyone standing in the beam of a low projector throws a long shadow, pointing away
   from the spot under the projector: a 1 m toddler standing 1 m from that spot, with the projector
   1.68 m up, hides about 1.5 m of floor beyond them (from a 2.4 m ceiling it's about 0.7 m). Near
@@ -65,6 +68,79 @@ low ceiling mount: the same settings apply.
 Each check is logged (`align_check` and `camera_moved` in the events log, "Alignment check" in
 `koi-pond logs`). The mapping before each change is kept in `profiles/`, so
 `koi-pond profile restore before-...` can undo one.
+
+## Eye safety: the glare shield
+
+A projector 1.7 m up shines down past everyone on the floor, and a toddler looking up looks
+straight into the lens. Commercial floor projectors black out the part of the picture that would
+land on someone's face; the pond does the same, on by default (`[glare]`).
+
+The light that reaches someone's head is the light that would have lit the floor where their
+head's shadow falls: further out from the projector than they're standing, the more so the closer
+their head is to the lens. So for each person the pond blacks out a short streak there, from below
+their eyes to above their head, a little wider than a head (wider when they run). On the floor
+that's mostly inside their own shadow, so it's hardly noticed.
+
+It needs to know where the projector is:
+
+* Its height: `glare.projector_height_m` (0 = the same as `camera.height_m`).
+* The spot on the floor under the lens. By default that's the spot under the camera (the
+  calibration knows it), which is right when they're mounted together. If the projector sticks out
+  further than the camera (an arm), set `projector_out_m` to the difference. Or set it outright:
+  `projector_at = [0.5, -0.1]` (fractions of the picture: a little beyond the middle of the top
+  edge).
+* How tall each person is. The camera works it out when it can see someone's whole height (from a
+  wall it usually can). Otherwise kids are taken to be 0.7-1.4 m and grown-ups 1.35-1.95 m.
+
+To check it, show the floor test (`koi-pond scene test`): the patches are drawn as red rings
+instead of black. Stand in the picture and look at your head's shadow: it should be inside the
+rings. If the rings are off to one side, adjust `projector_out_m` or `projector_at`.
+
+## Keeping up with runners
+
+The camera's picture is a moment old by the time the pond has drawn it and the projector shows
+it: about a tenth of a second, in which a running child covers 20 cm. So the pond draws everyone
+where they'll be when the light reaches the floor (`[predict]`). People standing still aren't
+moved at all.
+
+Each part of the delay is measured: the camera's own timestamps give its part, the pond times its
+drawing every frame, and the alignment check's dots time the projector (from handing it a frame
+to the camera seeing the dot light up; `koi-pond stats` shows it). If effects still trail a
+runner, add a little with `predict.extra_ms`; if they run ahead, take some off.
+
+## Squaring up the picture
+
+A projector at an angle throws a trapezoid. Its own keystone setting may only fix one direction,
+and blurs the picture. The pond can square it up itself instead: it draws its picture into a
+slightly smaller, reshaped area of the projector's frame.
+
+From the grown-up menu (hold Esc 3 s, then K): a grid and four numbered corners appear. Press 1-4
+to pick a corner and the arrow keys to move it, until the grid looks square and the circle round
+on your floor. Enter keeps it, Esc undoes it, R puts all four corners back. The phone page has the
+same buttons ("Square up the picture"), which is handier: you can stand on the floor and watch.
+`koi-pond keystone reset` undoes it from the terminal. After `koi-pond orientation`, square it
+up again (the corners belong to the old orientation).
+
+The camera's mapping is moved along with the picture, so nothing needs calibrating again
+(calibration and setup draw through the same correction). Corners can come in by up to a third
+of the picture. On a Pi 4 it costs a few milliseconds a frame (smoother with `python3-opencv`
+installed).
+
+The calibration also straightens the camera lens's slight barrel bend, when the twelve dots show
+one clearly (`lens_k1` in calibration.json; the log says "Lens correction"). That keeps the
+corners of the floor accurate, not just the middle.
+
+## Calm mode
+
+A slower, dimmer, quieter pond with only the gentle scenes (koi, bubbles, space, fireflies,
+follow-me, paint), for a child who's overwhelmed by a lot going on, or winding down before bed.
+Everything moves at 60% speed, the picture dims to 75% and the sound to half (`[calm]`).
+
+* By hand: `koi-pond calm on` / `off` / `auto`, the grown-up menu's C, or the phone page.
+* Every day at set times: `calm.hours = "6pm-7pm"`. Always: `calm.enabled = true`.
+
+By hand wins until it's set back to `auto`. In calm mode the scene rotation and "next scene" keep
+to `calm.scenes`; a grown-up can still pick any scene by name.
 
 ## Start with the Pi AI Camera
 
@@ -149,6 +225,43 @@ python3 tools/gpu/storage.py ~/koi-pond-data/koipond --keep 3
 
 Add `--apply` to delete only the listed older `last.pt` files. It preserves the newest three complete
 runs, folders containing a `KEEP` file, best weights, images and labels. Nothing is pruned automatically.
+
+## The phone page
+
+Pond controls on your phone, over your home Wi-Fi: what's on, pick a scene, calm mode, kids or
+grown-ups, quiet, no night hours tonight, check the alignment, and square up the picture.
+
+```
+koi-pond phone on        # turns it on, prints the link and shows a QR code to scan
+koi-pond phone link      # the link again
+koi-pond phone new-link  # a new secret: the old link stops working at once
+koi-pond phone off
+```
+
+The link has a long secret in it: anyone with the link on your Wi-Fi can use the page, nobody
+without it. Bookmark it, and don't share it outside the house. The page can't change settings,
+see the camera or run commands. It's plain HTTP on your local network only (port 8780,
+`phone.port`); the pond's router doesn't need any ports opening.
+
+## Alerts on your phone
+
+The pond can send a short note to your phone when it needs a grown-up, through the free ntfy app
+(no account): the camera stopped or got stuck, the alignment check keeps failing, the pond keeps
+restarting, the Pi is short of power or too hot, or an update was rolled back.
+
+1. Install ntfy on your phone and subscribe to a topic name nobody would guess. `koi-pond alerts`
+   suggests one.
+2. `koi-pond alerts <that-topic>`. It sends a test note.
+
+Each kind of note comes at most every 6 hours (`alerts.every_minutes`). The notes are fixed words:
+no pictures, nothing about who was there. The topic is the only key, so it's kept out of logs and
+`koi-pond report`. `koi-pond alerts off` stops them.
+
+## Updates that go wrong
+
+`koi-pond update` waits up to two minutes for the new version to come up properly. If it doesn't
+(it crashes at start, say), it goes back to the version that was there before, shows the last
+log lines, and sends an alert if they're set up. The next update tries again as usual.
 
 ## Adult controls and play
 
@@ -268,6 +381,28 @@ exposure before capture returns and projector processing.
 
 * **iPhone SE** On the Pi run `python3 tools/phone.py HOST CERT.pem KEY.pem` with a LAN hostname and matching TLS certificate trusted by Safari. Restrict TCP 8767 to your LAN. Open the temporary URL, tap Enable motion and allow access. Keep the page awake. A shake sends a timestamped splash. The phone sends no raw motion history. Stop the server after use.
 * **Capture** Add `--capture /private/folder` to the camera helper to opt in to up to 100 coarse silhouettes and floor masks per run. No RGB frame or speech is saved by this helper. Treat silhouettes as private. This is separate from the original picture study.
+
+## Floor lidar
+
+A small spinning laser scanner lying on the floor at the edge of the play area, at ankle height,
+sees legs themselves to a centimetre or two, ten times a second. The camera has to work out where
+feet are from above; the lidar knows. Commercial interactive floors use the same idea.
+
+* Supported: Slamtec RPLIDAR A1, A2 and C1, and LDROBOT LD06/LD19 (and the boards built on them),
+  on their USB serial adapters.
+* Put it on the floor at one edge of the picture, or a little outside it, so it can see across the
+  whole floor. Nothing in front of it should sit in the beam (chair legs are fine: it learns the room).
+* `[lidar] enabled = true`. It finds the adapter and the kind by itself.
+* It learns where the picture is from the camera: while one person walks about alone, where the
+  camera puts them and where the lidar sees them are paired up, and after enough pairs from all
+  over the floor (a minute or two of walking around) the mapping is fitted, saved and improved.
+  `koi-pond devices --watch` shows how far it has got. Or set it outright, like the radar: show the
+  floor test, stand on corner 1 and note the leg positions in `koi-pond devices --watch`, then 2, 3
+  and 4, and put them in `floor = [[x1, y1], ...]`.
+* Then: the camera's people are put on the legs the lidar sees (`snap`), the piano plays each foot,
+  anyone the lidar sees keeps the pond awake, and the floor test shows each leg as a green ring.
+* If it's moved, it notices (it stops lining up with the camera) and learns again. `koi-pond lidar
+  relearn` starts again by hand.
 
 ## Radar, light sensor and smart plug
 

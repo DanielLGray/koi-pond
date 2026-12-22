@@ -122,7 +122,7 @@ def test_ai_worker_publishes_people(monkeypatch):
     pts, stamp, status, kind = shared.snapshot()
     assert kind == "ai" and status == "ai"
     assert len(pts) == 1, pts  # the cat is below threshold, the chair isn't a wanted class
-    x, y, r, cls, size = pts[0]
+    x, y, r, cls, size, tall = pts[0]
     assert cls == 0
     assert abs(x - 480) < 2 and abs(y - 270) < 2 and 25 <= r <= 160
     # 64x96 camera px box, scaled ~1.31 onto a 540-high pond: looks ~0.19 of the picture tall
@@ -189,3 +189,77 @@ def test_reviewed_model_uses_room_ids_in_live_and_camera_test():
     assert raw[0][3] == camera.KID
     assert camera.wanted_classes(rig, {"classes": ["person"]}, True) == {
         camera.KID, camera.ADULT, camera.HAND, camera.FOOT, camera.TOY}
+
+
+class StampedCamera(FakePicamera2):
+    """Frames with the camera's own timestamps (the kernel's monotonic clock), taken 30 ms ago."""
+
+    def capture_metadata(self):
+        time.sleep(0.01)
+        return {"SensorTimestamp": time.monotonic_ns() - 30_000_000, "ExposureTime": 8000}
+
+    def capture_request(self):
+        time.sleep(0.01)
+        req = FakeRequest()
+        stamp = time.monotonic_ns() - 30_000_000
+        req.get_metadata = lambda: {"SensorTimestamp": stamp, "ExposureTime": 8000}
+        return req
+
+
+def test_capture_times_and_timing_pictures(monkeypatch):
+    install_fakes(monkeypatch)
+    monkeypatch.setattr(sys.modules["picamera2"], "Picamera2", StampedCamera)
+    from koipond import config
+    from koipond.camera import CameraWorker
+    from koipond.geometry import Mapper
+    from koipond.tracker import SharedDetections
+
+    cfg = config.load("/nonexistent")
+    shared = SharedDetections()
+    w = CameraWorker(cfg["camera"], Mapper((640, 480), (960, 540)), shared)
+    w.check.hold_exposure(True)
+    w.check.time_frames(True)
+    w.start()
+    deadline = time.monotonic() + 3
+    frames = []
+    while time.monotonic() < deadline and (shared.snapshot()[1] == 0 or len(frames) < 3):
+        frames += shared.take_lag_frames()
+        time.sleep(0.02)
+    w.stop()
+    w.join(2)
+    age = shared.snapshot()[1] - shared.captured
+    assert 0.025 < age < 0.5, "the points carry when their picture was taken"
+    assert len(frames) >= 3
+    small, stamp, exposure = frames[0]
+    assert small.shape == (120, 160) and exposure == 0.008 and abs(time.monotonic() - stamp) < 3
+
+
+def test_no_timing_pictures_unless_the_exposure_is_held(monkeypatch):
+    install_fakes(monkeypatch)
+    monkeypatch.setattr(sys.modules["picamera2"], "Picamera2", StampedCamera)
+    from koipond import config
+    from koipond.camera import CameraWorker
+    from koipond.geometry import Mapper
+    from koipond.tracker import SharedDetections
+
+    cfg = config.load("/nonexistent")
+    shared = SharedDetections()
+    w = CameraWorker(cfg["camera"], Mapper((640, 480), (960, 540)), shared)
+    w.check.time_frames(True)                      # (but the alignment check isn't running)
+    w.start()
+    deadline = time.monotonic() + 1.5
+    while time.monotonic() < deadline and shared.snapshot()[1] == 0:
+        time.sleep(0.02)
+    time.sleep(0.2)
+    w.stop()
+    w.join(2)
+    assert shared.take_lag_frames() == []
+
+
+def test_a_bad_capture_time_is_taken_as_now():
+    from koipond.tracker import SharedDetections
+    s = SharedDetections()
+    s.publish([], "ai", captured=time.monotonic() - 5000)     # (another clock)
+    assert abs(s.captured - time.monotonic()) < 0.1
+    s.publish([], "ai", captured=time.monotonic() + 3)        # (the future)
+    assert abs(s.captured - time.monotonic()) < 0.1

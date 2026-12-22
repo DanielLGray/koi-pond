@@ -84,11 +84,12 @@ def _moment(name):
         return name
 
 
-PRIVATE = {"plug": ("password", "host")}    # settings that never leave the Pi in a report
+PRIVATE = {"plug": ("password", "host"), "alerts": ("ntfy",)}    # settings that never leave the Pi in a report
 
 
 def _public_config(text):
-    """config.toml without the smart plug's password and address (lines under [plug])."""
+    """config.toml without the smart plug's password and address (lines under [plug]) or the
+    alerts' ntfy topic."""
     out, section = [], None
     for line in text.splitlines(keepends=True):
         head = line.strip()
@@ -109,13 +110,17 @@ def _public_events(path):
     try:
         with opener(path, "rb") as f:
             for line in f:
-                if b'"session_start"' in line and b'"plug"' in line:
+                if b'"session_start"' in line and any(f'"{s}"'.encode() in line for s in PRIVATE):
                     try:
                         r = json.loads(line)
-                        plug = ((r.get("config") or {}).get("plug"))
-                        if isinstance(plug, dict) and any(k in plug for k in PRIVATE["plug"]):
-                            for k in PRIVATE["plug"]:
-                                plug.pop(k, None)
+                        changed = False
+                        for section, keys in PRIVATE.items():
+                            part = (r.get("config") or {}).get(section)
+                            if isinstance(part, dict) and any(k in part for k in keys):
+                                for k in keys:
+                                    part.pop(k, None)
+                                changed = True
+                        if changed:
                             line = (json.dumps(r, separators=(",", ":"), default=str) + "\n").encode()
                     except (ValueError, AttributeError):
                         line = b""     # (can't check it: leave it out rather than risk it)

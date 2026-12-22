@@ -11,6 +11,8 @@ import numpy as np
 
 log = logging.getLogger("koipond.geometry")
 
+AI_CAMERA_HFOV = 66.0   # Raspberry Pi AI Camera: horizontal field of view, degrees (66 +/- 3)
+
 
 def _normalise(pts):
     c = pts.mean(axis=0)
@@ -85,10 +87,84 @@ def reprojection_errors(H, src, dst):
     return [float(np.hypot(*(np.subtract(apply(H, *s), d)))) for s, d in zip(src, dst)]
 
 
-class Mapper:
-    """Maps camera pixels to pond (render-canvas) pixels."""
+# ---------------------------------------------------------------------------- the camera's lens
+LENS_LIMIT = 0.25          # |k1| beyond this is no lens the pond would be used with: a bad fit
 
-    def __init__(self, cam_size, pond_size, H=None):
+
+def _lens_f(cam_size):
+    """A focal length to measure the bend in (the AI Camera's, for this picture size)."""
+    return (cam_size[0] / 2.0) / math.tan(math.radians(AI_CAMERA_HFOV) / 2.0)
+
+
+def undistort(x, y, k1, cam_size):
+    """Straighten a camera pixel: moved out from (or in toward) the middle by k1 * r^2, r measured
+    in focal lengths. Works on numbers or numpy arrays."""
+    if not k1:
+        return x, y
+    cx, cy = cam_size[0] / 2.0, cam_size[1] / 2.0
+    f = _lens_f(cam_size)
+    dx, dy = x - cx, y - cy
+    s = 1.0 + k1 * (dx * dx + dy * dy) / (f * f)
+    return cx + dx * s, cy + dy * s
+
+
+def fit_lens(cam, pond, cam_size):
+    """The lens bend and mapping that fit the calibration's dots best: (k1, H, rms). k1 stays 0
+    unless it clearly helps - twelve dots can be bent to fit anything a little."""
+    cam = np.asarray(cam, dtype=np.float64)
+    pond = np.asarray(pond, dtype=np.float64)
+
+    def fit(k):
+        ux, uy = undistort(cam[:, 0], cam[:, 1], k, cam_size)
+        src = np.column_stack([ux, uy])
+        H = find_homography(src, pond)
+        e = np.array(reprojection_errors(H, src, pond))
+        return float(np.sqrt((e ** 2).mean())), H
+
+    rms0, H0 = fit(0.0)
+    if len(cam) < 10:
+        return 0.0, H0, rms0
+    best = (rms0, 0.0, H0)
+    for k in np.arange(-LENS_LIMIT, LENS_LIMIT + 1e-9, 0.01):
+        try:
+            r, H = fit(float(k))
+        except ValueError:
+            continue
+        if r < best[0]:
+            best = (r, float(k), H)
+    lo = best[1]
+    for k in np.arange(lo - 0.01, lo + 0.01 + 1e-9, 0.001):           # then finer
+        try:
+            r, H = fit(float(k))
+        except ValueError:
+            continue
+        if r < best[0]:
+            best = (r, float(k), H)
+    rms, k1, H = best
+    if k1 and rms < 0.75 * rms0 and rms0 - rms > 0.5 and abs(k1) < LENS_LIMIT:
+        return round(k1, 4), H, rms
+    return 0.0, H0, rms0
+
+
+def undistort_box(cx, cy, bw, bh, k1, cam_size):
+    """A camera box (middle, width, height) straightened through the lens correction."""
+    if not k1:
+        return cx, cy, bw, bh
+    xs = np.array([cx - bw / 2, cx + bw / 2, cx + bw / 2, cx - bw / 2, cx])
+    ys = np.array([cy - bh / 2, cy - bh / 2, cy + bh / 2, cy + bh / 2, cy])
+    ux, uy = undistort(xs, ys, k1, cam_size)
+    return float(ux[4]), float(uy[4]), float(ux[:4].max() - ux[:4].min()), float(uy[:4].max() - uy[:4].min())
+
+
+class Mapper:
+    """Maps camera pixels to pond (render-canvas) pixels.
+
+    k1: the camera lens's barrel (k1 > 0 straightens it out) or pincushion bend, fitted at
+    calibration (fit_lens). Straight lines on the floor come out slightly curved through a wide lens,
+    and one flat mapping can't follow a curve: without this, the corners of the floor are off by a
+    few centimetres. 0 = no correction (older calibrations)."""
+
+    def __init__(self, cam_size, pond_size, H=None, k1=0.0):
         self.cam_size = tuple(cam_size)
         self.pond_size = tuple(pond_size)
         self.calibrated = H is not None
@@ -96,14 +172,21 @@ class Mapper:
             # Uncalibrated guess: camera frame stretched over the whole pond.
             H = np.diag([pond_size[0] / cam_size[0], pond_size[1] / cam_size[1], 1.0])
         self.H = [list(map(float, r)) for r in np.asarray(H)]
+        self.k1 = float(k1) if math.isfinite(float(k1)) else 0.0
+
+    def undistort(self, x, y):
+        """A camera pixel as it would be through a perfect (pinhole) lens."""
+        return undistort(x, y, self.k1, self.cam_size)
 
     def to_pond(self, x, y):
+        if self.k1:
+            x, y = undistort(x, y, self.k1, self.cam_size)
         return apply(self.H, x, y)
 
     def scale_at(self, x, y):
-        ax, ay = apply(self.H, x, y)
-        bx, by = apply(self.H, x + 10, y)
-        cx, cy = apply(self.H, x, y + 10)
+        ax, ay = self.to_pond(x, y)
+        bx, by = self.to_pond(x + 10, y)
+        cx, cy = self.to_pond(x, y + 10)
         return (np.hypot(bx - ax, by - ay) + np.hypot(cx - ax, cy - ay)) / 20.0
 
     @classmethod
@@ -133,11 +216,15 @@ class Mapper:
             why = homography_problem(H, cam_size, pond_size, strict=False)
             if why:
                 raise ValueError(why)
+            k1 = float(data.get("lens_k1", 0.0) or 0.0)
+            if not (math.isfinite(k1) and abs(k1) <= LENS_LIMIT) or (ccw, cch) != tuple(cam_size):
+                k1 = 0.0          # (a lens fitted to another picture size doesn't carry over)
         except (KeyError, IndexError, TypeError, ValueError, ZeroDivisionError, AttributeError) as e:
             log.error("Calibration %s is damaged (%s) - run 'koi-pond calibrate'. Using a rough guess.", path, e)
             return cls(cam_size, pond_size)
-        log.info("Loaded calibration from %s (rms error %.1f px)", path, data.get("rms_error_px", -1))
-        mapper = cls(cam_size, pond_size, H)
+        log.info("Loaded calibration from %s (rms error %.1f px%s)", path, data.get("rms_error_px", -1),
+                 f", lens correction {k1:+.3f}" if k1 else "")
+        mapper = cls(cam_size, pond_size, H, k1)
         mapper.flip = flip
         return mapper
 
@@ -148,6 +235,7 @@ class Mapper:
             "camera_size": list(self.cam_size),
             "pond_size": list(self.pond_size),
             "homography": self.H,
+            "lens_k1": round(self.k1, 5),
         }
         data.update(extra or {})
         if os.path.isfile(path):
@@ -176,9 +264,6 @@ class Mapper:
 # thing points at one spot in the picture - where the camera's straight-down line would show
 # (the "nadir"). Their feet are the end of the box nearest that spot: that point is on the floor,
 # so the calibration maps it exactly, and the foot itself is a few centimetres further in.
-
-AI_CAMERA_HFOV = 66.0   # Raspberry Pi AI Camera: horizontal field of view, degrees (66 +/- 3)
-
 
 def camera_pose(H, cam_size, hfov_deg=AI_CAMERA_HFOV):
     """The camera's position over the floor, from a camera->pond homography and the lens's field
@@ -214,15 +299,66 @@ def camera_pose(H, cam_size, hfov_deg=AI_CAMERA_HFOV):
     if not np.all(np.isfinite(C)) or abs(C[2]) < 1.0:
         return None
     down = K @ (R @ np.array([0.0, 0.0, -math.copysign(1.0, C[2])]))
+    up = math.copysign(1.0, C[2])          # which way of the floor's third axis is up, toward the camera
+    t = -R @ C                             # (after squaring R up)
     return {"nadir": (float(C[0]), float(C[1])), "height": abs(float(C[2])),
             "tilt": math.degrees(math.acos(min(1.0, abs(float(R[2, 2]))))),
-            "down": tuple(float(v) for v in down)}
+            "down": tuple(float(v) for v in down),
+            "P": K @ np.column_stack([R, t]), "up": up}
 
 
 def camera_nadir(H, cam_size, hfov_deg=AI_CAMERA_HFOV):
     """(x, y, height, tilt) from camera_pose, or None."""
     p = camera_pose(H, cam_size, hfov_deg)
     return None if p is None else (p["nadir"][0], p["nadir"][1], p["height"], p["tilt"])
+
+
+def _toward_down(pose, cx, cy):
+    """Unit vector from (cx, cy) toward where straight down shows in the picture, and how far that is."""
+    dx, dy, dw = pose["down"]
+    if dw > 1e-9:
+        u = np.array([dx / dw - cx, dy / dw - cy])
+        dist = float(np.hypot(*u))
+    else:
+        u, dist = np.array([dx, dy]), float("inf")
+    n = float(np.hypot(*u))
+    return (u / n if n > 1e-9 else None), dist
+
+
+def standing_height(pose, box, feet, cam_size=None, radius=0.0):
+    """How tall something standing at `feet` (pond pixels) is, in pond pixels, from its camera box
+    (cx, cy, w, h): the top of an upright person is the end of the box away from straight down,
+    and it is straight above their feet. radius: how far the far side of their head is from the
+    middle (pond pixels) - the box's end is that, not the middle of the head. 0 when the picture
+    can't tell: right under the camera (the box is the top of their head), or the top cut off by
+    the edge of the picture."""
+    cx, cy, bw, bh = box
+    u, dist = _toward_down(pose, cx, cy)
+    if u is None or bw <= 0 or bh <= 0 or dist < 0.6 * math.hypot(bw, bh):
+        return 0.0
+    t = min((bw / 2) / abs(u[0]) if abs(u[0]) > 1e-9 else float("inf"),
+            (bh / 2) / abs(u[1]) if abs(u[1]) > 1e-9 else float("inf"))
+    qx, qy = cx - u[0] * t, cy - u[1] * t                 # the top of their head, in the picture
+    if cam_size is not None:
+        cw, ch = cam_size
+        if qx < 2 or qy < 2 or qx > cw - 2 or qy > ch - 2:
+            return 0.0
+    P = np.asarray(pose["P"], dtype=np.float64)
+    fx, fy = feet
+    away = np.array([fx, fy]) - np.array(pose["nadir"])
+    n = float(np.hypot(*away))
+    if radius and n > 1e-6:
+        fx, fy = fx + away[0] / n * radius, fy + away[1] / n * radius
+    a = P @ np.array([fx, fy, 0.0, 1.0])
+    b = P[:, 2] * pose["up"]                              # one pond pixel straight up
+    # (a + h b) projects onto (qx, qy): least squares in h over both coordinates
+    c = np.array([b[0] - qx * b[2], b[1] - qy * b[2]])
+    d = np.array([qx * a[2] - a[0], qy * a[2] - a[1]])
+    den = float(c @ c)
+    if den < 1e-12:
+        return 0.0
+    h = float(c @ d) / den
+    return h if math.isfinite(h) and h > 0 else 0.0
 
 
 def foot_point(H, pose, box, foot_px):

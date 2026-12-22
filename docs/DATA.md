@@ -63,14 +63,14 @@ Older days end in `.jsonl.gz`.
 
 | type | fields |
 |---|---|
-| `session_start` | `profile` (pi4 / pi3 / …), `ram_mb`, `camera_mode` (process / thread), `version`, `commit`, `python`, `pygame`, `sdl`, `numpy`, `picamera2`, `os`, `kernel`, `model`, `boot_id`, `uptime_s`, `clock_synced`, `config` (full effective config), `display` {driver, output, canvas, mode}, `calibration` {created, rms_error_px, dots_seen}, `camera` ("ai"/"motion"/"off"), `demo`, `headless`, `people_mode` (auto / kid / adult), `adult_threshold`, `console_muted`, `weather`, `study` (its settings, or null), `input_devices` (names) |
+| `session_start` | `profile` (pi4 / pi3 / …), `ram_mb`, `camera_mode` (process / thread), `version`, `commit`, `python`, `pygame`, `sdl`, `numpy`, `picamera2`, `os`, `kernel`, `model`, `boot_id`, `uptime_s`, `clock_synced`, `config` (full effective config), `display` {driver, output, canvas, mode}, `calibration` {created, rms_error_px, dots_seen}, `camera` ("ai"/"motion"/"off"), `demo`, `headless`, `people_mode` (auto / kid / adult), `adult_threshold`, `console_muted`, `weather`, `study` (its settings, or null), `input_devices` (names), `glare`, `predict`, `lidar`, `phone`, `keystone` (true = squared up), `calm` (how it's set), `alerts` (true = set up; the topic itself is never logged) |
 | `session_end` | `reason` (signal / quit / frames / error / no_display / camera_stalled / projector_on / study_over / setup_requested / camera_stuck), `frames`, `runtime_s`, `visitors`, `dropped` |
 | `scene` | `name`, `reason` (start / request / input / playlist), `build_ms` |
 | `previous_session_unclean` | `previous_sid` |
 | `fps_change` | `old`, `new`, `reason` ("too slow" / "headroom"), `scene`. The adaptive frame rate stepping down or back up |
 | `camera_process_exit` | `code` (negative = killed by that signal), `lived_s`. The camera process died and is being restarted |
 | `camera_stall` | `silent_s`, `had_frames`. The camera stopped sending results (hung) and was restarted: the camera process on a Pi 4/5, the whole pond on a Pi 3 |
-| `visitor` | logged when someone leaves: `scene`, `cls` (0 person, 16 cat, 17 dog, 36 ball, -1 motion), `pid`, `dwell_s`, `distance_px`, `calm_s` (time standing still), `max_speed` (px/s), `max_feeding` (most koi circling them at once), `start`, `end` [x, y], `r`, `ongoing` (still there at shutdown), `kind` (adult / kid / null), `kinds_seen` (both if they flipped), `size_med` / `size_lo` / `size_hi` (median, 10th and 90th percentile of how big they looked, as a fraction of the picture height), `size_n`, `path` (study mode: [seconds since arriving, x, y] every 0.5 s, thinned to under 240 points for long visits), `pond` (awake / resting / night / projector_off when they left: `stats` counts people who came while it was dark apart) |
+| `visitor` | logged when someone leaves: `scene`, `cls` (0 person, 16 cat, 17 dog, 36 ball, -1 motion), `pid`, `dwell_s`, `distance_px`, `calm_s` (time standing still), `max_speed` (px/s), `max_feeding` (most koi circling them at once), `start`, `end` [x, y], `r`, `ongoing` (still there at shutdown), `kind` (adult / kid / null), `kinds_seen` (both if they flipped), `size_med` / `size_lo` / `size_hi` (median, 10th and 90th percentile of how big they looked, as a fraction of the picture height), `size_n`, `height_m` (how tall the camera measured them, when it could see their whole height), `path` (study mode: [seconds since arriving, x, y] every 0.5 s, thinned to under 240 points for long visits), `pond` (awake / resting / night / projector_off when they left: `stats` counts people who came while it was dark apart) |
 | `mouse` | a mouse session ended (untouched for `idle_seconds`): `scene`, `seconds`, `clicks`, `scrolls`, `distance_px` |
 | `mash` | a keyboard-mashing session ended (no key for 2.5 s): `scene`, `seconds`, `presses` |
 | `mode` | `mode` (auto / kid / adult), `reason` (request / menu) |
@@ -80,9 +80,14 @@ Older days end in `.jsonl.gz`.
 | `camera_status` | `status` ("starting camera", "ai", "motion", "camera error: …", "fallback to motion: …"), `detector` |
 | `calibration` | `ok`, `ai`, `rms_error_px`, `dots_seen`, `contrast` (projector white vs the unlit floor, as the camera sees it; under 6:1 is too bright a room), `created` or `error` |
 | `setup` | `ok`, and `rms_error_px`, `dots_seen` or `error`: the guided setup at start-up |
-| `align_check` | `scene`, `ok`, `seen` / `of` (dots the camera found), `peaks`, `error_px` (how far off the stored mapping was), `tolerance_px`, `moved` (true = realigned and saved), `rms_px` (the new fit), `why` (if it failed), `aborted` (someone stepped on, the pond went dark, no picture), `failures` (in a row). See ROOM.md, "Staying lined up" |
+| `align_check` | `scene`, `ok`, `seen` / `of` (dots the camera found), `peaks`, `error_px` (how far off the stored mapping was), `tolerance_px`, `moved` (true = realigned and saved), `rms_px` (the new fit), `why` (if it failed), `aborted` (someone stepped on, the pond went dark, no picture), `failures` (in a row), `display_lag_ms` / `lag_samples` (how late the projector shows a frame, timed with the dots). See ROOM.md, "Staying lined up" |
 | `camera_moved` | `scene`, `dx`, `dy` (camera pixels), `deg`: the camera noticed it had been knocked and is following it (an alignment check confirms it once the floor is clear) |
 | `plug` | `on`, `night`: the smart plug switched the projector |
+| `calm_mode` | `on`, `why` (how it's set: by hand, config, hours). Calm mode started or ended |
+| `calm` | `what` (on / off / auto), `reason` (menu / phone). Someone set calm mode by hand |
+| `phone` | `action`, `arg`: something done from the phone page |
+| `keystone` | `what` (start / done / cancel), `corners` (fractions of the projector's frame, corners 1-4) |
+| `lidar_mapped` | `pairs`: the floor lidar learned (or improved) where the picture is |
 | `snapshot` | `kind` (camera/pond), `file`, `reason` (request; periodic = on the `snapshot_minutes` timer when someone is seen, or hourly; timer = a study's every-5-minutes picture, taken whether or not anyone is seen; visitor = someone arrived, in a study), plus `det` (camera) or `state` (pond: every fish, person, pad, and the `rest` state) |
 | `input_devices` | `added`, `removed`, `now`: keyboards and mice the kernel lists, checked every minute (a Bluetooth mouse drops off when it sleeps or loses its connection) |
 | `no_display` | `error`. The projector was off or unplugged at start-up (the pond waits for it), or the screen was lost mid-run |
@@ -104,8 +109,17 @@ Older days end in `.jsonl.gz`.
  "camera": {"status": "ai", "fps": 15.0, "inference_hz": 14.9, "points": 37, "errors": 0},
  "sys": {"temp_c": 61.2, "throttled": 0, "undervolt": false, "mem_avail_mb": 182,
          "rss_mb": 96.3, "cpu_pct": 71.0, "load1": 1.2},
- "log": {"dropped": 0, "write_errors": 0}, "rest": {"awake": 9.0, "resting": 6.0}}
+ "log": {"dropped": 0, "write_errors": 0}, "rest": {"awake": 9.0, "resting": 6.0},
+ "lag": {"projector_ms": 62.0, "measured": true, "drawing_ms": 21.4, "camera_interval_ms": 66.9, "ahead_ms": 138.1},
+ "glare": {"patches": 7, "on": true}, "calm": false}
 ```
+
+* `lag` (with a camera): how far ahead people are drawn. `projector_ms` is the projector's delay
+  (`measured` by the alignment check, or the default/config), `drawing_ms` from using the positions
+  to handing the frame over, `ahead_ms` the total on top of each picture's own age.
+* `glare`: the shield's patches in the last frame, and `on` = false when it doesn't know where the
+  camera is. `calm`: calm mode at the end of the window. `lidar` (with one): `sweeps`, `legs`,
+  `mapped` (config / learned / learning / not yet), `pairs`, `silent_s`, `errors`.
 
 * `rest` is the seconds in the window spent in each state: `awake`, `resting` (dimmed, slower),
   `night` (dark during `rest.night`) and `projector_off`. Only full-speed frames count towards `fps`,
@@ -151,7 +165,9 @@ looks for the two groups in it.
 
 `c` is the COCO class id (0 = person, 16 = cat, 17 = dog, -1 = motion blob), `s` is the score,
 `cam` is the box centre in camera pixels (640×480), `r` is the box size, and `pond` is the position
-on the canvas (960×540). `use` says whether the koi reacted to it.
+on the canvas (960×540). `use` says whether the koi reacted to it. `m`, when there, is how tall
+the camera measured them (metres): only when their whole height is in the picture and the camera
+looks at an angle (the glare shield uses it).
 
 Detections between `detection_floor` and `camera.threshold` are logged with `use: false`. That's
 how `stats` can tell you the threshold is too strict for a camera looking straight down. Other

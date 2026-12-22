@@ -132,6 +132,7 @@ class AdminMenu:
 
     LINES = _scene_lines.__func__() + (
         "M  mode: auto / kid / grown-up", "L  lights: no night hours tonight / back on",
+        "C  calm mode on / off     K  square up the picture",
         "D  debug overlay     S  snapshot",
         "Q  quit (the service restarts it)", "Esc  close")
     TIMEOUT = 20.0
@@ -189,6 +190,7 @@ class Keyboard:
         self.last_key = -1e9
         self.esc_held = 0.0
         self.admin = AdminMenu()
+        self.keystone = False   # squaring up the picture (the app says): keys move its corners
         self.events = []        # finished mash sessions, for the data log
         self.setup_sequence = []
         self.setup_last = -1e9
@@ -220,6 +222,10 @@ class Keyboard:
             return ("cycle_mode",)
         if k == pygame.K_l:
             return ("night_skip",)
+        if k == pygame.K_c:
+            return ("calm_toggle",)
+        if k == pygame.K_k:
+            return ("keystone", "start")
         if ch and ch in "1234567890":
             from .scenes import SCENES
 
@@ -265,6 +271,23 @@ class Keyboard:
                 self.session = [now, 0]
             self.session[1] += 1
 
+        if self.keystone:
+            if mashing:
+                return [("keystone", "cancel")]      # a small person: put it back as it was
+            k = ev.key
+            ch = (ev.unicode or "").lower()
+            arrows = {pygame.K_UP: "up", pygame.K_DOWN: "down", pygame.K_LEFT: "left", pygame.K_RIGHT: "right"}
+            if k in arrows:
+                return [("keystone", arrows[k])]
+            if ch in ("1", "2", "3", "4"):
+                return [("keystone", ch)]
+            if k == pygame.K_r:
+                return [("keystone", "reset")]
+            if k in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                return [("keystone", "done")]
+            if k == pygame.K_ESCAPE:
+                return [("keystone", "cancel")]
+            return out
         if self.admin.open:
             if mashing or (len(self.recent) >= 4 and now - self.recent[-4] < 0.5):
                 self.admin.open = False      # a small person found the menu: close it

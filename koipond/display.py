@@ -95,6 +95,9 @@ class Display:
             self.canvas = self.screen
         else:
             self.canvas = pygame.Surface(self.size).convert()
+        self.warp = None        # keystone.Warp while the picture is squared up
+        self.kinv = None
+        self._buf = None
         if not windowed:
             pygame.mouse.set_visible(False)
         pygame.display.set_caption("Koi Pond")
@@ -113,10 +116,38 @@ class Display:
             x = self.size[0] - x
         if self.flip[1]:
             y = self.size[1] - y
+        if getattr(self, "kinv", None) is not None:        # (and back through the keystone)
+            from .geometry import apply
+            x, y = apply(self.kinv, x, y)
         return x, y
+
+    def set_keystone(self, M):
+        """Draw the canvas through M (canvas -> projector pixels: keystone.py), or plainly (None)."""
+        if M is None:
+            self.warp = self.kinv = None
+            return
+        import numpy as np
+
+        from .keystone import Warp
+        if self.canvas is self.screen:
+            self.canvas = self.pg.Surface(self.size).convert()
+        self.warp = Warp(M, self.size, self.flip)
+        self.kinv = np.linalg.inv(np.asarray(M, dtype=np.float64))
+        if self.screen.get_size() != self.size:
+            self._buf = self.pg.Surface(self.size).convert()
 
     def present(self):
         pg = self.pg
+        if getattr(self, "warp", None) is not None:
+            target = self.screen if self.screen.get_size() == self.size else self._buf
+            if target is not None and self.warp.apply(self.canvas, target, pg):
+                if target is not self.screen:
+                    pg.transform.scale(target, self.screen.get_size(), self.screen)
+                try:
+                    pg.display.flip()
+                except pg.error as e:
+                    raise DisplayError(f"Lost the display ({e})") from e
+                return
         if self.canvas is not self.screen:
             if any(self.flip) and not self._copy_flipped():
                 src = pg.transform.flip(self.canvas, *self.flip)

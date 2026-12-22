@@ -12,7 +12,7 @@ usage() {
 Usage: koi-pond <command>
 
   scene [name]  show or switch the scene: koi, bubbles, race, trains, bowling, space, piano, bubblewrap,
-                followme, colorpop, fireflies, paint, lava, moles (or "next");
+                followme, colorpop, fireflies, paint, lava, moles, learn (or "next");
                 "test" shows a floor test pattern for setting up the projector
   mode [m]      who's playing: auto (the camera tells kids from grown-ups), kid, or adult
   rest [minutes|off]   dim and slow down after this long with nobody around (default 10)
@@ -20,6 +20,11 @@ Usage: koi-pond <command>
                 share it with 'koi-pond report'. --pictures adds small grey camera pictures
   night [7pm-7am|off]   dark during these hours (default 7pm-7am); a key or the mouse wakes it
   night skip | resume   no night hours tonight (the kids are up late) / back to normal
+  calm [on|off|auto]    calm mode: slower, dimmer, quieter, only the gentle scenes
+                (auto = as the config says: calm.enabled, calm.hours)
+  phone [on|off|link|new-link]   pond controls on a phone on your Wi-Fi (shows the link)
+  alerts [TOPIC|off|test]   notes to your phone (ntfy app) when the pond needs a grown-up
+  keystone [reset]  square up a trapezoid picture (the grown-up menu's K, or the phone page)
   teach adult|kid   a grown-up (or a kid) walks around under the camera for 20 s, so it learns
                 how big they look from your ceiling.  teach show | teach reset
   pair-mouse    pair a Bluetooth mouse (put it in pairing mode first)
@@ -36,7 +41,8 @@ Usage: koi-pond <command>
   realign       recalibrate geometry and color on a clear floor now
   profile undo  restore the last automatic backup
   live          current local dashboard readings
-  devices [--watch]   what the radar, light sensor and smart plug say now
+  devices [--watch]   what the radar, lidar, light sensor and smart plug say now
+  lidar relearn   forget where the lidar thinks the picture is, and learn it again
   plug [status|on|off]   the projector's Shelly smart plug
   controls      local adult controls on port 8765
   calibrate     line up the camera with the projection (floor clear, projector on)
@@ -53,7 +59,8 @@ Usage: koi-pond <command>
   snapshot      save what the projector and camera see right now (to $STATE/logs/snapshots)
   config        edit $CONFIG, then restart
   doctor        check camera, display, packages and permissions
-  update        pull the latest code, re-apply the setup, restart
+  update        pull the latest code, re-apply the setup, restart (and go back to the old
+                version if the new one doesn't start properly)
   uninstall     remove the service and code (--purge also removes config + calibration)
 EOF
 }
@@ -74,7 +81,29 @@ as_pond_user() {
   fi
 }
 
-SCENES="koi bubbles race trains bowling space piano bubblewrap followme colorpop fireflies paint lava moles"
+# Run one of the pond's modules (python3 -m) as the service user, with its settings
+as_pond_user_mod() {
+  local u
+  u=$(svc_user)
+  cd "$APP"
+  if [ -z "$u" ] || [ "$u" = "$(id -un)" ]; then
+    env STATE_DIRECTORY="$STATE" KOI_CONFIG="$CONFIG" python3 -m "$@"
+  else
+    sudo -u "$u" env STATE_DIRECTORY="$STATE" KOI_CONFIG="$CONFIG" python3 -m "$@"
+  fi
+}
+
+set_alert_topic() {
+  (cd "$APP" && sudo python3 - "$CONFIG" "$1" <<'PY'
+import sys
+from koipond.config import set_value
+set_value(sys.argv[1], "alerts", "ntfy", sys.argv[2])
+PY
+  )
+  sudo systemctl try-restart "$SERVICE"
+}
+
+SCENES="koi bubbles race trains bowling space piano bubblewrap followme colorpop fireflies paint lava moles learn"
 
 # demo/preview accept a scene name as the first argument
 scene_args() {
@@ -407,7 +436,7 @@ PYTHON
   ssh)
     host=${1:?usage: koi-pond ssh HOST COMMAND}; shift
     cmd=${1:?usage: koi-pond ssh HOST COMMAND}
-    case "$cmd" in status|diagnostics|stats|test-camera|snapshot|calibrate|setup|scene|mode|night|study|verify|align|realign|live|clicks|audio|volume|sensitivity) ;; *) echo "Command is not allowlisted: $cmd"; exit 2 ;; esac
+    case "$cmd" in status|diagnostics|stats|test-camera|snapshot|calibrate|setup|scene|mode|night|study|verify|align|realign|live|clicks|audio|volume|sensitivity|calm) ;; *) echo "Command is not allowlisted: $cmd"; exit 2 ;; esac
     # (a host starting with "-" would be an ssh option; and every word is quoted for the remote
     # shell, so "status; anything" can't run more than the allowlisted command)
     if [[ "$host" == -* ]]; then echo "Not a host name: $host"; exit 2; fi
@@ -522,6 +551,74 @@ PY
     fi
     ;;
   teach) teach "$@" ;;
+  calm)
+    if [ $# -eq 0 ]; then
+      echo "Calm mode: $(cat "$STATE/calm" 2>/dev/null || echo auto) (auto = calm.enabled / calm.hours in the config)"
+      echo "Set:       koi-pond calm on | off | auto"
+      exit 0
+    fi
+    case "$1" in
+      on | off | auto) write_state calm "$1"
+        if nudge; then echo "Calm mode: $1"; else echo "Calm mode $1 from the next start."; fi ;;
+      *) echo "Usage: koi-pond calm on | off | auto"; exit 1 ;;
+    esac
+    ;;
+  keystone)
+    case "${1:-}" in
+      reset)
+        write_state keystone-request reset
+        if nudge; then echo "Picture corners put back."; else sudo rm -f "$STATE/keystone.json"; echo "Corners put back."; fi ;;
+      "")
+        echo "Square up the picture: hold Esc for 3 s on the pond's keyboard, then K (1-4 picks a corner,"
+        echo "the arrow keys move it, Enter keeps it) - or 'Square up the picture' on the phone page."
+        echo "Now: $(cat "$STATE/keystone.json" 2>/dev/null || echo 'square (not changed)')"
+        echo "Undo it all: koi-pond keystone reset" ;;
+      *) echo "Usage: koi-pond keystone [reset]"; exit 1 ;;
+    esac
+    ;;
+  phone)
+    case "${1:-link}" in
+      on | off)
+        cd "$APP"
+        sudo python3 - "$CONFIG" "$1" <<'PY'
+import sys
+from koipond.config import set_value
+set_value(sys.argv[1], "phone", "enabled", sys.argv[2] == "on")
+PY
+        sudo systemctl try-restart "$SERVICE"
+        if [ "$1" = on ]; then sleep 2; as_pond_user_mod koipond.phone link; else echo "The phone page is off."; fi ;;
+      link | new-link) as_pond_user_mod koipond.phone "$1" ;;
+      *) echo "Usage: koi-pond phone on | off | link | new-link"; exit 1 ;;
+    esac
+    ;;
+  alerts)
+    case "${1:-}" in
+      "")
+        cur=$(sed -n 's/^ntfy *= *"\(.*\)".*/\1/p' "$CONFIG" 2>/dev/null | head -1)
+        if [ -n "$cur" ]; then
+          echo "Alerts go to the ntfy topic: $cur   (koi-pond alerts test | koi-pond alerts off)"
+        else
+          suggestion="koi-pond-$(head -c 9 /dev/urandom | base64 | tr -dc 'a-z0-9' | head -c 10)"
+          echo "No alerts yet. To get them on your phone:"
+          echo "  1. Install the ntfy app (iPhone or Android) and subscribe to a topic nobody would guess,"
+          echo "     for example: $suggestion"
+          echo "  2. koi-pond alerts $suggestion"
+        fi ;;
+      off) set_alert_topic "" ; echo "Alerts off." ;;
+      test) as_pond_user_mod koipond.alerts test ;;
+      *)
+        if ! [[ "$1" =~ ^[A-Za-z0-9_-]{6,64}$ ]]; then echo "A topic is 6-64 letters, digits, - or _"; exit 1; fi
+        set_alert_topic "$1"
+        as_pond_user_mod koipond.alerts test || true ;;
+    esac
+    ;;
+  lidar)
+    case "${1:-}" in
+      relearn) sudo rm -f "$STATE/lidar.json"; sudo systemctl try-restart "$SERVICE"
+        echo "Forgotten. It learns again while one person walks about alone (the camera has to see them)." ;;
+      *) echo "Usage: koi-pond lidar relearn   (and: koi-pond devices --watch)"; exit 1 ;;
+    esac
+    ;;
   pair-mouse) pair_mouse ;;
   weather)
     if [ $# -gt 0 ]; then as_pond_user weather --place "$*"; else as_pond_user weather; fi ;;
@@ -562,12 +659,40 @@ PY
   doctor) doctor ;;
   update)
     # Re-run the (new) installer from the checkout: it refreshes the service file, permissions and
-    # kid-proofing too, and only runs apt if a package is missing.
+    # kid-proofing too, and only runs apt if a package is missing. Then wait for the new version to
+    # say it's running properly ($STATE/healthy, written after 30 s); if it doesn't, go back to
+    # the version that was there before and say so (and tell a phone, with alerts set up).
     branch=$(sudo git -C "$APP" rev-parse --abbrev-ref HEAD)
     origin=$(sudo git -C "$APP" remote get-url origin)
+    before=$(sudo git -C "$APP" rev-parse HEAD)
+    sudo git -C "$APP" tag -f koi-previous "$before" >/dev/null     # (keeps the old version's files)
     sudo git -C "$APP" fetch -q --depth 1 origin "$branch"
     sudo git -C "$APP" reset -q --hard FETCH_HEAD
+    after=$(sudo git -C "$APP" rev-parse HEAD)
+    started=$(date +%s)
     sudo env KOI_REPO="$origin" KOI_BRANCH="$branch" KOI_USER="$(svc_user)" KOI_UPDATE=1 bash "$APP/install.sh"
+    if [ "$before" = "$after" ] || [ -n "${KOI_NO_START:-}" ] || [ -n "${KOI_NO_ROLLBACK:-}" ]; then
+      exit 0
+    fi
+    echo "Checking the new version starts properly (up to 2 minutes)..."
+    ok=0
+    for _ in $(seq 1 60); do
+      sleep 2
+      m=$(stat -c %Y "$STATE/healthy" 2>/dev/null || echo 0)
+      if [ "$m" -ge "$started" ] && systemctl is-active --quiet "$SERVICE"; then ok=1; break; fi
+    done
+    if [ "$ok" = 1 ]; then
+      echo "The new version is running."
+      exit 0
+    fi
+    echo "The new version didn't start properly - going back to the one before. (Its log: koi-pond logs)"
+    sudo journalctl -u "$SERVICE" -n 30 --no-pager 2>/dev/null | sed 's/^/    /' || true
+    sudo git -C "$APP" reset -q --hard koi-previous
+    sudo env KOI_REPO="$origin" KOI_BRANCH="$branch" KOI_USER="$(svc_user)" KOI_UPDATE=1 bash "$APP/install.sh"
+    as_pond_user_mod koipond.alerts send update \
+      "An update didn't start properly, so the pond went back to the version before. It will try the next update as usual." \
+      >/dev/null 2>&1 || true
+    exit 1
     ;;
   uninstall)
     read -r -p "Remove Koi Pond from this Pi? [y/N] " ans </dev/tty

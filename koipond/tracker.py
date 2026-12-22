@@ -19,13 +19,20 @@ class SharedDetections:
         # Counters bumped by the camera thread, read by the metrics logger
         self.counters = {"frames": 0, "dropped_estimate": 0, "inferences": 0, "points": 0, "errors": 0}
         self._check_frames = {}
+        self._lag_frames = []
         self._moved = None
+        self.captured = 0.0     # when the camera took the picture behind the latest points (monotonic)
 
-    def publish(self, points, kind):
+    def publish(self, points, kind, captured=None):
+        """captured: when the picture was taken (time.monotonic's clock: the camera's own timestamps
+        use the same one). Anything that doesn't look right is taken as now."""
         with self._lock:
+            now = time.monotonic()
             self._points = points
-            self._stamp = time.monotonic()
+            self._stamp = now
             self.kind = kind
+            ok = captured is not None and 0.0 <= now - captured < 1.0
+            self.captured = captured if ok else now
 
     def set_status(self, status):
         with self._lock:
@@ -51,6 +58,17 @@ class SharedDetections:
         with self._lock:
             return self._check_frames.pop(rid, None)
 
+    def lag_frame(self, small, stamp, exposure):
+        """A small picture sent every frame while the alignment check times the projector."""
+        with self._lock:
+            self._lag_frames.append((small, stamp, exposure))
+            del self._lag_frames[:-40]
+
+    def take_lag_frames(self):
+        with self._lock:
+            out, self._lag_frames = self._lag_frames, []
+            return out
+
     def camera_moved(self, H, info):
         with self._lock:
             self._moved = (H, info)
@@ -67,12 +85,19 @@ SIZE_SAMPLES = 45  # ~3 s of camera frames: enough to average out a bend or a wa
 class Person:
     __slots__ = ("pid", "x", "y", "r", "vx", "vy", "seen", "still_since", "travel", "is_new",
                  "born", "start", "distance", "calm_time", "max_speed", "max_feeding", "cls",
-                 "sizes", "kind", "kinds_seen", "path", "path_dt")
+                 "sizes", "kind", "kinds_seen", "path", "path_dt", "fx", "fy", "lag", "heights", "height_m")
 
-    def __init__(self, pid, x, y, r, now, cls=0, size=0.0):
+    def __init__(self, pid, x, y, r, now, cls=0, size=0.0, height=0.0):
         self.pid = pid
         self.cls = cls  # detection class: 0 person, 16 cat, 17 dog, 36 sports ball, -1 motion blob
+        # fx, fy: where the camera puts them (smoothed). x, y: where the pond shows them - the same,
+        # moved on by how far they'll have walked by the time the picture reaches the floor
+        # (PeopleTracker.predict)
         self.x, self.y, self.r = x, y, r
+        self.fx, self.fy = x, y
+        self.lag = 0.0         # how old the camera's picture was when they were last updated (s)
+        self.heights = [height] if height else []
+        self.height_m = 0.0    # how tall the camera thinks they are (0: not known yet)
         self.vx = self.vy = 0.0
         self.seen = now
         self.still_since = now
@@ -98,6 +123,16 @@ class Person:
             if len(self.sizes) > SIZE_SAMPLES:
                 del self.sizes[0]
 
+    def add_height(self, h):
+        """A height from the camera (metres): the middle of the last few, once there are three."""
+        if h:
+            self.heights.append(h)
+            if len(self.heights) > SIZE_SAMPLES:
+                del self.heights[0]
+        if len(self.heights) >= 3:
+            s = sorted(self.heights)
+            self.height_m = s[len(s) // 2]
+
     def summary(self):
         s = sorted(self.sizes)
         return {
@@ -117,6 +152,7 @@ class Person:
             "size_lo": round(s[len(s) // 10], 4) if s else None,
             "size_hi": round(s[(len(s) * 9) // 10], 4) if s else None,
             "size_n": len(s),
+            **({"height_m": round(self.height_m, 2)} if self.height_m else {}),
             **({"path": self.path} if self.path else {}),
         }
 
@@ -155,21 +191,24 @@ class PeopleTracker:
         self._next = 1
         self.paths = False  # study mode: remember each visitor's path for the log
 
-    def update(self, points, now):
-        """points: iterable of (x, y, radius[, class[, size]]) in canvas coordinates. size is how
-        big the detection looked, as a fraction of the picture height (0 = unknown)."""
-        points = [(p[0], p[1], p[2], p[3] if len(p) > 3 else 0, p[4] if len(p) > 4 else 0.0) for p in points
+    def update(self, points, now, lag=0.0):
+        """points: iterable of (x, y, radius[, class[, size[, height]]]) in canvas coordinates. size
+        is how big the detection looked, as a fraction of the picture height (0 = unknown); height
+        how tall the camera worked out they are, in metres (0 = unknown). lag: how old the picture
+        behind the points is (seconds)."""
+        points = [(p[0], p[1], p[2], p[3] if len(p) > 3 else 0, p[4] if len(p) > 4 else 0.0,
+                   p[5] if len(p) > 5 else 0.0) for p in points
                   if math.isfinite(p[0]) and math.isfinite(p[1]) and math.isfinite(p[2])]   # a bad mapping
         pairs = []
-        for i, (x, y, _, cls, _) in enumerate(points):
+        for i, (x, y, _, cls, *_) in enumerate(points):
             for p in self.people:
                 if p.cls != cls and not (p.cls in (0, 101, 102) and cls in (0, 101, 102)):
                     continue  # never carry size history between a toy, pet and person
-                d = math.hypot(p.x - x, p.y - y)
+                d = math.hypot(p.fx - x, p.fy - y)
                 if d < self.match_dist + p.r:
                     # Prefer the track moving towards this observation at crossings.
                     lead = min(.12, max(0., now - p.seen))
-                    ahead = math.hypot(p.x + lead*p.vx - x, p.y + lead*p.vy - y)
+                    ahead = math.hypot(p.fx + lead*p.vx - x, p.fy + lead*p.vy - y)
                     pairs.append((.3 * d + .7 * ahead, i, p))
         pairs.sort(key=lambda t: t[0])
         used_pts, used_people = set(), set()
@@ -178,28 +217,32 @@ class PeopleTracker:
                 continue
             used_pts.add(i)
             used_people.add(p.pid)
-            x, y, r, cls, size = points[i]
+            x, y, r, cls, size, height = points[i]
             p.cls = cls
             p.add_size(size)
+            p.add_height(height)
             dt = max(1e-3, now - p.seen)
-            nx = p.x + (x - p.x) * self.alpha
-            ny = p.y + (y - p.y) * self.alpha
-            vx, vy = (nx - p.x) / dt, (ny - p.y) / dt
+            nx = p.fx + (x - p.fx) * self.alpha
+            ny = p.fy + (y - p.fy) * self.alpha
+            vx, vy = (nx - p.fx) / dt, (ny - p.fy) / dt
             p.vx = p.vx * 0.5 + vx * 0.5
             p.vy = p.vy * 0.5 + vy * 0.5
             speed = math.hypot(p.vx, p.vy)
             if speed > self.still_speed:
                 p.still_since = now
-                step = math.hypot(nx - p.x, ny - p.y)
+                step = math.hypot(nx - p.fx, ny - p.fy)
                 p.travel += step
                 p.distance += step
             p.max_speed = max(p.max_speed, speed)
-            p.x, p.y = nx, ny
+            p.fx, p.fy = p.x, p.y = nx, ny
             p.r = p.r * 0.8 + r * 0.2
             p.seen = now
-        for i, (x, y, r, cls, size) in enumerate(points):
+            p.lag = lag
+        for i, (x, y, r, cls, size, height) in enumerate(points):
             if i not in used_pts:
-                self.people.append(Person(self._next, x, y, r, now, cls, size))
+                p = Person(self._next, x, y, r, now, cls, size, height)
+                p.lag = lag
+                self.people.append(p)
                 self._next += 1
         if self.paths:
             for p in self.people:
@@ -207,13 +250,32 @@ class PeopleTracker:
                     p.note_path(now)
         return self.expire(now)
 
+    def predict(self, now, ahead, limit=0.25):
+        """Show everyone where they'll be when the picture reaches the floor, not where the camera
+        saw them. The camera's picture is already `lag` old when it arrives, the smoothing trails a
+        little, and drawing plus the projector add `ahead` seconds more: a child running at 2 m/s
+        is a hand's width further on by then. Only for people really moving (someone standing
+        still mustn't wobble), and never more than `limit` seconds ahead."""
+        for p in self.people:
+            speed = math.hypot(p.vx, p.vy)
+            k = min(1.0, max(0.0, speed / self.still_speed - 1.0))     # 0 when still, 1 at twice that
+            t = min(limit, max(0.0, (now - p.seen) + p.lag + ahead))
+            p.x = p.fx + p.vx * t * k
+            p.y = p.fy + p.vy * t * k
+        return self.people
+
+    def smoothing_lag(self, interval):
+        """How far behind the smoothing leaves a steadily moving person, in seconds, for camera
+        results `interval` seconds apart."""
+        return (1.0 - self.alpha) / self.alpha * max(0.0, interval)
+
     def _held(self, p):
         if not self.hold_still or p.cls != -1 or math.hypot(p.vx, p.vy) > self.still_speed:
             return False
         if self.area:
             w, h = self.area
             m = 0.08 * min(w, h)
-            return m < p.x < w - m and m < p.y < h - m
+            return m < p.fx < w - m and m < p.fy < h - m
         return True
 
     def expire(self, now):

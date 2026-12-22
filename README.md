@@ -39,8 +39,14 @@ Big targets, nothing to read and nothing to lose: whatever a small child does, s
 | `paint` | Walking leaves colourful footprints, a colour each; standing still makes a puddle of paint. It fades away over a minute or so. With a mouse, hold the button to draw. |
 | `lava` | The floor is lava, with big stepping stones. Hop onto a stone and it lights up with a chime. Step on the lava and it cools to black rock under your feet with a hiss. Stones sink and rise now and then, but never with someone on them. |
 | `moles` | Moles pop up out of holes and turn to look at you. Stomp one and it squeaks and sees stars. They stay up a good while and come up near whoever's playing. |
+| `learn` | **Find it!** A voice asks for a colour, a shape, a letter or a number ("Find the triangle!"). Stand on it (or click it) and it bursts into stars: "Yes! That's the triangle!" Stand on another and the voice says what that one is and asks again. A hint glows if nobody finds it for a while. It only talks while someone's there. Topics and the voice are in `[learn]`. |
 
 ![The toddler scenes](docs/scene-toddlers.png)
+
+Every scene is checked for flashing (photosensitive seizures): nothing on the floor may flash more
+than three times a second, the web's accessibility rule (`python3 tools/flashcheck.py`, and a test).
+And the bit of picture that would shine in a child's eyes is blacked out (the
+[glare shield](docs/ROOM.md#eye-safety-the-glare-shield)).
 
 Switch scenes with `koi-pond scene trains` (or `koi-pond scene next`). The picture fades through black. Changes are limited to one every 15 seconds. A shrinking bar shows the wait. The choice is
 remembered after a reboot. To rotate automatically, set `scene.playlist` and `scene.rotate_minutes`.
@@ -90,6 +96,9 @@ when you update.
 * N: next scene
 * M: mode
 * L: lights: no night hours tonight (press again to undo)
+* C: calm mode on / off
+* K: square up the picture (1-4 picks a corner, the arrow keys move it, R puts them back, Enter
+  keeps it, Esc undoes it)
 * D: debug
 * S: snapshot
 * Q: quit
@@ -295,6 +304,11 @@ settings too, and only runs apt if a package is missing.
 | `koi-pond controls` | [Private dashboard over SSH](docs/ROOM.md#adult-controls-and-play). |
 | `koi-pond volume 50` | Set playback volume to 50% during play. |
 | `koi-pond sensitivity 80` | Set microphone sensitivity to 80% if enabled. |
+| `koi-pond calm [on\|off\|auto]` | [Calm mode](docs/ROOM.md#calm-mode): slower, dimmer, quieter, only the gentle scenes. `auto` follows `calm.enabled` and `calm.hours`. |
+| `koi-pond phone [on\|off\|link\|new-link]` | [Pond controls on a phone](docs/ROOM.md#the-phone-page) on your home Wi-Fi. `on` shows the link and a QR code. |
+| `koi-pond alerts [topic\|off\|test]` | [Notes to your phone](docs/ROOM.md#alerts-on-your-phone) (ntfy app) when the pond needs a grown-up. |
+| `koi-pond keystone [reset]` | [Square up a trapezoid picture](docs/ROOM.md#squaring-up-the-picture). Adjust with the grown-up menu's K or the phone page. |
+| `koi-pond lidar relearn` | Forget where the [floor lidar](docs/ROOM.md#floor-lidar) thinks the picture is, and learn it again. |
 | `koi-pond preview` | Run in the foreground with detection circles and fps drawn on the floor. |
 | `koi-pond demo [scene]` | Pretend visitors, no camera. Good for checking the projector. |
 | `koi-pond test-camera` | Print detections in the terminal while you walk under the camera. |
@@ -305,7 +319,7 @@ settings too, and only runs apt if a package is missing.
 | `koi-pond report` | Bundle logs and system info into one file to share when asking for help. |
 | `koi-pond config` | Edit settings, then restart. A mistake in the file is shown straight away; the pond keeps the last settings that worked until it's fixed. |
 | `koi-pond doctor` | Check the camera, display, packages and permissions. |
-| `koi-pond update` / `uninstall` | |
+| `koi-pond update` / `uninstall` | `update` goes back to the version before by itself if the new one doesn't start properly. |
 
 Installer options are environment variables: `KOI_USER`, `KOI_REPO`, `KOI_BRANCH`, `KOI_NO_START=1`,
 `KOI_KIDPROOF=0` (leave the keyboard combinations alone), and `KOI_HDMI=1920x1080@60`. That last one forces the HDMI mode at boot (`KOI_HDMI=auto` removes it again), so the pond still appears if the
@@ -431,6 +445,13 @@ IMX500 sensor ──boxes──▶ camera process ──pipe──▶ homography
 * `koipond/people.py`: kid or grown-up from apparent size, the modes, and `teach`.
 * `koipond/weather.py` + `badge.py`: Open-Meteo in a background thread, and the floating badge.
 * `koipond/datalog.py`, `stats.py`, `report.py`: the data logs, the summary, and the shareable bundle.
+* `koipond/aligncheck.py`: the alignment check, which also times the projector. `lag.py` and the
+  tracker's `predict` draw people where they'll be when the light lands.
+* `koipond/glare.py`: the glare shield. `keystone.py`: squaring up the picture.
+* `koipond/lidar.py`: the floor lidar (RPLIDAR and LD06 streams, legs, learning the floor).
+* `koipond/calm.py`, `voice.py`, `scenes/learn.py`: calm mode, the voice and the "Find it!" game.
+* `koipond/phone.py`, `alerts.py`: the phone page and phone alerts.
+* `tools/flashcheck.py`: every scene's flashing, against the photosensitive-seizure rule.
 
 ## Troubleshooting
 
