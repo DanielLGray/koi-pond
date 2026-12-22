@@ -93,6 +93,8 @@ def test_nightly_copy_and_check(tmp_path, monkeypatch, fake_yolo):
     pi = tmp_path / "pi"
     study(pi / "state", 30, monkeypatch)
     shutil.move(str(pi / "state" / "config.toml"), str(tmp_path / "config.toml"))
+    with (tmp_path / "config.toml").open("a") as out:
+        out.write('\n[plug]\npassword = "private-password"\nhost = "private-plug.local"\n')
     bin_ = tmp_path / "bin"
     bin_.mkdir()
     (bin_ / "ssh").write_text('#!/bin/bash\nwhile [ $# -gt 0 ]; do case "$1" in -o) shift 2;; -*) shift;; *) break;; '
@@ -117,6 +119,8 @@ def test_nightly_copy_and_check(tmp_path, monkeypatch, fake_yolo):
     assert "koipond.local" not in health and str(tmp_path) not in health
     s = (tmp_path / "data" / "analysis" / "summary.txt").read_text()
     assert "camera pictures" in s and (tmp_path / "data" / "config.toml").exists()
+    copied = (tmp_path / "data" / "config.toml").read_text()
+    assert "threshold" in copied and "private-" not in copied and "private-" not in log
 
 
 def test_command_line_details(tmp_path, monkeypatch, fake_yolo):

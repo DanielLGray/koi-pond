@@ -563,6 +563,11 @@ def session_info(cfg, extra=None):
     """Everything needed to make sense of a session later."""
     from . import __version__
 
+    # Session events travel with the logs to the training PC. Never include plug credentials
+    # or the local address, and leave the live configuration alone.
+    if "plug" in cfg:
+        public = ("enabled", "poll_seconds", "night_off", "off_after_minutes")
+        cfg = dict(cfg, plug={k: cfg["plug"][k] for k in public if k in cfg["plug"]})
     info = {
         "version": __version__,
         "commit": git_commit(Path(__file__).resolve().parent.parent),

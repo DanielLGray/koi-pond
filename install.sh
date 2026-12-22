@@ -115,25 +115,30 @@ main() {
 
   $SUDO install -d -m 755 "$CONF_DIR"
   if [ ! -f "$CONF_DIR/config.toml" ]; then
-    $SUDO install -m 644 "$PREFIX/config.example.toml" "$CONF_DIR/config.toml"
+    $SUDO install -g "$RUN_GROUP" -m 640 "$PREFIX/config.example.toml" "$CONF_DIR/config.toml"
     say "Created $CONF_DIR/config.toml"
   else
     say "Kept your existing $CONF_DIR/config.toml"
+    # Older installations made the config world-readable. It can now contain a plug password.
+    if [ "$($SUDO stat -c %a "$CONF_DIR/config.toml")" = 644 ]; then
+      $SUDO chgrp "$RUN_GROUP" "$CONF_DIR/config.toml"
+      $SUDO chmod 640 "$CONF_DIR/config.toml"
+    fi
     # Configs from v1.x pinned 960x540 / 30 fps. Comment those lines out so the Pi's profile applies.
-    if grep -q '^width = 960          # size the pond is drawn at' "$CONF_DIR/config.toml"; then
+    if $SUDO grep -q '^width = 960          # size the pond is drawn at' "$CONF_DIR/config.toml"; then
       $SUDO sed -i.koi-backup -E 's/^(width|height|fps) = /# &/' "$CONF_DIR/config.toml"
       say "Updated it for hardware profiles (old copy: $CONF_DIR/config.toml.koi-backup)"
     fi
     # Configs from before v2.3 pinned the logs to 200 MB / 30 days: size them to the SD card
     # instead - unless those lines were changed by hand.
-    if grep -qx 'max_mb = 200            # and keep the whole log folder under this size' "$CONF_DIR/config.toml"; then
+    if $SUDO grep -qx 'max_mb = 200            # and keep the whole log folder under this size' "$CONF_DIR/config.toml"; then
       $SUDO sed -i.before-2.3 -E \
         -e 's/^keep_days = 30          # delete logs older than this$/keep_days = 180         # delete logs older than this/' \
         -e 's/^max_mb = 200            # and keep the whole log folder under this size$/max_mb = 0              # keep the whole log folder under this size; 0 = 2% of the SD card/' \
         "$CONF_DIR/config.toml"
       say "Log space now sized to your SD card (old copy: $CONF_DIR/config.toml.before-2.3)"
     fi
-    if ! grep -q '^\[rest\]' "$CONF_DIR/config.toml"; then   # new in v2.3: add it, with its notes
+    if ! $SUDO grep -q '^\[rest\]' "$CONF_DIR/config.toml"; then   # new in v2.3: add it, with its notes
       { echo; sed -n '/^\[rest\]/,/^\[/{/^\[rest\]/p;/^\[/!p;}' "$PREFIX/config.example.toml"; } |
         $SUDO tee -a "$CONF_DIR/config.toml" >/dev/null
       say "Added the [rest] settings (rest when nobody's around, night hours) to your config"

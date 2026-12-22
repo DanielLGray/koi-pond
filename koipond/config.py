@@ -7,6 +7,7 @@ import logging
 import math
 import os
 import re
+import tempfile
 from pathlib import Path
 
 try:
@@ -232,7 +233,10 @@ def _merge(base, extra, path=""):
             try:
                 base[k] = _coerce(base[k], v)
             except ValueError as e:
-                log.warning("Config %s%s: %s - using default %r", path, k, e, base[k])
+                if path == "plug." and k in ("password", "host"):
+                    log.warning("Config %s%s must be a string - using the default", path, k)
+                else:
+                    log.warning("Config %s%s: %s - using default %r", path, k, e, base[k])
 
 
 def _validate(cfg):
@@ -312,6 +316,22 @@ def load(path=None):
 GOOD = "last-good-config.toml"   # in the state folder
 
 
+def write_private(path, data, *, preserve=False):
+    """Atomically save private state. For a sudo config edit, restore the service's access."""
+    tmp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    try:
+        with tmp:
+            tmp.write(data)
+        if preserve and path.exists():
+            st = path.stat()
+            if hasattr(os, "geteuid") and os.geteuid() == 0:
+                os.chown(tmp.name, st.st_uid, st.st_gid)
+            os.chmod(tmp.name, st.st_mode & 0o777)
+        os.replace(tmp.name, path)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+
+
 def _remember_good(p, data):
     """Keep a copy of the last config that worked: one typo shouldn't undo every setting (a ceiling
     projector's flip_x, say, would turn the picture upside down)."""
@@ -322,10 +342,8 @@ def _remember_good(p, data):
         if hasattr(os, "geteuid") and os.geteuid() != sd.stat().st_uid:
             return   # e.g. run by hand as root: leave the copy to the service's own user
         good = sd / GOOD
-        if not good.exists() or good.read_bytes() != data:
-            tmp = good.with_suffix(".tmp")
-            tmp.write_bytes(data)
-            tmp.replace(good)
+        if not good.exists() or good.stat().st_mode & 0o077 or good.read_bytes() != data:
+            write_private(good, data)
     except OSError:
         pass
 
@@ -423,13 +441,7 @@ def set_value(path, section, key, value):
             raise ValueError(f"couldn't change {section}.{key} safely ({e})") from e
         if got != value:
             raise ValueError(f"couldn't change {section}.{key} safely")
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(out, "utf-8")
-    try:
-        os.chmod(tmp, path.stat().st_mode & 0o7777)
-    except OSError:
-        pass
-    tmp.replace(path)
+    write_private(path, out.encode("utf-8"), preserve=True)
 
 
 def set_rest(path, what, arg):

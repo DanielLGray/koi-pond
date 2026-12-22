@@ -51,6 +51,11 @@ A systemd user timer runs `nightly.sh` at 03:30: `pull.sh` (rsync, only what's n
 on the PC, lowest priority on the Pi), then `analyze.py`. If the PC is off then, it runs when it
 next starts.
 
+The Pi sends the camera threshold as a fallback for analysis. The training PC writes that
+value to its own `config.toml`. The Pi keeps the complete configuration, including any Shelly
+password. If you used a plug password with 2.8.0 or 2.8.1, rotate it after updating both machines.
+Old session logs and previous copies of the config may still contain the original password.
+
 | To | Run |
 |---|---|
 | Run it now | `systemctl --user start koi-pond-nightly.service` |

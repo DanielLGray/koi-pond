@@ -141,6 +141,7 @@ def test_a_typo_keeps_the_last_settings_that_worked(tmp_path, monkeypatch):
     q.write_text("[pond]\nfish = 3\n")
     config.load(q)
     assert "fish = 12" in (tmp_path / "state" / config.GOOD).read_text()
+    assert (tmp_path / "state" / config.GOOD).stat().st_mode & 0o077 == 0
 
 
 @pytest.mark.parametrize("body", ['[floor]\nsurface = ["hardwood"]\n', '[floor]\nsurface = { a = 1 }\n',
