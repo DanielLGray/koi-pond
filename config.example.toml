@@ -157,3 +157,30 @@ microphone = false
 
 [sensors]
 enabled = false  # loopback sensor events (see docs/ROOM.md)
+
+# Radar, light sensor and smart plug: see "Radar, light sensor and smart plug" in docs/ROOM.md.
+# `koi-pond devices --watch` shows what each one says.
+[radar]               # HLK-LD2450 on a USB serial adapter
+enabled = false
+port = "auto"         # or e.g. "/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0"
+max_range_m = 6.0     # ignore anyone further away
+hold_seconds = 60.0   # someone counts as there this long after the radar last saw them
+floor = []            # the radar's [x, y] in mm of the floor test's corners 1-4, e.g.
+                      # [[-1500, 3700], [1500, 3700], [1500, 1000], [-1500, 1000]]: then only people on
+                      # the floor count, and the floor test shows where the radar puts them
+
+[light]               # BH1750 or TSL2591 on the Pi's I2C pins (sudo raspi-config nonint do_i2c 0)
+enabled = false
+sensor = "auto"       # auto | bh1750 | tsl2591
+adapt = true          # a dark room gets a dimmer picture (less glare), a bright one full brightness
+dark_lux = 1.0        # at or below this: min_brightness
+bright_lux = 100.0    # at or above this: full brightness
+min_brightness = 0.7
+
+[plug]                # Shelly smart plug for the projector, on your Wi-Fi
+enabled = false
+host = ""             # its address, e.g. "192.168.1.50" or "shellyplusplugus-a0b1c2.local"
+password = ""         # Gen1 plugs only; leave the login off on Gen2 and later
+poll_seconds = 15     # how often to read the projector's power
+night_off = false     # off for the night, on in the morning - only if the projector starts by itself
+off_after_minutes = 2.0   # ...this long after the pond goes dark for the night

@@ -263,8 +263,8 @@ def has_screen():
 def strip_contacts(mask, row, previous):
     """Find separate feet along the strip. A moving foot keeps its contact across frames."""
     columns = mask[max(0, row-4):row+5].sum(axis=0) >= 5
-    if columns.sum() >= mask.shape[1] * .45:   # broad background change
-        return [], []
+    if columns.sum() >= mask.shape[1] * .45:   # broad background change (a flash of light)
+        return [], previous   # (keep who was already down: they aren't new touches when it passes)
     edges = np.flatnonzero(np.diff(columns, prepend=False, append=False))
     runs = [(int(a), int(b)) for a, b in edges.reshape(-1, 2) if b - a >= 6]
     new = [((a+b-1)/2, row) for a, b in runs

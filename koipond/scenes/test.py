@@ -27,6 +27,14 @@ SWATCHES = [("white", (255, 255, 255)), ("yellow", (255, 235, 60)), ("orange", (
             ("koi red", (226, 64, 32)), ("gold", (240, 190, 58)), ("grey", (128, 128, 128))]
 
 
+def corner_points(size):
+    """Where the numbered corner brackets 1-4 sit (pixels): 16 px in at 960x540. The Brio / NoIR
+    setup and the radar's `floor` use them to line up with the projection."""
+    W, H = size
+    m = 16 * min(W, H) / 540
+    return [(m, m), (W - m, m), (W - m, H - m), (m, H - m)]
+
+
 class TestPattern(Scene):
     name = "test"
     title = "Floor test"

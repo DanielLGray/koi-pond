@@ -31,6 +31,8 @@ Usage: koi-pond <command>
   profile list | save NAME | compare NAME | restore NAME | shift DX DY
   orientation normal|inverted   rotate projection and recalibrate afterwards
   audio on|off  turn sound output on or off
+  devices [--watch]   what the radar, light sensor and smart plug say now
+  plug [status|on|off]   the projector's Shelly smart plug
   controls      local adult controls on port 8765
   calibrate     line up the camera with the projection (floor clear, projector on)
   setup         first-run focus, alignment and color setup
@@ -489,6 +491,8 @@ PY
   # (low priority: a study's weeks of logs take a while to read, and the pond mustn't stutter)
   diagnostics) KOI_NICE=1 as_pond_user diagnostics "$@" ;;
   stats) KOI_NICE=1 as_pond_user stats "$@" ;;
+  devices) cd "$APP"; exec env STATE_DIRECTORY="$STATE" python3 -m koipond.devicestatus "$@" ;;
+  plug) cd "$APP"; exec env KOI_CONFIG="$CONFIG" python3 -m koipond.plug "$@" ;;
   report) KOI_NICE=1 as_pond_user report "$@" ;;
   snapshot)
     systemctl is-active --quiet "$SERVICE" || { echo "The pond isn't running."; exit 1; }

@@ -69,7 +69,8 @@ main() {
   # ------------------------------------------------------------------ packages
   # Re-runs (and `koi-pond update`) skip apt when everything is already there: it's slow.
   local missing="" p st
-  for p in git ca-certificates python3 python3-numpy python3-pygame python3-picamera2 imx500-all bluez rsync; do
+  for p in git ca-certificates python3 python3-numpy python3-pygame python3-picamera2 imx500-all bluez rsync \
+           python3-serial; do
     # shellcheck disable=SC2016  # ${Status} is dpkg-query's field, not a shell variable
     st=$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null || true)
     [ "$st" = "install ok installed" ] || missing="$missing $p"
@@ -91,7 +92,8 @@ main() {
   # GPU (KMS/EGL/GLES), a font for on-screen messages, Bluetooth (for a mouse), rsync (for copying
   # the logs to a PC: tools/gpu). Best effort: names vary between releases.
   local p
-  for p in libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri libgbm1 fonts-freefont-ttf bluez rsync; do
+  # python3-serial: the radar on a USB serial adapter.
+  for p in libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri libgbm1 fonts-freefont-ttf bluez rsync python3-serial; do
     $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends "$p" >/dev/null 2>&1 \
       || warn "optional package $p not available (usually fine)"
   done
@@ -141,7 +143,8 @@ main() {
 
   # ------------------------------------------------------------------ permissions
   local groups="" g
-  for g in video render input audio; do
+  # (dialout: the radar's USB serial adapter; i2c: the light sensor)
+  for g in video render input audio dialout i2c; do
     if getent group "$g" >/dev/null; then
       groups="$groups $g"
       $SUDO usermod -aG "$g" "$RUN_USER"

@@ -69,6 +69,19 @@ def summarize(records):
         if number(row.get("microphone_clips")) and row["microphone_clips"]:
             flags["microphone_clipping_seen"] += 1
 
+        # Radar, light sensor, smart plug: numbers and whether each was heard from - no positions
+        for device in ("radar", "light", "plug"):
+            info = table(row.get(device))
+            if not info:
+                continue
+            silent = info.get("silent_s")
+            if info.get("error") or (number(silent, 86400) and silent > 30) or silent is None:
+                flags[device + "_unavailable"] += 1
+        sample("room_lux", table(row.get("light")).get("lux"), 200000)
+        sample("projector_watts", table(row.get("plug")).get("watts"), 5000)
+        if table(row.get("radar")):
+            flags["radar_windows_someone_there"] += table(row.get("radar")).get("present") is True
+
         cam = table(row.get("camera"))
         for field in ("errors", "dropped_estimate"):
             value = cam.get(field)
@@ -131,6 +144,12 @@ def summarize(records):
         checks.append("Check camera cable, configured FPS, inference rate and CPU load.")
     if flags["clock_sync_unconfirmed"]:
         checks.append("Verify device clock sync before interpreting remote latency.")
+    if flags["radar_unavailable"]:
+        checks.append("Check the radar's USB serial adapter and wiring (koi-pond devices).")
+    if flags["light_unavailable"]:
+        checks.append("Check the light sensor wiring and that I2C is on (sudo raspi-config nonint do_i2c 0).")
+    if flags["plug_unavailable"]:
+        checks.append("Check the smart plug's address and Wi-Fi (koi-pond plug).")
     if any(k.endswith("_drift") for k in flags):
         checks.append("Recheck lighting and refresh the sensor background.")
     if any(k.endswith("_silent") for k in flags):

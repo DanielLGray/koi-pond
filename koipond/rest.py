@@ -18,6 +18,7 @@ import logging
 import os
 import re
 import time
+from pathlib import Path
 
 log = logging.getLogger("koipond.rest")
 
@@ -122,6 +123,7 @@ class Rest:
         self.level = 1.0            # brightness now (eased toward the state's target)
         self.since = 0.0
         self.projector_off = False
+        self.night_dark = False     # dark for the night (night hours, not woken) - projector on or not
         self._night = (False, -1e9)   # (answer, when): the clock is read every few seconds, not every frame
         self.skip_until = 0.0         # a grown-up said "not tonight": no night hours until then (Unix time)
         self._sheet = self._k = None
@@ -154,9 +156,11 @@ class Rest:
                 self.woken_at_night = now
         elif seen_someone and (not night or self.night_wakes):
             self.last_active = now
+        self.night_dark = night and now - self.woken_at_night > hold and not (
+            self.night_wakes and now - self.last_active <= hold)
         if self.projector_off:
             want = OFF
-        elif night and now - self.woken_at_night > hold and not (self.night_wakes and now - self.last_active <= hold):
+        elif self.night_dark:
             want = NIGHT
         elif self.after > 0 and now - self.last_active > self.after:
             want = RESTING
@@ -172,6 +176,23 @@ class Rest:
             old, self.state, self.since = self.state, want, now
             return old, want
         return None
+
+    def remember_wake(self, path, now, wall=None):
+        """A key woke the pond at night: note when (Unix time), so a restart - the projector coming
+        back on after the smart plug switched it off restarts the pond - doesn't forget it."""
+        try:
+            Path(path).write_text(f"{time.time() if wall is None else wall:.0f}\n")
+        except OSError:
+            pass
+
+    def recall_wake(self, path, now, wall=None):
+        try:
+            t = float(Path(path).read_text().strip())
+        except (OSError, ValueError):
+            return
+        ago = (time.time() if wall is None else wall) - t
+        if 0 <= ago < (self.after if self.after > 0 else 600.0):
+            self.woken_at_night = now - ago
 
     def skip_tonight(self, on=True, wall=None):
         """No night hours until tonight's (or the night now's) end. Returns that time, or 0."""

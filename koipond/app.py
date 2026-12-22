@@ -210,6 +210,26 @@ def write_scene_file(state, name):
         log.warning("Couldn't remember the scene choice: %s", e)
 
 
+NIGHT_WOKEN = "night-woken"   # when a key last woke the pond at night (Unix time): survives a restart
+DEVICES = "devices.json"       # radar / light / plug, for `koi-pond devices`
+
+
+def write_device_status(state, radar, light, plug, now):
+    data = {"time": round(time.time(), 1)}
+    if radar:
+        data["radar"] = radar.status(now)
+    if light:
+        data["light"] = light.health(now)
+    if plug:
+        data["plug"] = plug.health(now)
+    try:
+        tmp = state / (DEVICES + ".tmp")
+        tmp.write_text(json.dumps(data))
+        tmp.replace(state / DEVICES)
+    except OSError as e:
+        log.debug("Couldn't write the device status: %s", e)
+
+
 SCENE_ACK = "scene-ack"   # "<scene> ok|refused": how `koi-pond scene` learns what became of its request
 
 
@@ -464,6 +484,7 @@ def run(args):
     console = None
     weather = None
     sound = sensors = None
+    radar = light = plug = None
     started = False
     frame = 0
     visitors = 0
@@ -522,6 +543,22 @@ def run(args):
                     sensors = Sensors()
                 except OSError as exc:
                     log.warning("Optional sensors unavailable: %s", exc)
+        # Radar, light sensor, smart plug: each in its own thread, so a missing or slow one never
+        # holds up the picture
+        radar = light = plug = None
+        if cfg["radar"]["enabled"]:
+            from .radar import Radar
+            radar = Radar(cfg["radar"]).start()
+        if cfg["light"]["enabled"]:
+            from .lightsensor import LightSensor
+            light = LightSensor(cfg["light"]).start()
+        if cfg["plug"]["enabled"]:
+            if cfg["plug"]["host"]:
+                from .plug import Plug
+                plug = Plug(cfg["plug"], marker=state / "plug-night-off").start()
+            else:
+                log.warning("plug.enabled is on but plug.host is empty - no smart plug")
+        last_status = 0.0
         scenes = SceneManager(size, cfg, seed, dlog, first)
         unit = min(size) / 540.0      # the tuning below was done on a 960x540 picture
         tracker = PeopleTracker(match_dist=170.0 * unit, still_speed=40.0 * unit,
@@ -670,6 +707,7 @@ def run(args):
         from .weather import clock_trusted
 
         rest = Rest(cfg["rest"], clock_ok=clock_trusted)
+        rest.recall_wake(state / NIGHT_WOKEN, time.monotonic())
         t_start = time.monotonic() if not headless else 0.0
         if rest.night and not night_hours_apply(args, headless):
             rest.night = None
@@ -844,8 +882,17 @@ def run(args):
                 scene.hands.extend(body_points.get(103, []))
                 scene.feet.extend(body_points.get(104, []))
                 seen = seen or bool(scene.hands or scene.feet)
+            if radar and radar.present(mono, size):
+                seen = True    # (in the room - or on the floor, with radar.floor set)
+            woken = rest.woken_at_night
             # (a lesson, or the test pattern while someone up a ladder focuses the projector: stay on)
             change = rest.update(dt, mono, seen, touched or lesson is not None or scene.name == "test")
+            if rest.woken_at_night != woken:
+                rest.remember_wake(state / NIGHT_WOKEN, mono)
+            if plug:
+                plug.night(rest.night_dark, mono)
+                for _, on in plug.take_switches():
+                    dlog.event("plug", on=on, night=rest.night_dark)
             if change:
                 log.info("Rest: %s -> %s", *change)
                 dlog.event("rest", state=change[1], previous=change[0], scene=scene.name)
@@ -882,13 +929,18 @@ def run(args):
                     text(display.canvas, "Show me your " + part, (size[0]//2, size[1]//2), 36)
                     for point in getattr(scene, part, []):
                         pygame.draw.circle(display.canvas, (255, 90, 173), point, 22, 4)
+                if radar and scene.name == "test":       # where the radar puts people (radar.floor)
+                    for point in radar.on_floor(size, mono):
+                        pygame.draw.circle(display.canvas, (90, 200, 255), point, int(40 * unit), 4)
+                        text(display.canvas, "RADAR", (point[0], point[1] - 55 * unit), 20, (90, 200, 255))
                 if scene.name != "test":
                     effects.draw(display.canvas, people, now, scene.level)
                 if badge:
                     badge.draw(display.canvas, weather.current(), time.time())
-                k = 1.0
-                if dc.get("photometric_compensation"):
-                    k = max(0.85, min(1.0, float(getattr(shared, "photometric", 1.0))))
+                # The room's light (light sensor), else the camera's rough guess (photometric)
+                k = light.brightness(dt, mono) if light else 1.0
+                if dc.get("photometric_compensation") and not (light and cfg["light"]["adapt"]):
+                    k *= max(0.85, min(1.0, float(getattr(shared, "photometric", 1.0))))
                 tint.apply(display.canvas, [c * k for c in (gain or (255, 255, 255))])
                 apply_edge_fade(display.canvas, dc.get("edge_fade", 0.0))
                 rest.dim_canvas(display.canvas)
@@ -950,6 +1002,9 @@ def run(args):
             if t_now - last_poll >= 1.0:
                 health.poll()
                 last_poll = t_now
+            if (radar or light or plug) and t_now - last_status >= 2.0:
+                write_device_status(state, radar, light, plug, mono)
+                last_status = t_now
             if t_now - last_metrics >= metrics_every:
                 span = t_now - last_metrics
                 cam = dict(shared.counters)
@@ -971,6 +1026,9 @@ def run(args):
                             "points": d_cam["points"], "errors": d_cam["errors"]},
                     sys=health.sample(),
                     log={"dropped": dlog.dropped, "write_errors": dlog.write_errors},
+                    **({"radar": radar.health(mono)} if radar else {}),
+                    **({"light": light.health(mono)} if light else {}),
+                    **({"plug": plug.health(mono)} if plug else {}),
                 )
                 prev_cam, prev_counters = cam, dict(scene.counters)
                 rest_s = {}
@@ -1014,6 +1072,9 @@ def run(args):
     finally:
         if sensors:
             sensors.sock.close()
+        for device in (radar, light, plug):
+            if device:
+                device.stop()
         if sound:
             sound.close()
         if console:

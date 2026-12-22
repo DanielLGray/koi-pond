@@ -112,6 +112,50 @@ exposure before capture returns and projector processing.
 * **iPhone SE** On the Pi run `python3 tools/phone.py HOST CERT.pem KEY.pem` with a LAN hostname and matching TLS certificate trusted by Safari. Restrict TCP 8767 to your LAN. Open the temporary URL, tap Enable motion and allow access. Keep the page awake. A shake sends a timestamped splash. The phone sends no raw motion history. Stop the server after use.
 * **Capture** Add `--capture /private/folder` to the camera helper to opt in to up to 100 coarse silhouettes and floor masks per run. No RGB frame or speech is saved by this helper. Treat silhouettes as private. This is separate from the original picture study.
 
+## Radar, light sensor and smart plug
+
+Each is optional and works on its own; turn it on in the config (`koi-pond config`) and restart.
+`koi-pond devices` shows what each one says right now (`--watch` keeps it on screen).
+
+**Radar (HLK-LD2450).** Knows someone is in the room when the camera can't tell: a dark room, a
+child behind the light. It keeps the pond from resting while someone's there, and can wake it.
+
+* Wiring: the radar to a USB serial adapter (3.3 V logic: CP2102 or CH340), adapter into the Pi:
+  radar 5V to the adapter's 5V, GND to GND, radar TX to adapter RX, radar RX to adapter TX.
+* Mount it on a wall about 1.5 m up, facing the floor, no more than 6 m from the far side.
+* `[radar] enabled = true`. It finds the adapter by itself (`port = "auto"`).
+* It tracks people moving much better than people sitting perfectly still, so someone counts as
+  there for `hold_seconds` (60) after it last saw them.
+* Optional, so a grown-up on the sofa doesn't keep it awake: show the floor test, run
+  `koi-pond devices --watch`, stand on corner 1 and note x and y, then 2, 3 and 4. Put them in
+  `floor = [[x1, y1], [x2, y2], [x3, y3], [x4, y4]]`. Then only people on the floor count, and the floor
+  test shows a blue RADAR ring where it puts you.
+
+**Light sensor (BH1750 or TSL2591).** Measures the room's light, which the camera can't (it
+adjusts its own exposure). The pond logs it and, with `adapt = true`, dims the picture to 70% in
+a dark room (less glare) rising to full brightness in a bright one, slowly (over about 20 s).
+
+* Turn on the Pi's I2C first: `sudo raspi-config nonint do_i2c 0`, then `koi-pond update` (it adds
+  the pond to the i2c group) and reboot.
+* Wiring to the Pi's pins: VIN to 3.3 V (pin 1), GND to pin 6, SDA to pin 3, SCL to pin 5.
+* Point it away from the picture (at the ceiling, or out into the room). If it sees the projection,
+  dimming the picture darkens its reading, which dims the picture more.
+* `[light] enabled = true`. It finds which sensor it is by itself.
+
+**Smart plug (Shelly).** The projector's power through a Shelly plug on your Wi-Fi, used locally (no
+cloud account). The pond logs the projector's watts.
+
+* Set the plug up with the Shelly app, give it a fixed address on your router (or use its
+  `shelly...local` name), and leave its login off (Gen2 and later; a Gen1 plug can use `password`).
+* `[plug] enabled = true` and `host = "192.168.1.50"`. Check with `koi-pond plug` (also `plug on`,
+  `plug off`).
+* `night_off = true`: two minutes after the pond goes dark for the night it switches the projector
+  off, and back on when night hours end, a grown-up skips the night, or a key wakes it. Only use
+  this if your projector comes back on by itself when its power returns: try unplugging it while
+  it's on and plugging it back in. If it waits for its power button, leave `night_off` off.
+* When the projector comes back on, the pond restarts to set the picture up afresh (as it does
+  whenever the projector is switched back on). A key that woke it is remembered across that restart.
+
 ## Reviewed labels and hard negatives
 
 Automatic training covers people, cats, dogs, sports balls, frisbees and teddy bears. The default kid/adult estimate uses apparent size. Teach it with `koi-pond teach adult` and `koi-pond teach kid`. For a custom five-class detector, review complete frames and append one JSON object per line to `reviews.jsonl` in the PC data folder. Example records follow.

@@ -1,6 +1,6 @@
 # Koi Pond
 
-[Room setup, controls and live GPU training](docs/ROOM.md)
+[Room setup, controls and live GPU training](docs/ROOM.md), including extra cameras (Brio, NoIR), a radar, a light sensor and a smart plug for the projector
 
 Interactive scenes projected onto the floor that react to the people walking on them. The main one
 is a koi pond. Koi swim, dive under lily pads and leave ripples. Walk through and they scatter, with

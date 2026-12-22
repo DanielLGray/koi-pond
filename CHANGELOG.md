@@ -1,5 +1,32 @@
 # Changelog
 
+## 2.8.0: radar, light sensor and smart plug
+
+All optional, each in its own thread (a missing or slow one never holds up the picture), and
+explained in docs/ROOM.md. `koi-pond devices [--watch]` shows what each one says.
+
+* **Radar (HLK-LD2450 on a USB serial adapter).** Someone in the room keeps the pond from resting
+  and can wake it, even in the dark. Presence is held for a minute after the radar last saw
+  someone (it's better with people moving than sitting still). With `radar.floor` (the radar's
+  coordinates of the floor test's corners) only people on the floor count, and the floor test
+  shows where the radar puts them.
+* **Light sensor (BH1750 or TSL2591 on the I2C pins, found by itself).** The room's light in lux,
+  logged; with `light.adapt` the picture eases down to 70% in a dark room and up to full in a
+  bright one. It replaces the camera's rough photometric guess when on.
+* **Shelly smart plug (Gen1, Gen2 and later, local network).** The projector's watts in the
+  metrics; `koi-pond plug [status|on|off]`; with `plug.night_off` the projector is switched off
+  two minutes after the pond goes dark for the night and back on in the morning, when the night is
+  skipped, or when a key wakes it. A switch-off is remembered across restarts, and so is a key
+  that woke the pond at night (the projector coming back on restarts the pond).
+* The installer adds python3-serial and the dialout and i2c groups; diagnostics count each device
+  being unavailable, the room's lux and the projector's watts (no positions).
+
+Review of the improve-pond commits (late scene entry, false players, paint strokes, multi-person
+touches, deferred sensor input, GPU retry reporting): they hold up. One fix on top:
+
+* After a flash of light across the touch strip, feet already standing on it counted as new
+  touches. They're now remembered through the flash.
+
 ## 2.7.1: the AI Camera, a Brio and a NoIR at once
 
 * **The Brio helper could grab the AI Camera's port.** On the pond Pi `/dev/video0` is the Pi's own

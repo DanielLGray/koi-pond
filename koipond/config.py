@@ -21,6 +21,15 @@ DEFAULT_PATH = "/etc/koi-pond/config.toml"
 DEFAULTS = {
     "audio": {"enabled": True, "microphone": False},
     "sensors": {"enabled": False},
+    # HLK-LD2450 radar on a USB serial adapter: someone's in the room even when the camera can't tell
+    "radar": {"enabled": False, "port": "auto", "max_range_m": 6.0, "hold_seconds": 60.0,
+              "floor": []},      # the radar's [x, y] (mm) of the floor test's corners 1-4: positions on the floor
+    # BH1750 / TSL2591 on the Pi's I2C pins: the room's light, and the picture's brightness to match
+    "light": {"enabled": False, "sensor": "auto", "bus": 1, "adapt": True,
+              "dark_lux": 1.0, "bright_lux": 100.0, "min_brightness": 0.7},
+    # Shelly smart plug for the projector (local network): power, and off at night if asked
+    "plug": {"enabled": False, "host": "", "password": "", "poll_seconds": 15,
+             "night_off": False, "off_after_minutes": 2.0},
     "floor": {
         "surface": "carpet",  # carpet (default) | hardwood | dark | light | white
     },
@@ -158,7 +167,8 @@ CHOICES = {("pond", "style"): ("water", "dark"), ("camera", "detector"): ("ai", 
            ("floor", "surface"): ("carpet", "hardwood", "dark", "light", "white"),
            ("display", "backdrop"): ("full", "minimal"), ("input", "mouse_rotate"): (0, 90, 180, 270),
            ("people", "mode"): ("auto", "kid", "adult"), ("weather", "show"): ("adults", "always"),
-           ("weather", "units"): ("auto", "imperial", "metric")}
+           ("weather", "units"): ("auto", "imperial", "metric"),
+           ("light", "sensor"): ("auto", "bh1750", "tsl2591")}
 RANGES = {
     ("display", "width"): (160, 3840), ("display", "height"): (90, 2160), ("display", "fps"): (5, 60),
     ("pond", "fish"): (0, 40), ("pond", "fish_size"): (0.3, 3.0), ("pond", "lily_pads"): (0, 20),
@@ -171,6 +181,10 @@ RANGES = {
     ("datalog", "keep_days"): (1, 3650), ("datalog", "snapshot_minutes"): (0.5, 1440),
     ("datalog", "snapshot_keep"): (0, 100000),
     ("scene", "rotate_minutes"): (0.0, 1440.0), ("display", "line_scale"): (0.5, 4.0),
+    ("radar", "max_range_m"): (0.5, 8.0), ("radar", "hold_seconds"): (0.0, 3600.0),
+    ("light", "bus"): (0, 20), ("light", "dark_lux"): (0.01, 1000.0), ("light", "bright_lux"): (0.1, 100000.0),
+    ("light", "min_brightness"): (0.3, 1.0),
+    ("plug", "poll_seconds"): (5, 3600), ("plug", "off_after_minutes"): (0.0, 240.0),
     ("bubbles", "count"): (0, 80), ("bubbles", "size"): (0.3, 3.0),
     ("race", "cars"): (0, 12), ("race", "speed"): (0.2, 3.0),
     ("trains", "frequency"): (0.1, 10.0), ("trains", "max_cars"): (1, 12), ("trains", "speed"): (0.2, 3.0),
@@ -234,6 +248,16 @@ def _validate(cfg):
             fixed = type(v)(math.ceil(fixed) if isinstance(v, int) else fixed)
             log.warning("Config %s.%s = %r is outside %s..%s - using %r", sec, key, v, lo, hi, fixed)
             cfg[sec][key] = fixed
+    floor = cfg["radar"]["floor"]
+    ok = isinstance(floor, list) and (not floor or (len(floor) == 4 and all(
+        isinstance(c, list) and len(c) == 2 and all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                                                    and math.isfinite(v) for v in c) for c in floor)))
+    if not ok:
+        log.warning("Config radar.floor should be four [x, y] pairs (mm), corners 1-4 - not mapping positions")
+        cfg["radar"]["floor"] = []
+    if cfg["light"]["bright_lux"] <= cfg["light"]["dark_lux"]:
+        log.warning("Config light.bright_lux must be above light.dark_lux - using the defaults")
+        cfg["light"]["dark_lux"], cfg["light"]["bright_lux"] = DEFAULTS["light"]["dark_lux"], DEFAULTS["light"]["bright_lux"]
     from .rest import parse_window
 
     try:
