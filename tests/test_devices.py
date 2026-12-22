@@ -104,6 +104,24 @@ def test_radar_ignores_people_beyond_its_range():
     assert r.present(11.0)
 
 
+def test_no_hold_still_counts_a_live_radar_frame():
+    r = radar.Radar(rcfg(hold_seconds=0))
+    r._frame([(200, 1000, 1)], now=5)
+    assert r.present(5.03)
+    r._frame([], now=5.1)
+    assert not r.present(5.12)
+
+
+def test_radar_floor_respects_max_range_and_reports_actual_presence():
+    size = (960, 540)
+    floor = [[-1500, 3700], [1500, 3700], [1500, 1000], [-1500, 1000]]
+    r = radar.Radar(rcfg(max_range_m=3.0, floor=floor, hold_seconds=0))
+    r._frame([(0, 3500, 0)], now=10)
+    assert not r.present(10, size) and not r.on_floor(size, 10)
+    r._frame([(2400, 1200, 0)], now=11)
+    assert not r.present(11, size) and not r.health(11)["present"]
+
+
 def test_radar_floor_maps_positions_and_only_counts_the_floor():
     # The radar 1 m in front of the middle of the floor's bottom edge, looking up it
     size = (1280, 720)
@@ -155,6 +173,10 @@ class FakeBus:
     def __init__(self, devices):
         self.devices = devices      # addr -> handler(write bytes) / reader
         self.reg = {}
+        self.closed = threading.Event()
+
+    def close(self):
+        self.closed.set()
 
     def write(self, addr, data):
         if addr not in self.devices:
@@ -257,6 +279,27 @@ def test_light_sensor_retries_when_not_wired():
         s.stop()
 
 
+def test_light_sensor_reopens_failed_bus_and_closes_it_on_stop():
+    failed, working = FakeBus({}), FakeBus({0x23: FakeBH1750(5)})
+    buses = iter([failed, working])
+    s = lightsensor.LightSensor(CFG["light"], bus_factory=lambda: next(buses))
+    s.every_s = s.retry_s = .01
+    s.start()
+    try:
+        assert wait_until(lambda: s.lux is not None, timeout=1)
+    finally:
+        s.stop()
+    assert failed.closed.wait(1) and working.closed.wait(1)
+
+
+def test_unavailable_lux_uses_camera_brightness():
+    s = lightsensor.LightSensor(CFG["light"])
+    assert s.brightness(.03, now=100, fallback=.86) == .86
+    s.lux, s.last = 0, 100
+    assert s.brightness(20, now=101, fallback=.86) == .7
+    assert s.brightness(20, now=131, fallback=.86) == .86
+
+
 # ------------------------------------------------------------------ smart plug
 class FakeShellyHandler(BaseHTTPRequestHandler):
     state = {"on": True, "gen": 2, "watts": 61.5, "password": ""}
@@ -324,6 +367,15 @@ def test_shelly_gen1_with_a_password(shelly_server):
     assert state["on"] is False
     with pytest.raises(OSError):
         plug.Shelly(host, "wrong").status()
+
+
+@pytest.mark.parametrize("gen,reply", [(1, {"ison": True}), (2, {})])
+def test_a_missing_or_wrong_switch_ack_is_a_failure(gen, reply, monkeypatch):
+    client = plug.Shelly("fake")
+    client.gen = gen
+    monkeypatch.setattr(client, "_get", lambda path: reply)
+    with pytest.raises(ValueError):
+        client.set(False)
 
 
 class FakeShelly:
@@ -395,6 +447,92 @@ def test_plug_leaves_a_projector_alone_that_it_didnt_switch_off():
         p.stop()
 
 
+def test_plug_wake_during_a_slow_switch_off_restores_power(tmp_path):
+    fake = FakeShelly()
+    started, finish = threading.Event(), threading.Event()
+    switch = fake.set
+
+    def slow(on):
+        if not on:
+            started.set()
+            finish.wait(3)
+        switch(on)
+
+    fake.set = slow
+    marker = tmp_path / "plug-night-off"
+    p = plug.Plug(pcfg(night_off=True, off_after_minutes=0), shelly=fake, marker=marker).start()
+    try:
+        p.night(True)
+        assert started.wait(2)
+        p.night(False)
+        finish.set()
+        assert wait_until(lambda: fake.on and fake.sets == [False, True] and not marker.exists())
+        assert [v for _, v in p.take_switches()] == [False, True]
+    finally:
+        finish.set()
+        p.stop()
+
+
+def test_already_off_before_night_is_left_off_in_the_morning(tmp_path):
+    fake = FakeShelly()
+    fake.on = False
+    marker = tmp_path / "plug-night-off"
+    p = plug.Plug(pcfg(night_off=True, off_after_minutes=0), shelly=fake, marker=marker)
+    p.night(True)
+    p.start()
+    try:
+        assert wait_until(lambda: p.last_ok > 0)
+        p.night(False)
+        time.sleep(.1)
+        assert not fake.sets and not marker.exists()
+    finally:
+        p.stop()
+
+
+def test_an_unwritable_marker_does_not_strand_the_projector(tmp_path):
+    fake = FakeShelly()
+    marker = tmp_path / "missing" / "plug-night-off"
+    p = plug.Plug(pcfg(night_off=True, off_after_minutes=0), shelly=fake, marker=marker)
+    p.night(True)
+    p.start()
+    try:
+        assert wait_until(lambda: p.errors or fake.sets)
+        assert not fake.sets and p.errors
+    finally:
+        p.stop()
+
+
+@pytest.mark.parametrize("night,skip,restore", [(False, False, True), (True, False, False), (True, True, True)])
+def test_plug_can_restore_power_before_hdmi_appears(tmp_path, monkeypatch, night, skip, restore):
+    from koipond import app, display, rest, weather
+    from test_rest import run_args
+
+    monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
+    path = tmp_path / "pond.toml"
+    path.write_text('[plug]\nenabled = true\nhost = "fake"\nnight_off = true\n[rest]\nnight = "19:00-07:00"\n')
+    (tmp_path / "plug-night-off").write_text("1")
+    if skip:
+        (tmp_path / rest.SKIP_FILE).write_text("tonight")
+    monkeypatch.setattr(display, "will_use_kms", lambda *a: True)
+    monkeypatch.setattr(display, "connected_outputs", lambda: [])
+    monkeypatch.setattr(app, "should_mute_console", lambda *a: False)
+    monkeypatch.setattr(weather, "clock_trusted", lambda: True)
+    monkeypatch.setattr(Rest, "is_night", lambda *a: night)
+    fake = FakeShelly()
+    fake.on = False
+    monkeypatch.setattr(plug, "Shelly", lambda *a: fake)
+
+    def waiting(outputs, sleep, should_stop, ping):
+        ping()
+        if restore:
+            assert wait_until(lambda: fake.on, timeout=1)
+        return []    # stop without starting a real display
+
+    monkeypatch.setattr(rest, "wait_for_projector", waiting)
+    assert app.run(run_args(config=str(path), frames=0)) == 0
+    assert fake.sets == ([True] if restore else [])
+
+
 def test_without_night_off_the_plug_only_measures():
     fake = FakeShelly()
     p = plug.Plug(pcfg(night_off=False), shelly=fake).start()
@@ -419,6 +557,23 @@ def test_plug_command(shelly_server, tmp_path, capsys):
 
 
 # ------------------------------------------------------------------ rest mode and the plug
+def test_night_wakes_requires_actual_activity_and_remembers_sensor_wakes(tmp_path):
+    settings = dict(CFG["rest"], night_wakes=True)
+    r = Rest(settings)
+    r._is_night = lambda *args: True
+    r.update(.1, 10, False, False)
+    assert r.night_dark
+    r.update(.1, 11, True, False)
+    assert not r.night_dark and r.woken_at_night == 11
+    path = tmp_path / "wake"
+    r.remember_wake(path, 11, wall=100.7)
+    r.remember_wake(path, 11.1, wall=100.8)
+    assert float(path.read_text()) == 100.7
+    new = Rest(settings)
+    new.recall_wake(path, 20, wall=100.9)
+    assert new.woken_at_night == pytest.approx(19.8)
+
+
 def test_rest_knows_its_dark_for_the_night_even_with_the_projector_off():
     rc = dict(CFG["rest"], night="19:00-07:00")
     r = Rest(rc)
@@ -462,6 +617,19 @@ def test_config_checks_the_new_settings(tmp_path):
     assert not cfg["radar"]["enabled"] and not cfg["light"]["enabled"] and not cfg["plug"]["enabled"]
 
 
+def test_plug_credentials_stay_out_of_session_logs_and_config_warnings(tmp_path, caplog):
+    from koipond import datalog
+    cfg = config.load("/nonexistent")
+    cfg["plug"].update(host="private-plug.local", password="private-password", enabled=True)
+    record = datalog.session_info(cfg)
+    assert "private-" not in json.dumps(record)
+    assert record["config"]["plug"]["enabled"] and cfg["plug"]["password"] == "private-password"
+    path = tmp_path / "pond.toml"
+    path.write_text("[plug]\npassword = 123456789\n")
+    assert config.load(str(path))["plug"]["password"] == ""
+    assert "123456789" not in caplog.text
+
+
 def test_devices_command_describes_what_it_sees():
     from koipond.devicestatus import describe
     now = 1000.0
@@ -486,6 +654,17 @@ def test_diagnostics_count_devices_without_positions():
     assert out["flagged_windows"]["radar_unavailable"] == 1 and out["flagged_windows"]["light_unavailable"] == 1
     assert "room_lux" in out["measurements"] and "projector_watts" in out["measurements"]
     assert "x_mm" not in json.dumps(out)
+
+
+def test_diagnostics_respect_plug_poll_interval_and_omit_stale_samples():
+    from koipond import diagnostics
+    rows = [("metrics", dict(type="metrics", plug={"watts": 50, "poll_seconds": 120, "silent_s": 65})),
+            ("metrics", dict(type="metrics", plug={"watts": 99, "error": "timeout", "silent_s": 3},
+                             light={"lux": 1000, "silent_s": 500}))]
+    out = diagnostics.summarize(rows)
+    assert out["flagged_windows"]["plug_unavailable"] == 1
+    assert out["measurements"]["projector_watts"]["max"] == 50
+    assert "room_lux" not in out["measurements"]
 
 
 # ------------------------------------------------------------------ in the running pond
@@ -531,7 +710,7 @@ def test_the_pond_uses_all_three(tmp_path, monkeypatch):
         def stop(self):
             pass
 
-        def brightness(self, dt, now=None):
+        def brightness(self, dt, now=None, *, fallback=1.0):
             calls["light"] += 1
             return 0.8
 
@@ -541,6 +720,7 @@ def test_the_pond_uses_all_three(tmp_path, monkeypatch):
     class FakePlug:
         def __init__(self, cfg, marker=None):
             calls["marker"] = marker
+            calls["night_off"] = cfg["night_off"]
 
         def start(self):
             return self
@@ -566,13 +746,15 @@ def test_the_pond_uses_all_three(tmp_path, monkeypatch):
     # (metrics every 0.1 s, so a short run writes some whatever the machine's speed)
     monkeypatch.setitem(config.RANGES, ("datalog", "metrics_seconds"), (0.01, 3600))
     monkeypatch.setitem(config.DEFAULTS["datalog"], "metrics_seconds", 0.1)
-    c.write_text('[radar]\nenabled = true\n[light]\nenabled = true\n[plug]\nenabled = true\nhost = "x"\n'
+    c.write_text('[radar]\nenabled = true\n[light]\nenabled = true\n[plug]\nenabled = true\nhost = "x"\nnight_off = true\n'
                  '[weather]\nenabled = false\n')
     assert app.run(run_args(config=str(c), frames=300, scene="test")) == 0
     assert calls["radar"] > 50 and calls["light"] > 50 and len(calls["plug"]) > 50
     assert calls.get("radar_stopped") and tints[-1][0] == pytest.approx(255 * 0.8)
     assert calls["marker"] == tmp_path / "plug-night-off"
+    assert calls["night_off"] is False   # a headless demo must not switch the real relay
     status = json.loads((tmp_path / "devices.json").read_text())
+    assert (tmp_path / "devices.json").stat().st_mode & 0o077 == 0
     assert set(status) >= {"radar", "light", "plug"}
     rows = [json.loads(line) for f in (tmp_path / "logs").glob("metrics-*.jsonl") for line in open(f)]
     assert any("radar" in r and "light" in r and "plug" in r for r in rows), (len(rows), [sorted(r)[:40] for r in rows[:1]], sorted(p.name for p in (tmp_path / "logs").iterdir()))

@@ -119,7 +119,8 @@ class Rest:
         self.clock_ok = clock_ok or (lambda: True)
         self.state = AWAKE
         self.last_active = None     # monotonic; starts at the first update
-        self.woken_at_night = -1e9  # when a key/mouse last woke it during night hours
+        self.woken_at_night = -1e9  # last permitted activity during night hours
+        self._wake_saved = -1e9
         self.level = 1.0            # brightness now (eased toward the state's target)
         self.since = 0.0
         self.projector_off = False
@@ -150,14 +151,11 @@ class Rest:
             self.last_active = now
         night = self._is_night(now, wall) and (time.time() if wall is None else wall) >= self.skip_until
         hold = self.after if self.after > 0 else 600.0   # how long a wake-up lasts at night
-        if touched:
+        if touched or (seen_someone and (not night or self.night_wakes)):
             self.last_active = now
             if night:
                 self.woken_at_night = now
-        elif seen_someone and (not night or self.night_wakes):
-            self.last_active = now
-        self.night_dark = night and now - self.woken_at_night > hold and not (
-            self.night_wakes and now - self.last_active <= hold)
+        self.night_dark = night and now - self.woken_at_night > hold
         if self.projector_off:
             want = OFF
         elif self.night_dark:
@@ -180,8 +178,12 @@ class Rest:
     def remember_wake(self, path, now, wall=None):
         """A key woke the pond at night: note when (Unix time), so a restart - the projector coming
         back on after the smart plug switched it off restarts the pond - doesn't forget it."""
+        # A moving mouse, radar presence or the floor test can refresh this every frame.
+        if now - self._wake_saved < min(15.0, (self.after or 600.0) / 4):
+            return
+        self._wake_saved = now
         try:
-            Path(path).write_text(f"{time.time() if wall is None else wall:.0f}\n")
+            Path(path).write_text(f"{time.time() if wall is None else wall}\n")
         except OSError:
             pass
 
@@ -193,6 +195,18 @@ class Rest:
         ago = (time.time() if wall is None else wall) - t
         if 0 <= ago < (self.after if self.after > 0 else 600.0):
             self.woken_at_night = now - ago
+
+    def waiting_for_morning(self, state, now):
+        """Before HDMI is connected there's no SDL loop yet. Honour skips and recent wakes."""
+        if not self.night or now - self.woken_at_night <= (self.after or 600.0):
+            return False
+        try:
+            skip = (Path(state) / SKIP_FILE).read_text().strip()
+            if skip == "tonight" or float(skip) > time.time():
+                return False
+        except (OSError, ValueError):
+            pass
+        return not self.clock_ok() or self._is_night(now, None)
 
     def skip_tonight(self, on=True, wall=None):
         """No night hours until tonight's (or the night now's) end. Returns that time, or 0."""

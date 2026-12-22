@@ -223,9 +223,8 @@ def write_device_status(state, radar, light, plug, now):
     if plug:
         data["plug"] = plug.health(now)
     try:
-        tmp = state / (DEVICES + ".tmp")
-        tmp.write_text(json.dumps(data))
-        tmp.replace(state / DEVICES)
+        # Live coordinates are for the local operator, not every account on the Pi.
+        config_mod.write_private(state / DEVICES, json.dumps(data).encode())
     except OSError as e:
         log.debug("Couldn't write the device status: %s", e)
 
@@ -493,6 +492,23 @@ def run(args):
     try:
         from .display import connected_outputs, will_use_kms
         from .rest import SKIP_FILE, ProjectorWatch, Rest, wait_for_projector
+        from .weather import clock_trusted
+
+        rest = Rest(cfg["rest"], clock_ok=clock_trusted)
+        rest.recall_wake(state / NIGHT_WOKEN, time.monotonic())
+        live = night_hours_apply(args, headless)
+        if rest.night and not live:
+            rest.night = None
+            log.info("Night hours are off for demo / preview / test runs")
+        # The projector may have no HDMI signal until the plug restores power after a reboot.
+        # Demo, preview and headless runs may read status but must never switch the relay.
+        plug_cfg = cfg["plug"] if live else dict(cfg["plug"], night_off=False)
+        if plug_cfg["enabled"]:
+            if plug_cfg["host"]:
+                from .plug import Plug
+                plug = Plug(plug_cfg, marker=state / "plug-night-off").start()
+            else:
+                log.warning("plug.enabled is on but plug.host is empty - no smart plug")
 
         if will_use_kms(args.windowed, headless) and not connected_outputs():
             # Projector off at start-up: wait here instead of exiting and being restarted every
@@ -502,8 +518,14 @@ def run(args):
                 # Keys typed while we wait would otherwise go to the login prompt (or a shell, if
                 # the Pi logs in by itself) - perhaps all night if the projector stays off
                 console = _mute_console(state)
-            if not wait_for_projector(connected_outputs, time.sleep, lambda: not running,
-                                      lambda: notifier.send("WATCHDOG=1", "STATUS=waiting for the projector")):
+            def waiting():
+                notifier.send("WATCHDOG=1", "STATUS=waiting for the projector")
+                if plug and plug_cfg["night_off"] and (state / "plug-night-off").exists():
+                    now = time.monotonic()
+                    if not rest.waiting_for_morning(state, now):
+                        plug.night(False, now)
+
+            if not wait_for_projector(connected_outputs, time.sleep, lambda: not running, waiting):
                 return 0    # stopped while waiting
             time.sleep(3.0)   # give the projector a moment to settle on a video mode
         display = Display(size, windowed=args.windowed, flip_x=dc["flip_x"], flip_y=dc["flip_y"],
@@ -543,21 +565,17 @@ def run(args):
                     sensors = Sensors()
                 except OSError as exc:
                     log.warning("Optional sensors unavailable: %s", exc)
-        # Radar, light sensor, smart plug: each in its own thread, so a missing or slow one never
+        # Radar and light sensor: each in its own thread, so a missing or slow one never
         # holds up the picture
-        radar = light = plug = None
         if cfg["radar"]["enabled"]:
             from .radar import Radar
             radar = Radar(cfg["radar"]).start()
         if cfg["light"]["enabled"]:
             from .lightsensor import LightSensor
             light = LightSensor(cfg["light"]).start()
-        if cfg["plug"]["enabled"]:
-            if cfg["plug"]["host"]:
-                from .plug import Plug
-                plug = Plug(cfg["plug"], marker=state / "plug-night-off").start()
-            else:
-                log.warning("plug.enabled is on but plug.host is empty - no smart plug")
+        if not headless and (state / DEVICES).exists():
+            # Clear old positions even when the last device was disabled in the config.
+            write_device_status(state, radar, light, plug, time.monotonic())
         last_status = 0.0
         scenes = SceneManager(size, cfg, seed, dlog, first)
         unit = min(size) / 540.0      # the tuning below was done on a 960x540 picture
@@ -660,7 +678,7 @@ def run(args):
                     inter.toast.show(scenes.scene.title, 2.0)
                     if sound:
                         sound.effect("scene")
-                else:
+                elif sc.name != "piano" or a[3] != 1:   # a blocked scene change shouldn't play a note
                     sc.press(a[1], a[2], a[3])
                     if sound:
                         sound.effect("click")
@@ -704,14 +722,7 @@ def run(args):
                 else:
                     skip_night(not rest.skipping(), "menu")
 
-        from .weather import clock_trusted
-
-        rest = Rest(cfg["rest"], clock_ok=clock_trusted)
-        rest.recall_wake(state / NIGHT_WOKEN, time.monotonic())
         t_start = time.monotonic() if not headless else 0.0
-        if rest.night and not night_hours_apply(args, headless):
-            rest.night = None
-            log.info("Night hours are off for demo / preview / test runs")
 
         def skip_night(on, why):
             """Menu L / `koi-pond night skip`: the kids are up late tonight."""
@@ -938,9 +949,11 @@ def run(args):
                 if badge:
                     badge.draw(display.canvas, weather.current(), time.time())
                 # The room's light (light sensor), else the camera's rough guess (photometric)
-                k = light.brightness(dt, mono) if light else 1.0
-                if dc.get("photometric_compensation") and not (light and cfg["light"]["adapt"]):
-                    k *= max(0.85, min(1.0, float(getattr(shared, "photometric", 1.0))))
+                k = 1.0
+                if dc.get("photometric_compensation"):
+                    k = max(0.85, min(1.0, float(getattr(shared, "photometric", 1.0))))
+                if light:
+                    k = light.brightness(dt, mono, fallback=k)
                 tint.apply(display.canvas, [c * k for c in (gain or (255, 255, 255))])
                 apply_edge_fade(display.canvas, dc.get("edge_fade", 0.0))
                 rest.dim_canvas(display.canvas)
@@ -1111,25 +1124,24 @@ def calibrate(args):
     dlog = datalog.DataLog(cfg["datalog"], state / "logs")
     # The projector first, so it can show the camera starting (minutes, the first time on the AI
     # Camera) instead of going blank and looking stuck.
-    display = Display(size, windowed=args.windowed, flip_x=dc["flip_x"], flip_y=dc["flip_y"])
-    rig, use_ai = None, False
+    display = rig = None
+    use_ai = False
     try:
-        try:
-            rig, use_ai = cal.start_camera(display, text, lambda: open_rig(cc))
-            if args.focus:
-                cal.focus(display, rig, text)
-            rms, n = cal.run(display, rig, out, text=text, color=args.color)
-        except cal.CalibrationError as e:
-            dlog.event("calibration", ok=False, error=str(e), ai=use_ai)
-            raise
+        display = Display(size, windowed=args.windowed, flip_x=dc["flip_x"], flip_y=dc["flip_y"])
+        rig, use_ai = cal.start_camera(display, text, lambda: open_rig(cc))
+        if args.focus:
+            cal.focus(display, rig, text)
+        rms, n = cal.run(display, rig, out, text=text, color=args.color)
+        dlog.event("calibration", ok=True, ai=use_ai, **(_calibration_info(out) or {}))
+    except Exception as e:
+        dlog.event("calibration", ok=False, error=str(e), ai=use_ai)
+        raise
     finally:
-        display.close()
+        if display is not None:
+            display.close()
         if rig is not None:
             rig.close()
         dlog.close()  # flushes the failure event too
-    dlog = datalog.DataLog(cfg["datalog"], state / "logs")
-    dlog.event("calibration", ok=True, ai=use_ai, **(_calibration_info(out) or {}))
-    dlog.close()
     c = getattr(cal.run, "contrast", None)
     print(f"Calibration saved to {out}: {n}/12 dots, rms error {rms:.1f} px")
     print(f"Projector contrast on this floor: {f'{c:.0f}:1' if c else '?'} - {cal.contrast_verdict(c)}")
@@ -1148,15 +1160,14 @@ def setup(args, wait=None, stop=None, service=False):
     from . import calibrate as cal
     from .camera import open_rig
     from .display import Display
-    # The projector first: it shows the camera starting (minutes, the first time on the AI Camera)
-    # rather than going blank while the model loads, which looked like setup had got stuck.
+    # Start the projector first so it can show progress during the camera's initial model load.
     display = Display(size, windowed=getattr(args, "windowed", False),
                       flip_x=cfg["display"]["flip_x"], flip_y=cfg["display"]["flip_y"])
     rig = None
     try:
         try:
             rig, _ = cal.start_camera(display, text, lambda: open_rig(cfg["camera"]), stop=stop)
-        except cal.CalibrationError as e:
+        except Exception as e:
             if not (stop and stop()):
                 # A camera that won't start shouldn't hold up every restart for minutes: setup waits
                 # for a grown-up's Tab, F1 or End (or `koi-pond setup`) from now on.

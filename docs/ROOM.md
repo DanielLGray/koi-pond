@@ -141,6 +141,7 @@ a dark room (less glare) rising to full brightness in a bright one, slowly (over
 * Point it away from the picture (at the ceiling, or out into the room). If it sees the projection,
   dimming the picture darkens its reading, which dims the picture more.
 * `[light] enabled = true`. It finds which sensor it is by itself.
+  If readings stop, the pond falls back to camera compensation when enabled.
 
 **Smart plug (Shelly).** The projector's power through a Shelly plug on your Wi-Fi, used locally (no
 cloud account). The pond logs the projector's watts.
@@ -149,10 +150,13 @@ cloud account). The pond logs the projector's watts.
   `shelly...local` name), and leave its login off (Gen2 and later; a Gen1 plug can use `password`).
 * `[plug] enabled = true` and `host = "192.168.1.50"`. Check with `koi-pond plug` (also `plug on`,
   `plug off`).
-* `night_off = true`: two minutes after the pond goes dark for the night it switches the projector
-  off, and back on when night hours end, a grown-up skips the night, or a key wakes it. Only use
-  this if your projector comes back on by itself when its power returns: try unplugging it while
-  it's on and plugging it back in. If it waits for its power button, leave `night_off` off.
+* Enable `night_off = true` only if the projector manufacturer supports cutting power without a
+  cool-down cycle and the projector restarts automatically when power returns. Otherwise leave it off.
+  The default delay is two minutes. The pond restores power after night hours, a night skip or a
+  permitted wake. It leaves a plug that was already off alone.
+* After an overnight Pi restart, the pond checks the saved switch-off record before waiting for HDMI.
+  If the Pi is waiting for clock sync, `koi-pond night skip` can wake it. Demo and preview runs
+  leave the relay alone.
 * When the projector comes back on, the pond restarts to set the picture up afresh (as it does
   whenever the projector is switched back on). A key that woke it is remembered across that restart.
 

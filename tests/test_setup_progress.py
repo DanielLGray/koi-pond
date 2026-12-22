@@ -85,6 +85,46 @@ def test_an_error_opening_the_camera_comes_through():
     display.close()
 
 
+def test_camera_is_released_if_the_progress_display_fails(monkeypatch):
+    display = Display((960, 540), headless=True)
+    ready = threading.Event()
+    closed = threading.Event()
+    rig = types.SimpleNamespace(close=closed.set)
+
+    def opener():
+        ready.wait(2)
+        return rig, True
+
+    def broken():
+        raise RuntimeError("projector disconnected")
+
+    monkeypatch.setattr(display, "present", broken)
+    try:
+        with pytest.raises(RuntimeError, match="disconnected"):
+            calibrate.start_camera(display, text, opener)
+    finally:
+        ready.set()
+        display.close()
+    assert closed.wait(1)
+
+
+@pytest.mark.parametrize("error", [OSError("device unavailable"), ImportError("missing picamera2")])
+def test_real_open_errors_do_not_repeat_setup_every_boot(tmp_path, monkeypatch, error):
+    from koipond import camera
+    monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+
+    def missing(cfg):
+        raise error
+
+    monkeypatch.setattr(camera, "open_rig", missing)
+    with pytest.raises(type(error)):
+        app.setup(types.SimpleNamespace(config="/nonexistent", windowed=True), wait=.1, service=True)
+    assert not setup_mod.due(tmp_path)
+    setup_mod.request(tmp_path)
+    assert setup_mod.due(tmp_path)
+
+
 def test_setup_opens_the_projector_before_the_camera(tmp_path, monkeypatch):
     """...and a camera that won't start doesn't hold up every restart: setup waits to be asked."""
     monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))

@@ -75,10 +75,14 @@ def summarize(records):
             if not info:
                 continue
             silent = info.get("silent_s")
-            if info.get("error") or (number(silent, 86400) and silent > 30) or silent is None:
+            poll = info.get("poll_seconds") if device == "plug" else None
+            limit = max(30, 2 * poll) if number(poll, 3600) else 30
+            if info.get("error") or not number(silent, limit):
                 flags[device + "_unavailable"] += 1
-        sample("room_lux", table(row.get("light")).get("lux"), 200000)
-        sample("projector_watts", table(row.get("plug")).get("watts"), 5000)
+            elif device == "light":
+                sample("room_lux", info.get("lux"), 200000)
+            elif device == "plug":
+                sample("projector_watts", info.get("watts"), 5000)
         if table(row.get("radar")):
             flags["radar_windows_someone_there"] += table(row.get("radar")).get("present") is True
 

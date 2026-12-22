@@ -115,29 +115,30 @@ def start_camera(display, say, opener, limit_s=CAMERA_START_S, stop=None):
     th.start()
     t0 = time.monotonic()
     log.info("Starting the camera (the AI Camera's first model load can take a few minutes)")
-    def give_up(why):
+    try:
+        while th.is_alive():
+            took = time.monotonic() - t0
+            if stop and stop():
+                raise CalibrationError("stopped while the camera was starting")
+            if took > limit_s:
+                raise CalibrationError(f"The camera didn't start within {limit_s / 60:.0f} minutes. "
+                                       "Check its cable, then restart the pond.")
+            display.pg.event.pump()
+            busy(display, say, "Starting the camera",
+                 f"Loading the AI Camera's model - the first time can take a few minutes ({int(took) // 60}:{int(took) % 60:02d})")
+            th.join(1 / 15)
+        if "error" in box:
+            raise box["error"]
+        log.info("Camera ready after %.0f s", time.monotonic() - t0)
+        return box["rig"]
+    except BaseException:
+        # Display failures and Ctrl+C can abandon the opener just like a timeout.
         with lock:
             box["gave_up"] = True
             rig = box.pop("rig", None)
         if rig is not None:
             _close(rig)
-        raise CalibrationError(why)
-
-    while th.is_alive():
-        took = time.monotonic() - t0
-        if stop and stop():
-            give_up("stopped while the camera was starting")
-        if took > limit_s:
-            give_up(f"The camera didn't start within {limit_s / 60:.0f} minutes. "
-                    "Check its cable, then restart the pond.")
-        display.pg.event.pump()
-        busy(display, say, "Starting the camera",
-             f"Loading the AI Camera's model - the first time can take a few minutes ({int(took) // 60}:{int(took) % 60:02d})")
-        th.join(1 / 15)
-    if "error" in box:
-        raise box["error"]
-    log.info("Camera ready after %.0f s", time.monotonic() - t0)
-    return box["rig"]
+        raise
 
 
 def find_dot(diff, min_peak=20.0):

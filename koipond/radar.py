@@ -183,9 +183,12 @@ class Radar:
         now = time.monotonic() if now is None else now
         if size is not None and len(self.floor) == 4:
             if self.on_floor(size, now, margin=0.15):
-                self.last_on_floor = now
+                self.last_on_floor = self.last_frame
+                return True
             return now - self.last_on_floor <= self.hold
-        return now - self.last_seen <= self.hold
+        # No hold means no grace period after an empty frame. The latest frame still counts
+        # between serial reads, which run at a lower frequency than the projector.
+        return now - self.last_seen <= self.hold or (self.last_seen == self.last_frame and now - self.last_frame <= 1)
 
     def on_floor(self, size, now=None, margin=0.1):
         """Targets mapped onto the floor (pixels), when `floor` is set; [] otherwise."""
@@ -204,6 +207,8 @@ class Radar:
             targets = list(self.targets)
         out = []
         for x, y, _ in targets:
+            if math.hypot(x, y) > self.max_mm:
+                continue
             px, py = apply(self.H[0], x, y)
             if (-margin * size[0] <= px <= (1 + margin) * size[0]
                     and -margin * size[1] <= py <= (1 + margin) * size[1]):
@@ -214,7 +219,7 @@ class Radar:
         now = time.monotonic() if now is None else now
         with self._lock:
             n = len(self.targets) if now - self.last_frame <= 1.0 else 0
-        h = {"frames": self.frames, "people": n, "present": self.present(now),
+        h = {"frames": self.frames, "people": n, "present": self.present(now, self.H[1] if self.H else None),
              "silent_s": round(min(now - self.last_frame, 86400), 1) if self.last_frame else None,
              "errors": self.errors}
         if self.error:

@@ -3,8 +3,8 @@
   * Measures the projector's power: logged with the pond's metrics.
   * night_off: switches the projector off when the pond has gone dark for the night (after
     off_after_minutes), and back on when night hours end, a grown-up skips the night, or someone
-    wakes the pond. Only turn this on if your projector comes on by itself when its power returns
-    (try: unplug it while it's on, plug it back in).
+    wakes the pond. Only enable this on a projector that supports direct power-off and starts
+    automatically when power returns.
 
 Gen1 plugs (Shelly Plug / Plug S): /relay/0 and /meter/0. Gen2 and later (Plus Plug, Gen3, Gen4):
 /rpc/Switch.GetStatus and /rpc/Switch.Set. Leave the plug's own password off for Gen2+ (their
@@ -38,11 +38,11 @@ class Shelly:
         req = urllib.request.Request(self.base + path)
         if self.password and self.gen == 1:
             token = base64.b64encode(f"admin:{self.password}".encode()).decode()
-            req.add_header("Authorization", "Basic " + token)
+            req.add_unredirected_header("Authorization", "Basic " + token)
         with urllib.request.urlopen(req, timeout=self.timeout) as r:
             body = r.read(65536)
         data = json.loads(body)
-        if not isinstance(data, dict):
+        if not isinstance(data, dict) or "error" in data:
             raise ValueError("unexpected answer from the plug")
         return data
 
@@ -56,10 +56,14 @@ class Shelly:
         """{"on": bool, "watts": float or None}"""
         if self._generation() >= 2:
             s = self._get("/rpc/Switch.GetStatus?id=0")
+            if not isinstance(s.get("output"), bool):
+                raise ValueError("missing switch status")
             watts = s.get("apower")
             temp = (s.get("temperature") or {}).get("tC") if isinstance(s.get("temperature"), dict) else None
             return {"on": bool(s.get("output")), "watts": _num(watts), "plug_temp_c": _num(temp)}
         relay = self._get("/relay/0")
+        if not isinstance(relay.get("ison"), bool):
+            raise ValueError("missing relay status")
         try:
             watts = self._get("/meter/0").get("power")
         except (OSError, ValueError):
@@ -68,9 +72,13 @@ class Shelly:
 
     def set(self, on):
         if self._generation() >= 2:
-            self._get("/rpc/Switch.Set?id=0&on=" + ("true" if on else "false"))
+            reply = self._get("/rpc/Switch.Set?id=0&on=" + ("true" if on else "false"))
+            if not isinstance(reply.get("was_on"), bool):
+                raise ValueError("switch did not acknowledge the request")
         else:
-            self._get("/relay/0?turn=" + ("on" if on else "off"))
+            reply = self._get("/relay/0?turn=" + ("on" if on else "off"))
+            if reply.get("ison") is not on:
+                raise ValueError("relay did not switch")
 
 
 def _num(v):
@@ -96,7 +104,8 @@ class Plug:
         self.sent = None          # what we last told the plug
         self.night_since = None   # when the pond went dark for the night
         self.switched = []        # (when, on) - for the log
-        if self.marker is not None and self.marker.exists():
+        self.restore = self.marker is not None and self.marker.exists()
+        if self.restore:
             self.want = self.sent = False
         self._wake = threading.Event()
         self._stop = threading.Event()
@@ -127,17 +136,42 @@ class Plug:
             self.want = want
             self._wake.set()
 
+    def _switch(self, on):
+        # Only restore power if the pond turned it off. Check immediately before the night
+        # switch, since a person may have switched it off since our last status poll.
+        if not on and not self.restore:
+            if not self.shelly.status()["on"]:
+                self.sent = False
+                return
+            if self.want is not False or self._stop.is_set():
+                return
+            # Write first. A restart or lost reply after the relay opens must not strand the
+            # projector, and if storage is unavailable it's safer to leave the power on.
+            if self.marker is not None:
+                self.marker.write_text(f"{time.time():.0f}\n")
+            self.restore = True
+        elif on and not self.restore:
+            self.sent = True
+            return
+        self.sent = None   # even a timeout can mean the relay switched but the reply was lost
+        self.shelly.set(on)
+        if on:
+            if self.marker is not None:
+                self.marker.unlink(missing_ok=True)
+            self.restore = False
+        self.sent = on
+        self.switched.append((time.time(), on))
+        log.info("Smart plug: projector %s", "on" if on else "off (night)")
+
     def _run(self):
         next_poll = 0.0
         while not self._stop.is_set():
             now = time.monotonic()
             try:
-                if self.want is not None and self.want != self.sent:
-                    self.shelly.set(self.want)
-                    self.sent = self.want
-                    self._mark(not self.want)
-                    self.switched.append((time.time(), self.want))
-                    log.info("Smart plug: projector %s", "on" if self.want else "off (night)")
+                # night() can change the request while the network call is in flight.
+                requested = self.want
+                if requested is not None and requested != self.sent:
+                    self._switch(requested)
                     next_poll = 0.0
                 if now >= next_poll:
                     self.state = self.shelly.status()
@@ -154,17 +188,6 @@ class Plug:
             self._wake.wait(max(0.5, next_poll - time.monotonic()))
             self._wake.clear()
 
-    def _mark(self, off):
-        if self.marker is None:
-            return
-        try:
-            if off:
-                self.marker.write_text(f"{time.time():.0f}\n")
-            else:
-                self.marker.unlink(missing_ok=True)
-        except OSError as e:
-            log.warning("Smart plug: couldn't note the night switch-off (%s)", e)
-
     def take_switches(self):
         out, self.switched = self.switched, []
         return out
@@ -172,7 +195,7 @@ class Plug:
     def health(self, now=None):
         now = time.monotonic() if now is None else now
         h = dict(self.state, silent_s=round(min(now - self.last_ok, 86400), 1) if self.last_ok else None,
-                 errors=self.errors, night_off=bool(self.cfg["night_off"]))
+                 errors=self.errors, night_off=bool(self.cfg["night_off"]), poll_seconds=self.poll_every)
         if self.error:
             h["error"] = self.error
         return h

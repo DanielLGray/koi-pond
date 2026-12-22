@@ -162,20 +162,21 @@ class LightSensor:
         self._stop.set()
 
     def _run(self):
-        bus = None
         while not self._stop.is_set():
+            bus = None
             try:
-                if self.chip is None:
-                    bus = bus or self._bus_factory()
-                    self.chip = detect(bus, self.cfg["sensor"])
-                    log.info("Light sensor: %s", self.chip.name)
-                    self.error = ""
-                value = self.chip.lux()
-                if value is not None:
-                    self.readings.append(value)
-                    self.lux = sorted(self.readings)[len(self.readings) // 2]
-                    self.last = time.monotonic()
-                self._stop.wait(self.every_s)
+                bus = self._bus_factory()
+                self.chip = detect(bus, self.cfg["sensor"])
+                log.info("Light sensor: %s", self.chip.name)
+                self.readings.clear()
+                while not self._stop.is_set():
+                    value = self.chip.lux()
+                    if value is not None:
+                        self.readings.append(value)
+                        self.lux = sorted(self.readings)[len(self.readings) // 2]
+                        self.last = time.monotonic()
+                        self.error = ""
+                    self._stop.wait(self.every_s)
             except Exception as e:  # noqa: BLE001 - not wired, I2C off, unplugged...
                 self.errors += 1
                 if isinstance(e, FileNotFoundError) and "i2c" in str(e):
@@ -187,23 +188,30 @@ class LightSensor:
                 if msg != self.error:
                     log.warning("Light sensor: %s - retrying every 10 s", msg)
                 self.error = msg
+            finally:
                 self.chip = None
-                self._stop.wait(self.retry_s)
+                if bus is not None:
+                    try:
+                        bus.close()
+                    except OSError:
+                        pass
+            self._stop.wait(self.retry_s)
 
-    def brightness(self, dt, now=None):
+    def brightness(self, dt, now=None, *, fallback=1.0):
         """The projection's brightness for the room's light, eased over ~20 s (no pumping)."""
         now = time.monotonic() if now is None else now
-        if not self.cfg["adapt"] or self.lux is None or now - self.last > 30:
-            want = 1.0
-        else:
-            want = adapt_level(self.lux, self.cfg)
+        if not self.cfg["adapt"] or self.lux is None:
+            self.level = fallback
+            return self.level
+        want = fallback if self.error or now - self.last > 30 else adapt_level(self.lux, self.cfg)
         self.level += (want - self.level) * min(1.0, dt / 20.0)
         return self.level
 
     def health(self, now=None):
         now = time.monotonic() if now is None else now
+        chip = self.chip
         h = {"lux": None if self.lux is None else round(self.lux, 1),
-             "sensor": self.chip.name if self.chip else None,
+             "sensor": chip.name if chip else None,
              "silent_s": round(min(now - self.last, 86400), 1) if self.last else None,
              "brightness": round(self.level, 3), "errors": self.errors}
         if self.error:

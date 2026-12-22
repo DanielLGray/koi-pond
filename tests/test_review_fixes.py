@@ -138,6 +138,17 @@ def test_left_click_moves_on_from_the_piano_but_keeps_floor_test_marks():
     assert "piano" not in app.CLICK_SCENES and "test" in app.CLICK_SCENES
 
 
+def test_left_click_in_piano_during_cooldown_does_not_play_a_note(tmp_path, monkeypatch):
+    from koipond.scenes.piano import Piano
+    monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
+    played = []
+    monkeypatch.setattr(Piano, "poke", lambda self, x, y: played.append((x, y)))
+    actions = [("scene", "piano"), ("press", 200, 300, 1), ("press", 400, 300, 3)]
+    monkeypatch.setattr(app.Interaction, "tick", lambda *a: actions)
+    assert app.run(_run_args(no_camera=True, frames=1)) == 0
+    assert played == [(400, 300)]
+
+
 def test_in_the_piano_left_click_changes_scene_and_right_click_plays(tmp_path, monkeypatch):
     """Left click in the piano played a key instead of moving on to the next scene."""
     monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
