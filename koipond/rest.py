@@ -198,14 +198,18 @@ class Rest:
 
     def waiting_for_morning(self, state, now):
         """Before HDMI is connected there's no SDL loop yet. Honour skips and recent wakes."""
-        if not self.night or now - self.woken_at_night <= (self.after or 600.0):
+        if not self.night:
             return False
         try:
             skip = (Path(state) / SKIP_FILE).read_text().strip()
+            if skip == "off":  # an explicit resume supersedes a wake saved before the reboot
+                return not self.clock_ok() or self._is_night(now, None)
             if skip == "tonight" or float(skip) > time.time():
                 return False
         except (OSError, ValueError):
             pass
+        if now - self.woken_at_night <= (self.after or 600.0):
+            return False
         return not self.clock_ok() or self._is_night(now, None)
 
     def skip_tonight(self, on=True, wall=None):
@@ -213,6 +217,7 @@ class Rest:
         wall = time.time() if wall is None else wall
         if not on or not self.night:
             self.skip_until = 0.0
+            self.woken_at_night = self._wake_saved = -1e9
         else:
             start = wall if self.is_night(wall) else next_time_of_day(wall, self.night[0])
             self.skip_until = next_time_of_day(start, self.night[1])

@@ -723,14 +723,19 @@ def run(args):
                     skip_night(not rest.skipping(), "menu")
 
         t_start = time.monotonic() if not headless else 0.0
+        resumed_night = False
 
         def skip_night(on, why):
             """Menu L / `koi-pond night skip`: the kids are up late tonight."""
+            nonlocal resumed_night
             until = rest.skip_tonight(on)
+            resumed_night = not on
             try:
+                if resumed_night:
+                    (state / NIGHT_WOKEN).unlink(missing_ok=True)
                 (state / SKIP_FILE).write_text(f"{until:.0f}\n" if until else "")
-            except OSError:
-                pass
+            except OSError as e:
+                log.warning("Couldn't save the night override: %s", e)
             dlog.event("night_skip", on=bool(until), reason=why)
             end = time.strftime("%H:%M", time.localtime(until)) if until else ""
             inter.toast.show(f"No night hours tonight - back on at {end}" if until else "Night hours back on", 4.0)
@@ -744,7 +749,7 @@ def run(args):
                 if rest.night:
                     skip_night(True, "request")
             elif what in ("", "off"):
-                if rest.skipping():
+                if live and (what == "off" or rest.skipping()):
                     skip_night(False, "request")
             else:
                 try:
@@ -772,6 +777,7 @@ def run(args):
             rest_s[rest.state] = rest_s.get(rest.state, 0.0) + frame_ms / 1000.0
             scene = scenes.scene
             touched = False
+            resumed_night = False
             moved *= 0.5 ** (frame_ms / 300.0)
             for ev in pygame.event.get():
                 if ev.type == pygame.QUIT:
@@ -897,11 +903,13 @@ def run(args):
                 seen = True    # (in the room - or on the floor, with radar.floor set)
             woken = rest.woken_at_night
             # (a lesson, or the test pattern while someone up a ladder focuses the projector: stay on)
-            change = rest.update(dt, mono, seen, touched or lesson is not None or scene.name == "test")
+            # The resume key or command is not a request to wake the floor for another ten minutes.
+            wake = (touched and not resumed_night) or lesson is not None or scene.name == "test"
+            change = rest.update(dt, mono, seen, wake)
             if rest.woken_at_night != woken:
                 rest.remember_wake(state / NIGHT_WOKEN, mono)
             if plug:
-                plug.night(rest.night_dark, mono)
+                plug.night(rest.night_dark and rest.dark, mono)
                 for _, on in plug.take_switches():
                     dlog.event("plug", on=on, night=rest.night_dark)
             if change:

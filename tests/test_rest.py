@@ -1,6 +1,7 @@
 """v2.3.0: resting when nobody's there, night hours, the projector being switched off, log space."""
 import json
 import os
+import signal
 import sys
 import time
 import types
@@ -557,3 +558,81 @@ def test_night_skip_from_the_command_line(tmp_path, monkeypatch):
     (tmp_path / "night-skip").write_text("off\n")            # koi-pond night resume
     assert app.run(run_args(config=str(p), frames=20)) == 0
     assert [e["state"] for e in events(tmp_path) if e["type"] == "rest"] == ["night"]
+
+
+@pytest.mark.parametrize("source", ["command", "menu"])
+def test_resuming_night_does_not_count_as_a_new_wake(tmp_path, monkeypatch, source):
+    monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
+    monkeypatch.setattr(app, "night_hours_apply", lambda *args: True)
+    monkeypatch.setattr(Rest, "_is_night", lambda *args: True)
+    (tmp_path / rest.SKIP_FILE).write_text(str(time.time() + 3600))
+    wake = tmp_path / app.NIGHT_WOKEN
+    wake.write_text(str(time.time() - 1))
+    frames = 0
+
+    def inputs():
+        nonlocal frames
+        frames += 1
+        if frames == 2 and source == "command":
+            (tmp_path / rest.SKIP_FILE).write_text("off\n")
+            os.kill(os.getpid(), signal.SIGUSR2)
+        if frames == 2 and source == "menu":
+            return [pygame.event.Event(pygame.KEYDOWN, key=pygame.K_l, scancode=15)]
+        return []
+
+    monkeypatch.setattr(pygame.event, "get", inputs)
+    monkeypatch.setattr(app.Interaction, "handle", lambda *args: [("night_skip",)])
+    assert app.run(run_args(frames=4)) == 0
+    assert [e["state"] for e in events(tmp_path) if e["type"] == "rest"] == ["night"]
+    assert not wake.exists()
+
+
+def test_resume_while_dark_is_consumed_once_and_a_later_key_wakes_normally(tmp_path, monkeypatch):
+    monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
+    monkeypatch.setattr(app, "night_hours_apply", lambda *args: True)
+    monkeypatch.setattr(Rest, "_is_night", lambda *args: True)
+    frames = 0
+
+    def inputs():
+        nonlocal frames
+        frames += 1
+        if frames == 2:
+            (tmp_path / rest.SKIP_FILE).write_text("off\n")
+            os.kill(os.getpid(), signal.SIGUSR2)
+        if frames == 4:
+            assert not (tmp_path / app.NIGHT_WOKEN).exists()
+            assert not (tmp_path / rest.SKIP_FILE).read_text()
+            return [pygame.event.Event(pygame.KEYDOWN, key=pygame.K_a, scancode=4)]
+        return []
+
+    monkeypatch.setattr(pygame.event, "get", inputs)
+    monkeypatch.setattr(app.Interaction, "handle", lambda *args: [])
+    assert app.run(run_args(frames=5)) == 0
+    assert [e["state"] for e in events(tmp_path) if e["type"] == "rest"] == ["night", "awake"]
+    assert (tmp_path / app.NIGHT_WOKEN).exists()
+
+
+def test_pending_resume_overrides_a_saved_wake_before_hdmi_connects(tmp_path, monkeypatch):
+    r = Rest(rc(night="19:00-07:00"))
+    monkeypatch.setattr(r, "_is_night", lambda *args: True)
+    r.woken_at_night = 10
+    assert not r.waiting_for_morning(tmp_path, 20)
+    (tmp_path / rest.SKIP_FILE).write_text("off\n")
+    assert r.waiting_for_morning(tmp_path, 20)
+
+
+def test_night_plug_delay_starts_after_the_picture_has_faded(tmp_path, monkeypatch):
+    from koipond import plug
+
+    monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
+    monkeypatch.setattr(app, "night_hours_apply", lambda *args: True)
+    monkeypatch.setattr(Rest, "_is_night", lambda self, now, wall: now > .05)
+    monkeypatch.setattr(Rest, "FADE_DOWN", .3)
+    monkeypatch.setattr(plug.Plug, "start", lambda self: self)
+    dark = []
+    monkeypatch.setattr(plug.Plug, "night", lambda self, off, now: dark.append((now, off)))
+    path = tmp_path / "pond.toml"
+    path.write_text('[plug]\nenabled = true\nhost = "fake"\nnight_off = true\noff_after_minutes = 0\n')
+    assert app.run(run_args(config=str(path), frames=20, fps=30)) == 0
+    first_dark = next(now for now, off in dark if off)
+    assert first_dark >= .3
