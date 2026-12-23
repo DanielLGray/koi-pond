@@ -17,6 +17,8 @@ from collections import deque
 
 import numpy as np
 
+from .fixtures import Fixtures
+
 log = logging.getLogger("koipond.camera")
 
 CAM_SIZE = (640, 480)
@@ -738,6 +740,8 @@ class CameraWorker(threading.Thread):
         watch = (ShiftWatch(self.mapper.H, rig.size, self.mapper.pond_size, self.cfg.get("move_check_seconds", 5.0))
                  if self.cfg.get("follow_moves", True) and self.mapper.calibrated else None)
         kpi, last_kpi = [], time.monotonic()
+        # (the projected picture called a TV every frame, and now and then a cat: see fixtures.py)
+        fixtures = Fixtures(wanted, keep=BODY) if use_ai and self.cfg.get("ignore_fixtures", True) else None
         while not self._halt.is_set():
             now = time.monotonic()
             got = check.take_homography(seen_h)
@@ -834,9 +838,16 @@ class CameraWorker(threading.Thread):
             counters["inferences"] += 1
 
             pts, logged = [], []
-            for cx, cy, r, cls, score, size, bw, bh in raw:
+            fixed = fixtures.update([(d[0], d[1], d[6], d[7], d[3], d[4]) for d in raw], now) if fixtures else ()
+            if fixtures:
+                for f in fixtures.take_new():
+                    log.info("Ignoring visitors on something that stays put: %s", f.summary())
+                    if self.dlog:
+                        self.dlog.record("camera", "fixture", **f.summary())
+            for i, (cx, cy, r, cls, score, size, bw, bh) in enumerate(raw):
                 x, y, tall = self.locator.measure(cx, cy, bw, bh, cls)
-                use = usable(cls, score, thr, wanted) and -0.15 * pw < x < 1.15 * pw and -0.15 * ph < y < 1.15 * ph
+                use = (usable(cls, score, thr, wanted) and i not in fixed
+                       and -0.15 * pw < x < 1.15 * pw and -0.15 * ph < y < 1.15 * ph)
                 k = self.mapper.scale_at(cx, cy)
                 sz = round(size * k / ph, 4)  # apparent size as a fraction of the picture height
                 if use:
@@ -844,7 +855,7 @@ class CameraWorker(threading.Thread):
                     pts.append((x, y, rr, cls, sz, tall))
                 logged.append({"c": cls, "s": round(score, 3), "cam": [round(cx), round(cy)], "r": round(r),
                                "sz": sz, "pond": [round(x), round(y)], "use": bool(use),
-                               **({"m": tall} if tall else {})})
+                               **({"m": tall} if tall else {}), **({"fx": 1} if i in fixed else {})})
             counters["points"] += len(pts)
             self.shared.confidence = max((d["s"] for d in logged if d["use"]), default=None) if use_ai else None
             self.shared.publish(pts, kind, captured)

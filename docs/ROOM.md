@@ -30,6 +30,11 @@ Three things keep the camera and the picture lined up after calibration:
   The new mapping is saved, and an alignment check runs once the floor is clear. This needs some
   room visible around the picture, which a ceiling camera next to the projector usually has.
   Turn it off with `camera.follow_moves = false`.
+* **The picture isn't a cat.** Looking down, the camera's detector calls the bright picture a TV
+  in nearly every frame, and now and then, for a moment, a cat. The pond learns what stays put
+  (the picture, a bag left on the floor) and doesn't count a pet or toy on top of it. People
+  always count, still or moving. The log says what it learned ("Ignoring visitors on something
+  that stays put"). Turn it off with `camera.ignore_fixtures = false`.
 * **Alignment checks.** When nobody has been on the floor for 90 seconds, at most every 30 minutes
   (and about 2 minutes after the pond starts), the picture goes black for about 8 seconds and shows
   the 12 calibration dots. If the camera or the projector has moved, the pond realigns from them

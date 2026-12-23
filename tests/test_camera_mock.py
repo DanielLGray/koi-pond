@@ -263,3 +263,73 @@ def test_a_bad_capture_time_is_taken_as_now():
     assert abs(s.captured - time.monotonic()) < 0.1
     s.publish([], "ai", captured=time.monotonic() + 3)        # (the future)
     assert abs(s.captured - time.monotonic()) < 0.1
+
+
+class PictureIMX500(FakeIMX500):
+    """The projected picture as the stock detector sees it from above: a TV round the whole frame,
+    and the same box as a cat, just over the threshold - plus one real person."""
+
+    def get_outputs(self, md, add_batch=False):
+        boxes = np.array([[0.02, 0.02, 0.98, 0.98], [0.03, 0.02, 0.97, 0.98], [0.4, 0.45, 0.6, 0.55]], np.float32)
+        scores = np.array([0.5, 0.42, 0.8], np.float32)
+        classes = np.array([71, 16, 0], np.float32)
+        return [boxes[None], scores[None], classes[None]]
+
+
+def test_the_picture_seen_as_a_cat_is_learned_and_left_out(monkeypatch, tmp_path):
+    install_fakes(monkeypatch)
+    sys.modules["picamera2.devices"].IMX500 = PictureIMX500
+    import json
+
+    from koipond import config, datalog, fixtures
+    from koipond.camera import CameraWorker
+    from koipond.geometry import Mapper
+    from koipond.tracker import SharedDetections
+
+    monkeypatch.setattr(fixtures, "TAU", 0.3)
+    monkeypatch.setattr(fixtures, "SETTLE", 0.3)
+    cfg = config.load("/nonexistent")
+    dlog = datalog.DataLog(cfg["datalog"], tmp_path)
+    shared = SharedDetections()
+    w = CameraWorker(cfg["camera"], Mapper((640, 480), (960, 540)), shared, dlog=dlog, dcfg=cfg["datalog"])
+    w.start()
+    seen = []
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        pts = shared.snapshot()[0]
+        seen.append(sorted(p[3] for p in pts))
+        if len(seen) > 5 and seen[-1] == [0] and time.monotonic() > deadline - 2:
+            break
+        time.sleep(0.02)
+    w.stop()
+    w.join(2)
+    dlog.close()
+    assert [0, 16] in seen          # at first the "cat" counts (nothing learned yet)
+    assert seen[-1] == [0]          # then only the person
+    det = [json.loads(line) for line in open(next(tmp_path.glob("detections-*.jsonl")))]
+    last = {d["c"]: d for d in det[-1]["det"]}
+    assert last[16]["use"] is False and last[16]["fx"] == 1 and last[0]["use"] is True
+    fx = [json.loads(line) for p in tmp_path.glob("camera-*.jsonl") for line in open(p)]
+    assert any(r["type"] == "fixture" and r["cls"] == 71 for r in fx), fx
+
+
+def test_fixtures_can_be_turned_off(monkeypatch):
+    install_fakes(monkeypatch)
+    sys.modules["picamera2.devices"].IMX500 = PictureIMX500
+    from koipond import config, fixtures
+    from koipond.camera import CameraWorker
+    from koipond.geometry import Mapper
+    from koipond.tracker import SharedDetections
+
+    monkeypatch.setattr(fixtures, "TAU", 0.1)
+    monkeypatch.setattr(fixtures, "SETTLE", 0.1)
+    cfg = config.load("/nonexistent")
+    cfg["camera"]["ignore_fixtures"] = False
+    shared = SharedDetections()
+    w = CameraWorker(cfg["camera"], Mapper((640, 480), (960, 540)), shared)
+    w.start()
+    time.sleep(1.2)
+    pts = shared.snapshot()[0]
+    w.stop()
+    w.join(2)
+    assert sorted(p[3] for p in pts) == [0, 16]

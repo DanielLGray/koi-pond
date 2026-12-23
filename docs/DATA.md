@@ -59,7 +59,7 @@ archive before sharing it.
 | `events-YYYY-MM-DD.jsonl` | as things happen | sessions, visitors, camera status, calibration, snapshots, warnings and errors |
 | `metrics-YYYY-MM-DD.jsonl` | every `metrics_seconds` (15 s) | performance, health and activity for that window |
 | `detections-YYYY-MM-DD.jsonl` | up to `detections_hz` (2/s, 10/s in a study) while something is seen; at most 1/s when it's only weak guesses | raw camera detections (the 12 best per record) |
-| `camera-YYYY-MM-DD.jsonl` | once a minute | `light`: the room's light as the camera sees it: `lux`, `exposure_us`, `gain`, `dgain`, `colour_k` (from libcamera), `mean` (picture brightness, motion mode). `kpi`: the AI Camera's own timing, averaged over the minute: `dnn_ms` (the network on the sensor), `dsp_ms`, `n` |
+| `camera-YYYY-MM-DD.jsonl` | once a minute | `light`: the room's light as the camera sees it: `lux`, `exposure_us`, `gain`, `dgain`, `colour_k` (from libcamera), `mean` (picture brightness, motion mode). `kpi`: the AI Camera's own timing, averaged over the minute: `dnn_ms` (the network on the sensor), `dsp_ms`, `n`. `fixture` (when learned): something that stays put, so pets or toys on it don't count: `box` (camera pixels: centre, width, height), `cls` (what it was called first), `seen`, `non` and `vis` (smoothed: how often it's there, its best other-class and visitor-class scores) |
 | `snapshots/camera-*.jpg`, `pond-*.jpg` | on request / opt-in | camera frame (grey) and projected frame |
 
 Older days end in `.jsonl.gz`.
@@ -172,7 +172,8 @@ looks for the two groups in it.
 `cam` is the box centre in camera pixels (640×480), `r` is the box size, and `pond` is the position
 on the canvas (960×540). `use` says whether the koi reacted to it. `m`, when there, is how tall
 the camera measured them (metres): only when their whole height is in the picture and the camera
-looks at an angle (the glare shield uses it).
+looks at an angle (the glare shield uses it). `fx: 1` marks a pet or toy left out because it sat on
+something that stays put, such as the picture itself (`camera.ignore_fixtures`).
 
 Detections between `detection_floor` and `camera.threshold` are logged with `use: false`. That's
 how `stats` can tell you the threshold is too strict for a camera looking straight down. Other

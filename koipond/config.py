@@ -89,6 +89,7 @@ DEFAULTS = {
         "height_m": 2.4,       # camera lens to floor, metres (8 ft ceiling ~ 2.4)
         "hfov": 66.0,          # the lens's horizontal field of view, degrees (AI Camera: 66)
         "follow_moves": True,  # notice the camera being knocked and follow it (from the room round the picture)
+        "ignore_fixtures": True,  # the picture itself called a cat now and then: not a visitor (people always count)
     },
     "align": {
         # When the floor's been empty a while, blink 12 dots (about 8 s) to check camera and picture

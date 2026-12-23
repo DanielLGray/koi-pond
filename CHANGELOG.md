@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.11.5: the picture isn't a cat
+
+* **Phantom pets in the middle of the picture.** Looking down, the stock detector calls the bright
+  projected picture a TV in nearly every frame, with one box round the whole picture, and now and
+  then calls that box a cat. Each time, the pond had a cat-sized visitor in the middle of the
+  floor: the glare shield blacked out a hole there, the study took a "someone arrived" picture of
+  an empty room, and the alignment check gave up. The camera now learns what stays put (a box seen
+  in the same place for most of the last half minute, mostly called something that isn't a
+  visitor) and doesn't count a pet or toy on top of it unless it's much surer. People always
+  count: an adult close to the camera fills its view much like the picture does, and the glare
+  shield needs them. Logged detections it left out carry `"fx": 1`; each thing learned is logged
+  once. `camera.ignore_fixtures = false` turns it off.
+
 ## 2.11.4
 
 * `calibration-view.png` is saved when calibration stops early too ("Only saw N of 12 dots"),

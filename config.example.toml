@@ -70,6 +70,8 @@ mount = "auto"          # "auto": where the camera is comes from the calibration
 height_m = 2.4          # camera lens to floor in metres (8 ft ceiling ~ 2.4; on a wall: its height)
 hfov = 66.0             # lens horizontal field of view, degrees (AI Camera: 66)
 follow_moves = true     # notice the camera being knocked and keep mapping the floor right
+ignore_fixtures = true  # the camera calls the picture itself a TV, and now and then a cat: learn what
+                        # stays put and don't count pets or toys on it (people always count)
 
 [align]
 # When nobody's been on the floor for a while, the picture goes black for ~8 s and shows 12 dots, to
