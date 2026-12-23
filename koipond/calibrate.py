@@ -460,12 +460,13 @@ def run(display, rig, out_path, text=None, color=False):
         rig.unlock_exposure()
 
     # (failures are shown on the projector by whoever called: setup or `koi-pond calibrate`)
+    view = out_path.parent / "calibration-view.png"
     if len(found) < 4:
+        save_view(view, grey, dots, rig.size)
         raise CalibrationError(
             f"Only saw {len(found)} of 12 dots. Check the camera can see the whole projection, "
-            "the lens is focused, and the room isn't too bright.")
+            f"the lens is focused, and the room isn't too bright. What the camera saw: {view}")
 
-    view = out_path.parent / "calibration-view.png"
     seen = [d for d in dots if d["camera"] is not None]
     missing = [tuple(d["target"]) for d in dots if d["camera"] is None]
 

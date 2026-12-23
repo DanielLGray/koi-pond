@@ -145,3 +145,13 @@ def test_focus_ends_with_enter_and_waits_up_to_three_minutes(monkeypatch):
     assert pressed and clock[0] < 25, "Enter ends it"
     assert calibrate.FOCUS_S >= 180
     display.close()
+
+
+def test_the_picture_is_saved_even_when_almost_nothing_is_seen(tmp_path, quick):
+    display = Display((960, 540), headless=True)
+    H = np.array([[0.3, 0.0, 0.0], [0.0, 0.3, 0.0], [0, 0, 1.0]])         # sees only the top-left corner
+    rig = WallRig(display, H)
+    with pytest.raises(calibrate.CalibrationError, match="Only saw"):
+        calibrate.run(display, rig, tmp_path / "calibration.json")
+    display.close()
+    assert (tmp_path / "calibration-view.png").exists()

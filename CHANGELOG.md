@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.11.4
+
+* `calibration-view.png` is saved when calibration stops early too ("Only saw N of 12 dots"),
+  which is when it's most needed.
+
 ## 2.11.3: calibrating a camera that can't see the whole picture
 
 * **"The camera's view folds over" when part of the picture is out of view.** A dot the camera
