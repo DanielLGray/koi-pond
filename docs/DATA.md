@@ -24,6 +24,11 @@ To get help tuning, run `koi-pond report`, copy the file off the Pi, and attach 
 It contains logs, config, calibration, stats and system info, but **no images** unless you add
 `--with-images`.
 
+The report rebuilds the configuration from recognized settings, leaving out comments, the plug
+address and password, and the alert topic and server. It omits unreadable settings. The report
+still contains system information, including the Pi's hostname and service journal. Review the
+archive before sharing it.
+
 ## How it's built
 
 * **JSON Lines**: one JSON object per line, readable by `jq`, pandas (`pd.read_json(f, lines=True)`),

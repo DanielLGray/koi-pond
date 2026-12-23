@@ -67,6 +67,8 @@ class YOLO:
     def predict(self, source, conf=0.25, device=None, classes=None, imgsz=640, verbose=True, stream=False):
         answers = json.loads(Path(os.environ["FAKE_YOLO_ANSWERS"]).read_text())
         _log("predict", model=self.name, n=len(source), device=device, classes=classes)
+        if self.student and len(source) > int(os.environ.get("FAKE_STUDENT_LIMIT", "10000")):
+            raise RuntimeError("CUDA out of memory in comparison")
 
         def gen():
             for s in source:

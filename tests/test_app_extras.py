@@ -44,7 +44,8 @@ class FakePhone:
 
 class FakeLidar:
     def __init__(self, cfg, size, path=None):
-        self.fit = types.SimpleNamespace(pairs=[], reshape=lambda M: setattr(self, "reshaped", M))
+        self.fit = types.SimpleNamespace(pairs=[], use_keystone=lambda ks: None,
+                                         reshape=lambda M: setattr(self, "reshaped", M))
         self.reshaped = None
 
     def start(self):

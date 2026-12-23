@@ -57,6 +57,31 @@ class Sensors:
         self.accepted_shake = -math.inf
         self.smoothing, self.lead = 1., 0.
         self.recent = deque(maxlen=48)
+        self.keystone = None
+        self.maps = {}
+
+    def set_keystone(self, keystone):
+        self.keystone = keystone
+        self.maps.clear()
+        self.hands.clear()
+        self.feet.clear()
+        self.recent.clear()
+        self.actions.clear()
+        self.pending.clear()
+
+    def _project(self, src, map_id, points):
+        from .geometry import apply
+        if src not in self.maps or self.maps[src][0] != map_id:
+            ks = self.keystone
+            reference = ks.input_corners("camera:" + src, map_id)
+            transform = None if reference == ks.corners else ks.from_corners(reference)
+            self.maps[src] = (map_id, transform)
+            self.hands.pop(src, None)
+            self.feet.pop(src, None)
+        transform = self.maps[src][1]
+        if transform is None:
+            return points
+        return [apply(transform, x, y) for x, y in points]
 
     def presented(self):
         now = time.time()
@@ -105,10 +130,17 @@ class Sensors:
                     continue  # duplicate or older frame from this camera
                 # The helper tracks three poses with two hands and two feet each.
                 points = [(float(x)*scene.w, float(y)*scene.h) for x, y in data.get("points", [])[:6]
-                          if 0 <= float(x) <= 1 and 0 <= float(y) <= 1]
+                          if math.isfinite(float(x)) and math.isfinite(float(y))]
                 light = float(data.get("light", 0))
                 if not math.isfinite(light):
                     continue
+                if self.keystone and kind != "shake":
+                    map_id = data.get("map_id", "")
+                    if not isinstance(map_id, str) or len(map_id) > 32:
+                        continue
+                    points = self._project(src, map_id, points)
+                # A wider picture can bring points outside the old canvas back into view.
+                points = [(x, y) for x, y in points if 0 <= x <= scene.w and 0 <= y <= scene.h]
                 self.latest_stamp[key] = stamp
                 self.metrics[key] = dict(age_ms=round(age*1000), light=light, drift=bool(data.get("drift")),
                                          throttled=bool(data.get("throttled")))

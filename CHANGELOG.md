@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.11.2
+
+* Changing the play mode leaves the glare shield in place. Unknown heights get wider coverage.
+* The updater restores the previous commit and service file and verifies startup after rollback.
+* Reports strip private plug and alert settings from alternate TOML formats and older logs.
+* Keystone changes follow floor inputs, lidar and mapped radar through previews and restarts.
+* GPU comparisons respect the training batch and can resume from saved weights after a failure.
+
 ## 2.11.1
 
 * Left click changes the scene again in every scene. Clicking through the scenes used to stop at

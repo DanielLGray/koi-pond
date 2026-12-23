@@ -93,7 +93,7 @@ class Alerts:
             self._post(f"{self.server}/{self.topic}", text, TITLES.get(kind, "Koi pond"),
                        "high" if kind in ("crash", "update") else "default")
         except Exception as e:  # noqa: BLE001 - no internet: nothing to be done about it here
-            log.warning("Couldn't send the alert (%s)", e)
+            log.warning("Couldn't send the alert (%s)", type(e).__name__)
 
     @staticmethod
     def _http(url, text, title, priority):

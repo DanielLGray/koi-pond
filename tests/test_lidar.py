@@ -155,6 +155,38 @@ def test_floor_corners_from_the_config():
     assert np.allclose(fit.to_pond(*apply(Minv, 300, 200)), (300, 200), atol=0.5)
 
 
+def test_learned_and_manual_lidar_follow_saved_keystone(tmp_path):
+    from koipond.keystone import Keystone
+    from koipond.scenes.test import corner_points
+
+    path = tmp_path / "lidar.json"
+    corners = corner_points(POND)
+    ks = Keystone(tmp_path)
+    manual = L.FloorFit(POND, None, corners)
+    manual.use_keystone(ks)
+    learned = L.FloorFit(POND, path)
+    learned.use_keystone(ks)
+    samples = [(x, y) for x in range(100, 950, 100) for y in range(50, 510, 80)]
+    learned.pairs = [(p, p) for p in samples]
+    assert learned.fit()
+    ks.corners = [[.1, 0], [.9, 0], [.9, 1], [.1, 1]]
+    ks.save()
+    for fit in (L.FloorFit(POND, None, corners), L.FloorFit(POND, path)):
+        fit.use_keystone(Keystone(tmp_path))
+        assert np.allclose(fit.to_pond(160, 270), (80, 270))
+    # A fit refined after the adjustment already includes that adjustment.
+    learned.reshape(ks.from_corners(ks.original))
+    assert learned.fit()
+    refined = L.FloorFit(POND, path)
+    refined.use_keystone(Keystone(tmp_path))
+    assert np.allclose(refined.to_pond(160, 270), (80, 270))
+    ks.reset()
+    ks.save()
+    restored = L.FloorFit(POND, path)
+    restored.use_keystone(Keystone(tmp_path))
+    assert np.allclose(restored.to_pond(160, 270), (160, 270))
+
+
 class FakeSerial:
     def __init__(self, data):
         self.data = bytearray(data)

@@ -28,6 +28,19 @@ def publish(data, stage, **fields):
             pass  # the Pi may be off or running an older release
 
 
+def update_peak(peak):
+    """Include this process's peak, preserving any higher reading from the training process."""
+    try:
+        from torch import cuda
+        if cuda.is_available():
+            for key, fn in (("peak_allocated_mib", cuda.max_memory_allocated),
+                            ("peak_reserved_mib", cuda.max_memory_reserved)):
+                peak[key] = max(peak.get(key, 0), round(fn()/2**20))
+    except (ImportError, RuntimeError, AttributeError):
+        pass
+    return peak
+
+
 class Training:
     def __init__(self, data, epochs, batch):
         self.data, self.epochs, self.batch = data, epochs, batch
@@ -43,15 +56,7 @@ class Training:
                 peak_allocated_mib=None, peak_reserved_mib=None)
 
     def memory(self):
-        try:
-            from torch import cuda
-            if cuda.is_available():
-                for key, fn in (("peak_allocated_mib", cuda.max_memory_allocated),
-                                ("peak_reserved_mib", cuda.max_memory_reserved)):
-                    self.peak[key] = max(self.peak.get(key, 0), round(fn()/2**20))
-        except (ImportError, RuntimeError, AttributeError):
-            pass
-        return self.peak
+        return update_peak(self.peak)
 
     def epoch(self, trainer):
         done = trainer.epoch + 1

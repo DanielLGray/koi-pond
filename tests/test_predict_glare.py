@@ -256,6 +256,31 @@ def test_the_shield_covers_where_the_heads_light_would_land():
     assert patches[-1][2] > patches[0][2], "the higher, the bigger"
 
 
+@pytest.mark.parametrize("cls", [0, -1, 101, 102])
+def test_gameplay_mode_never_moves_the_glare_mask(cls, tmp_path):
+    from koipond import config
+    from koipond.people import Kinds
+    from koipond.tracker import Person
+
+    g, _ = _shield({"projector_at": [.5, .5]}, ([1.2, .675, 2.4], [1.21, .685, 0]))
+    (lx, ly), hp, per_m = g.geometry()
+    p = Person(1, lx + .6 * per_m, ly, 30, 0, cls, .12, 0)
+    kinds = Kinds(config.DEFAULTS["people"], tmp_path, "ai")
+    original = g.update([p])
+    for mode in ("adult", "kid", "auto"):
+        kinds.set_mode(mode)
+        kinds.classify([p])
+        patches = g.update([p])
+        assert patches == original
+        if cls != 102:
+            eye_x = lx + (p.x - lx) * hp / (hp - .9 * per_m)
+            assert any(math.hypot(x-eye_x, y-ly) <= r for x, y, r in patches)
+    if cls in (0, -1):
+        assert g.heights(p) == (.70, 1.95)
+    p.height_m = 1.0
+    assert g.heights(p) == pytest.approx((.75, 1.13))
+
+
 def test_no_shield_for_the_mouse_a_ball_or_a_head_above_the_lens():
     g, _ = _shield()
     assert g.update([person(480, 270, cls=-2), person(480, 270, cls=36)]) == []

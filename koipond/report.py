@@ -15,6 +15,7 @@ import os
 import socket
 import subprocess
 import tarfile
+import tempfile
 import time
 import zlib
 from datetime import date, timedelta
@@ -84,50 +85,92 @@ def _moment(name):
         return name
 
 
-PRIVATE = {"plug": ("password", "host"), "alerts": ("ntfy",)}    # settings that never leave the Pi in a report
-
-
 def _public_config(text):
-    """config.toml without the smart plug's password and address (lines under [plug]) or the
-    alerts' ntfy topic."""
-    out, section = [], None
-    for line in text.splitlines(keepends=True):
-        head = line.strip()
-        if head.startswith("[") and not head.startswith("[["):
-            section = head.strip("[]").split("]")[0].strip()
-        key = head.split("=", 1)[0].strip() if "=" in head and not head.startswith("#") else None
-        if key in PRIVATE.get(section, ()):
-            line = f'{key} = "(removed from the report)"\n'
-        out.append(line)
+    """Rebuild known public settings from parsed TOML. Never copy source lines or comments."""
+    if config_mod.tomllib is None:
+        return "# Config omitted because TOML parsing is unavailable.\n"
+    try:
+        raw = config_mod.tomllib.loads(text)
+    except (ValueError, RecursionError, OverflowError):
+        return "# Config omitted because TOML parsing failed.\n"
+
+    def encode(value):
+        if isinstance(value, list):
+            return "[" + ", ".join(encode(v) for v in value) + "]"
+        if type(value) not in (bool, int, float, str):
+            raise ValueError("unsupported config value")
+        return json.dumps(value, ensure_ascii=False, allow_nan=False).replace("\x7f", "\\u007f")
+
+    out = []
+    for section, defaults in config_mod.DEFAULTS.items():
+        settings = raw.get(section)
+        if not isinstance(settings, dict):
+            continue
+        out.append(f"[{section}]\n")
+        for key in defaults:
+            if key not in settings or key in config_mod.PRIVATE_SETTINGS.get(section, ()):
+                continue
+            try:
+                out.append(f"{key} = {encode(settings[key])}\n")
+            except (ValueError, RecursionError):
+                continue
     return "".join(out)
 
 
-def _public_events(path):
-    """An events log with the plug's password and address taken out of session_start's config.
-    Sessions logged before 2.8.2 recorded the whole config, credentials included."""
+def _public_records(path):
+    """Remove sensitive settings from older log records, including escaped JSON keys."""
     opener = gzip.open if path.name.endswith(".gz") else open
-    out = io.BytesIO()
     try:
         with opener(path, "rb") as f:
             for line in f:
-                if b'"session_start"' in line and any(f'"{s}"'.encode() in line for s in PRIVATE):
-                    try:
-                        r = json.loads(line)
-                        changed = False
-                        for section, keys in PRIVATE.items():
-                            part = (r.get("config") or {}).get(section)
-                            if isinstance(part, dict) and any(k in part for k in keys):
-                                for k in keys:
-                                    part.pop(k, None)
-                                changed = True
-                        if changed:
-                            line = (json.dumps(r, separators=(",", ":"), default=str) + "\n").encode()
-                    except (ValueError, AttributeError):
-                        line = b""     # (can't check it: leave it out rather than risk it)
-                out.write(line)
+                try:
+                    if path.name.startswith("metrics-") and b'"plug"' not in line and b'\\u' not in line:
+                        yield line
+                        continue
+                    record = json.loads(line)
+                    if not isinstance(record, dict):
+                        continue
+                    if "config" in record:
+                        config = record["config"]
+                        if not isinstance(config, dict):
+                            continue
+                        for section, keys in config_mod.PRIVATE_SETTINGS.items():
+                            part = config.get(section)
+                            if not isinstance(part, dict):
+                                config.pop(section, None)
+                                continue
+                            for key in keys:
+                                part.pop(key, None)
+                    plug = record.get("plug")
+                    if isinstance(plug, dict):
+                        for key in config_mod.PRIVATE_SETTINGS["plug"]:
+                            plug.pop(key, None)
+                        if plug.get("error"):
+                            plug["error"] = "plug unavailable"
+                    if "config" in record or plug is not None:
+                        line = (json.dumps(record, separators=(",", ":")) + "\n").encode()
+                except (ValueError, RecursionError):
+                    continue
+                yield line
     except (OSError, EOFError, zlib.error):
         pass
-    return out.getvalue()
+
+
+def _add_public_log(tar, name, path):
+    # Study metrics can span tens of megabytes per day on a Pi.
+    with tempfile.SpooledTemporaryFile(max_size=2**20) as out:
+        out.writelines(_public_records(path))
+        info = tarfile.TarInfo(name)
+        info.size = out.tell()
+        info.mtime = int(time.time())
+        out.seek(0)
+        tar.addfile(info, out)
+
+
+def _public_journal(text):
+    """Older versions recorded endpoints in connection failures and config warnings."""
+    markers = ("can't reach the plug at ", "Couldn't send the alert (", "Config alerts.", "Config plug.")
+    return "\n".join(line for line in text.splitlines() if not any(m in line for m in markers))
 
 
 def _thinned(path, keep_every):
@@ -197,9 +240,9 @@ def main(args):
     n_logs = 0
     with tarfile.open(out, "w:gz") as tar:
         for p in rest:
-            if p.name.startswith("events-"):
+            if p.name.startswith(("events-", "metrics-")):
                 name = p.name[:-3] if p.name.endswith(".gz") else p.name
-                _add_bytes(tar, f"{root}/logs/{name}", _public_events(p))
+                _add_public_log(tar, f"{root}/logs/{name}", p)
             else:
                 tar.add(p, f"{root}/logs/{p.name}")
             n_logs += 1
@@ -224,10 +267,10 @@ def main(args):
         _add_text(tar, f"{root}/stats.txt", stats.format_text(summary))
         _add_text(tar, f"{root}/stats.json", json.dumps(summary, indent=2, default=str))
         _add_text(tar, f"{root}/system.txt",
-                  "\n\n".join(f"$ {c}\n{_run(c)}" for c in SYSTEM_COMMANDS))
+                  "\n\n".join(f"$ {c}\n{_public_journal(_run(c))}" for c in SYSTEM_COMMANDS))
         _add_text(tar, f"{root}/journal.txt",
-                  _run("journalctl -u koi-pond -n 3000 --no-pager -o short-iso 2>&1 || "
-                       "echo '(no journal access - add yourself to the adm group)'", timeout=60))
+                  _public_journal(_run("journalctl -u koi-pond -n 3000 --no-pager -o short-iso 2>&1 || "
+                                       "echo '(no journal access - add yourself to the adm group)'", timeout=60)))
         _add_text(tar, f"{root}/README.txt", "\n".join([
             f"Koi Pond report from {host}, {time.strftime('%Y-%m-%d %H:%M %Z')}, version {__version__}",
             f"Covers {days} day(s), from {since}. {study.describe(st)}.",

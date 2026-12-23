@@ -105,6 +105,7 @@ class Radar:
         self.reader = FrameReader()
         self.floor = [tuple(map(float, c)) for c in (cfg.get("floor") or [])]
         self.H = None               # radar mm -> floor pixels, made when the floor's size is known
+        self.correction = None
         self._opener = opener or self._open_serial
         self._stop = threading.Event()
         self._lock = threading.Lock()
@@ -190,6 +191,11 @@ class Radar:
         # between serial reads, which run at a lower frequency than the projector.
         return now - self.last_seen <= self.hold or (self.last_seen == self.last_frame and now - self.last_frame <= 1)
 
+    def use_keystone(self, ks):
+        reference = ks.configured_corners("radar", self.floor)
+        self.correction = ks.from_corners(reference) if reference != ks.corners else None
+        self.H = None
+
     def on_floor(self, size, now=None, margin=0.1):
         """Targets mapped onto the floor (pixels), when `floor` is set; [] otherwise."""
         now = time.monotonic() if now is None else now
@@ -198,7 +204,8 @@ class Radar:
         if self.H is None or self.H[1] != tuple(size):
             from .scenes.test import corner_points
             try:
-                self.H = (find_homography(self.floor, corner_points(size)), tuple(size))
+                H = find_homography(self.floor, corner_points(size))
+                self.H = (H if self.correction is None else self.correction @ H, tuple(size))
             except ValueError as e:
                 log.warning("Radar: radar.floor doesn't describe the floor (%s) - not mapping positions", e)
                 self.floor = []

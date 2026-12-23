@@ -136,6 +136,21 @@ def test_radar_floor_maps_positions_and_only_counts_the_floor():
     assert r.present(6.0) and not r.present(6.0, size)
 
 
+def test_radar_keystone_applies_once_after_restart(tmp_path):
+    from koipond.keystone import Keystone
+    ks = Keystone(tmp_path)
+    cfg = rcfg(floor=corner_points(ks.size))
+    r = radar.Radar(cfg)
+    r.use_keystone(ks)
+    ks.corners = [[.1, 0], [.9, 0], [.9, 1], [.1, 1]]
+    ks.save()
+    for reader in (r, radar.Radar(cfg)):
+        reader.use_keystone(Keystone(tmp_path))
+        reader._frame([(160, 270, 0)], now=5)
+        (x, y), = reader.on_floor(ks.size, now=5)
+        assert abs(x-80) < .01 and abs(y-270) < .01
+
+
 def test_radar_reconnects_and_reports_a_missing_package():
     calls = []
 

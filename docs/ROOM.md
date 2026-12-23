@@ -89,12 +89,15 @@ It needs to know where the projector is:
   further than the camera (an arm), set `projector_out_m` to the difference. Or set it outright:
   `projector_at = [0.5, -0.1]` (fractions of the picture: a little beyond the middle of the top
   edge).
-* How tall each person is. The camera works it out when it can see someone's whole height (from a
-  wall it usually can). Otherwise kids are taken to be 0.7-1.4 m and grown-ups 1.35-1.95 m.
+* The camera estimates height when it sees the whole person. Otherwise the shield uses
+  0.7–1.4 m for a child detection, 1.35–1.95 m for an adult detection and the full 0.7–1.95 m
+  range for an unknown person. Changing the play mode leaves this mask alone.
 
 To check it, show the floor test (`koi-pond scene test`): the patches are drawn as red rings
 instead of black. Stand in the picture and look at your head's shadow: it should be inside the
 rings. If the rings are off to one side, adjust `projector_out_m` or `projector_at`.
+The shield depends on tracking and calibration. Keep the lens out of reach and avoid looking
+into the beam even when the shield is on.
 
 ## Keeping up with runners
 
@@ -121,10 +124,14 @@ same buttons ("Square up the picture"), which is handier: you can stand on the f
 `koi-pond keystone reset` undoes it from the terminal. After `koi-pond orientation`, square it
 up again (the corners belong to the old orientation).
 
-The camera's mapping is moved along with the picture, so nothing needs calibrating again
-(calibration and setup draw through the same correction). Corners can come in by up to a third
-of the picture. On a Pi 4 it costs a few milliseconds a frame (smoother with `python3-opencv`
-installed).
+The AI Camera, Brio, NoIR, lidar and configured radar positions follow the picture. Start each
+floor helper with its saved map before changing corners. The first time the pond sees a map,
+it associates it with the last saved picture. If you calibrate again, save the picture first
+and restart the helper with the new map. Update `tools/floor_input.py` on a separate camera Pi
+too, so it can identify a replacement map. Older helpers keep using their original alignment.
+After an upgrade, check the floor test once and recalibrate any helper that was already off.
+Corners can come in by up to a third of the picture. On a Pi 4 the correction costs a few
+milliseconds a frame (smoother with `python3-opencv` installed).
 
 The calibration also straightens the camera lens's slight barrel bend, when the twelve dots show
 one clearly (`lens_k1` in calibration.json; the log says "Lens correction"). That keeps the

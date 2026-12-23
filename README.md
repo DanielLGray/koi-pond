@@ -282,6 +282,10 @@ itself lights them, so a dim room is fine, but a pitch-black one isn't.
 
 To update, run the same `curl` line again or `koi-pond update`. Either one refreshes the service and
 settings too, and only runs apt if a package is missing.
+For automatic rollback, use `koi-pond update`. It saves the previous commit and service file,
+then waits up to two minutes for a fresh health check. If installation or startup fails, it
+restores both and checks the previous version again. A failed update returns an error even
+when recovery succeeds. OS packages and settings are outside this rollback.
 
 ## Commands
 

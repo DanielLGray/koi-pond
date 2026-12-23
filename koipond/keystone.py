@@ -13,6 +13,7 @@ The camera's mapping is moved along with the picture, so nothing needs calibrati
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 
@@ -32,7 +33,7 @@ def matrix(corners, size):
     """canvas pixels -> projector pixels, for corners given as fractions of the projector's frame."""
     W, H = size
     src = [(0, 0), (W, 0), (W, H), (0, H)]
-    dst = [(x * W, y * H) for x, y in corners]
+    dst = [(float(x) * W, float(y) * H) for x, y in corners]
     return find_homography(src, dst)
 
 
@@ -44,7 +45,7 @@ def valid(corners):
     """Four corners, each inside the frame and not too far in, making a convex shape the right way round."""
     try:
         pts = [(float(x), float(y)) for x, y in corners]
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return False
     if len(pts) != 4:
         return False
@@ -63,7 +64,13 @@ class Keystone:
         self.path = None if state is None else state / FILE
         self.size = tuple(size)
         self.corners = [list(c) for c in SQUARE]
+        self.inputs = {}
+        self.original = None
         self.load()
+        self.kept = self.corners
+        # Old maps have no reference corners. Assume they match the picture on upgrade.
+        if self.original is None:
+            self.original = self.kept
 
     def load(self):
         if self.path is None:
@@ -72,6 +79,12 @@ class Keystone:
             data = json.loads(self.path.read_text())
             if valid(data.get("corners")):
                 self.corners = [list(map(float, c)) for c in data["corners"]]
+                if valid(data.get("original")):
+                    self.original = data["original"]
+                inputs = data.get("inputs")
+                if isinstance(inputs, dict):
+                    self.inputs = {k: v for k, v in inputs.items()
+                                   if isinstance(v, dict) and valid(v.get("corners"))}
                 if not is_square(self.corners):
                     log.info("Keystone: the picture is squared up (%s)", self.describe())
             else:
@@ -82,14 +95,39 @@ class Keystone:
             log.warning("Keystone: couldn't read %s (%s)", self.path, e)
 
     def save(self):
+        self.kept = self.corners
+        self._write()
+
+    def _write(self):
         if self.path is None:
             return
         try:
             tmp = self.path.with_suffix(".tmp")
-            tmp.write_text(json.dumps({"corners": [[round(v, 4) for v in c] for c in self.corners]}))
+            tmp.write_text(json.dumps({"corners": self.kept, "original": self.original, "inputs": self.inputs}))
             tmp.replace(self.path)
         except OSError as e:
             log.warning("Keystone: couldn't save the corners (%s)", e)
+
+    def input_corners(self, source, map_id):
+        """Which picture was this helper calibrated against? A new map already includes the
+        last saved adjustment. Registering it must never commit a live corner preview."""
+        if not map_id:
+            return self.original
+        entry = self.inputs.get(source)
+        if entry is None or entry.get("id") != map_id:
+            entry = {"id": map_id, "corners": self.kept}
+            self.inputs[source] = entry
+            self._write()
+        return entry["corners"]
+
+    def from_corners(self, corners):
+        """Map pixels from a calibration's canvas to the current canvas."""
+        return np.linalg.inv(self.matrix()) @ matrix(corners, self.size)
+
+    def configured_corners(self, source, floor):
+        """A changed set of measured corner positions is a new calibration."""
+        map_id = hashlib.sha256(np.asarray(floor, dtype="<f8").tobytes()).hexdigest()[:16]
+        return self.input_corners(source, map_id)
 
     @property
     def square(self):

@@ -102,7 +102,11 @@ main() {
   fi
 
   # ------------------------------------------------------------------ code
-  if [ -d "$PREFIX/.git" ]; then
+  if [ -n "${KOI_INSTALL_REV:-}" ]; then
+    # The CLI already fetched and selected the release. Don't chase a moving branch.
+    [ "$($SUDO git -C "$PREFIX" rev-parse HEAD)" = "$KOI_INSTALL_REV" ] ||
+      die "The checked-out version changed during the update."
+  elif [ -d "$PREFIX/.git" ]; then
     say "Updating $PREFIX"
     $SUDO git -C "$PREFIX" remote set-url origin "$REPO"
     $SUDO git -C "$PREFIX" fetch -q --depth 1 origin "$BRANCH"

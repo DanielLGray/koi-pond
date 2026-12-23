@@ -157,6 +157,46 @@ def test_auto_training(tmp_path, monkeypatch, fake_yolo):
     assert not (data / "train").exists()
 
 
+def test_validation_retries_after_gpu_busy_without_retraining(tmp_path, monkeypatch, fake_yolo):
+    import auto
+    data = tmp_path / "data"
+    study(data, 220, monkeypatch)
+    monkeypatch.setenv("PYTHONPATH", str(FAKES) + os.pathsep + os.getenv("PYTHONPATH", ""))
+    monkeypatch.setenv("FAKE_STUDENT_LIMIT", "1")
+    admissions = iter([None, None, "another job", None, None])
+    monkeypatch.setattr(auto.gpushare, "busy_reason", lambda: next(admissions))
+    auto.cycle(data)
+    output, = (data / "candidates").iterdir()
+    pending = output / "pending-validation.json"
+    assert pending.is_file() and not (output / "result.json").exists()
+    original = json.loads((data / "auto.json").read_text())["candidate"]["names"]
+    assert "gpu_busy" in (data / "gpu-health.log").read_text()
+    # New input after the failed comparison shouldn't count as already trained.
+    pictures = analyze.camera_pictures(data / "logs")
+    monkeypatch.setattr(analyze, "camera_pictures", lambda _: pictures + [(pictures[0][0], Path("extra.jpg"))])
+    auto.cycle(data)
+    assert json.loads((data / "auto.json").read_text())["train.py"] == original
+    assert not pending.exists()
+    report = json.loads((output / "result.json").read_text())
+    assert report["batch"] == 4 and report["validation_batch"] == 1
+    assert report["pictures_compared"] > 0 and report["new_model"]
+    assert len([x for x in calls(fake_yolo) if x["what"] == "train"]) == 1
+    sizes = [x["n"] for x in calls(fake_yolo) if x["what"] == "predict" and x["model"].endswith("best.pt")]
+    assert sizes[:3] == [4, 2, 1] and sum(sizes[2:]) == report["pictures_compared"]
+
+
+def test_validation_starts_with_training_batch_and_can_resume_at_one(tmp_path, monkeypatch, fake_yolo):
+    data = tmp_path / "data"
+    study(data, 220, monkeypatch)
+    monkeypatch.setenv("FAKE_STUDENT_LIMIT", "0")
+    assert train.main([str(data), "--batch", "1"]) == 42
+    monkeypatch.delenv("FAKE_STUDENT_LIMIT")
+    assert train.main([str(data), "--validate-only"]) == 0
+    log = calls(fake_yolo)
+    assert len([x for x in log if x["what"] == "train"]) == 1
+    assert {x["n"] for x in log if x["what"] == "predict" and x["model"].endswith("best.pt")} == {1}
+
+
 def test_failed_cycle_retries_training_only(tmp_path, monkeypatch):
     import auto
     monkeypatch.setattr(analyze, "camera_pictures", lambda logs: [({"ts": i}, Path(str(i))) for i in range(210)])

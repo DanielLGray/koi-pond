@@ -18,6 +18,7 @@ On a GTX 1070 Ti, 60 epochs over 3000 pictures take roughly an hour.
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import os
 import random
@@ -28,7 +29,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import analyze  # noqa: E402
-from progress import Training, publish
+from progress import Training, publish, update_peak
+from koipond.config import write_private
 
 NAMES = ["-"] * 88
 NAMES[0], NAMES[16], NAMES[17], NAMES[36] = "person", "cat", "dog", "sports ball"
@@ -110,12 +112,13 @@ def build_dataset(pictures, cache, root, seed=1, require_people=False, prioritiz
     return yaml, dict(counts)
 
 
-def predictions_as_camera(model, paths, device=None):
+def predictions_as_camera(model, paths, device=None, batch_size=4):
     """The new model's detections, in the same shape the camera logs ({c, s, cam, r})."""
     out = []
     # Ultralytics can load an entire list of paths as a single GPU batch.
-    for start in range(0, len(paths), 4):
-        batch = paths[start:start+4]
+    batch_size = max(1, min(4, batch_size))
+    for start in range(0, len(paths), batch_size):
+        batch = paths[start:start+batch_size]
         for r in model.predict([str(p) for p in batch], conf=0.05, device=device, imgsz=640, verbose=False, stream=True):
             det = []
             for b in r.boxes:
@@ -133,6 +136,8 @@ def main(argv=None):
     ap.add_argument("--prioritize", action="store_true")
     ap.add_argument("--epochs", type=int, default=60)
     ap.add_argument("--batch", type=int, default=16)
+    ap.add_argument("--validate-only", action="store_true",
+                    help="Retry the saved candidate comparison without repeating training")
     ap.add_argument("--teacher", default="yolo11x.pt")
     ap.add_argument("--device", default=None)
     a = ap.parse_args(argv)
@@ -140,6 +145,9 @@ def main(argv=None):
     import gpushare
     gpushare.limit_memory(a.device)   # (leave room on the card for whatever else starts on it)
     data = Path(a.data).expanduser().resolve()
+    output = a.output.resolve() if a.output else data / "train"
+    if a.validate_only:
+        return validate(data, output, a)
     pictures = analyze.camera_pictures(data / "logs")
     # (not the ones from dark hours: a dark room's grainy pictures make poor labels)
     dark = analyze.dark_at([e for e, _ in pictures], list(analyze.read_events(data / "logs")))
@@ -161,9 +169,10 @@ def main(argv=None):
     starts = [e for e in events if e.get("type") == "session_start"]
     labels = analyze.label_by_time([e for e, _ in pictures], starts)
     current = analyze.current_model(starts, labels)
-    output = a.output.resolve() if a.output else data / "train"
     # Validate before publishing any candidate or replacing the previous manual dataset.
     root = output / "dataset"
+    if (output / "pending-validation.json").exists():
+        ap.error("This output has an unfinished comparison. Use --validate-only or choose a new --output.")
     yaml, counts = build_dataset(pictures, cache, root, require_people=True, prioritize=a.prioritize)
     if yaml is None:
         print("Need confident person labels in both training and validation. Collect more examples.")
@@ -194,26 +203,60 @@ def main(argv=None):
             print("CUDA out of memory during training", file=sys.stderr)
             return 42
         raise
-    publish(data, "validating", batch=a.batch, **progress.memory())
-    best = output / "run" / "weights" / "best.pt"
-    model = YOLO(str(best))
-
-    # Would it beat the camera? Both against the big detector, on the held-back pictures only
+    # Freeze the comparison before loading a second model. A later pull can add pictures
+    # or change the camera model. Keep only held-out references and aggregate camera scores.
     val_names = {p.name for p in (root / "images" / "val").iterdir()}
     held = [(e, p) for (e, p), lab in zip(pictures, labels) if p.name in val_names and lab == current]
     cam_rows = analyze.sweep([(e, cache[p.name]) for e, p in held], 0)
-    new_det = predictions_as_camera(model, [p for _, p in held], a.device) if held else []
+    job = dict(held=[(p.name, cache[p.name]) for _, p in held], camera_now=analyze.best_threshold(cam_rows, 0.10),
+               pictures_held_back=len(val_names), teacher_models=str(teacher_models), counts=counts,
+               batch=a.batch, peak=progress.memory())
+    write_private(output / "pending-validation.json", json.dumps(job).encode())
+    del student
+    gc.collect()
+    return validate(data, output, a)
+
+
+def validate(data, output, a):
+    from ultralytics import YOLO
+
+    pending = output / "pending-validation.json"
+    job = json.loads(pending.read_text())
+    best = output / "run" / "weights" / "best.pt"
+    yaml = output / "dataset" / "data.yaml"
+    held = job["held"]
+    val_dir = yaml.parent / "images" / "val"
+    if any(Path(name).name != name or not (val_dir / name).is_file() for name, _ in held):
+        raise RuntimeError("A held-back picture is missing from this candidate")
+    batch = max(1, min(4, job["batch"], a.batch))
+    peak = job["peak"]
+    publish(data, "validating", batch=batch, **peak)
+    try:
+        model = YOLO(str(best))
+        new_det = predictions_as_camera(model, [val_dir / name for name, _ in held], a.device, batch)
+    except RuntimeError as exc:
+        message = str(exc).lower()
+        oom = "cuda" in message and "out of memory" in message
+        publish(data, "out_of_memory" if oom else "failed", batch=batch, **update_peak(peak))
+        if oom:
+            write_private(pending, json.dumps(job).encode())
+            print("CUDA out of memory during validation. Retry with --validate-only and a smaller --batch.",
+                  file=sys.stderr)
+            return 42
+        raise
     if len(new_det) != len(held):
         raise RuntimeError("Incomplete validation predictions")
-    new_rows = analyze.sweep([({"det": d}, cache[p.name]) for d, (_, p) in zip(new_det, held)], 0)
-    cam_best = analyze.best_threshold(cam_rows, 0.10)
+    new_rows = analyze.sweep([({"det": d}, boxes) for d, (_, boxes) in zip(new_det, held)], 0)
+    cam_best = job["camera_now"]
     new_best = analyze.best_threshold(new_rows, 0.05)
-    report = {"pictures_held_back": len(val_names), "pictures_compared": len(held), "camera_now": cam_best, "new_model": new_best,
-              "weights": str(best), "data_yaml": str(yaml), "teacher_models": str(teacher_models), **counts}
-    report.update(batch=a.batch, **progress.memory())
-    (output / "result.json").write_text(json.dumps(report, indent=2))
+    report = dict(pictures_held_back=job["pictures_held_back"], pictures_compared=len(held),
+                  camera_now=cam_best, new_model=new_best, weights=str(best), data_yaml=str(yaml),
+                  teacher_models=job["teacher_models"], batch=job["batch"], validation_batch=batch,
+                  **job["counts"], **update_peak(peak))
+    write_private(output / "result.json", json.dumps(report, indent=2).encode())
+    pending.unlink()
     publish(data, "ready", compared=len(held), camera_f1=(cam_best or {}).get("f1"),
-            candidate_f1=(new_best or {}).get("f1"), batch=a.batch, **progress.peak)
+            candidate_f1=(new_best or {}).get("f1"), batch=batch, **peak)
     print()
     if not held:
         print("No validation pictures from the current camera model. Cannot compare models yet.")

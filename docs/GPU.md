@@ -85,6 +85,19 @@ Environment=KOI_GPU_MEMORY_FRACTION=0.5
 would start, and why not. `grep gpu_busy ~/koi-pond-data/*/gpu-health.log` shows when it waited.
 If your PC was set up with 03:30, run `install-timer.sh` again to move it to 01:30.
 
+### Recovering a model comparison
+
+Automatic training checks the card again before each retry. The final comparison uses at
+most four pictures at once and respects a smaller training batch. If CUDA runs out of memory,
+the worker retries with half the batch size, down to one. After training finishes, the worker
+saves the comparison inputs in `pending-validation.json` beside the candidate's dataset.
+The next timer run can retry just that comparison with the same weights, held-out examples
+and teacher labels. Keep the original study pictures in place until `result.json` appears.
+
+For a manual run, repeat your `train.py` command with `--validate-only --batch 1` and the
+same data directory and `--output` if you specified one. The result records both the training
+`batch` and `validation_batch`, along with measured peak memory when CUDA reports it.
+
 The Pi sends the camera threshold as a fallback for analysis. The training PC writes that
 value to its own `config.toml`. The Pi keeps the complete configuration, including any Shelly
 password. If you used a plug password with 2.8.0 or 2.8.1, rotate it after updating both machines.

@@ -180,7 +180,8 @@ class Plug:
                     next_poll = now + self.poll_every
             except Exception as e:  # noqa: BLE001 - offline, wrong address, timeout...
                 self.errors += 1
-                msg = f"can't reach the plug at {self.cfg['host']} ({str(getattr(e, 'reason', e))[:100]})"
+                # Both the journal and health metrics can be bundled for sharing.
+                msg = f"can't reach the plug ({type(getattr(e, 'reason', e)).__name__})"
                 if msg != self.error:
                     log.warning("Smart plug: %s - retrying", msg)
                 self.error = msg

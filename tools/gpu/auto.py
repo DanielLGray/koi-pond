@@ -49,7 +49,7 @@ def cycle(data):
         tmp.write_text(json.dumps(done))
         tmp.replace(state)
 
-    def run(script, *args):
+    def run(script, *args, candidate=None):
         stage = "training" if script == "train.py" else "analysis"
         # A failure is tried again at the next check, a minute later. Failing twice in a row looks
         # like it will keep happening (a driver problem, out of GPU memory): then wait half an hour
@@ -63,31 +63,39 @@ def cycle(data):
                   f"{round((RETRY_AFTER_S - (time.time() - at)) / 60)} min", flush=True)
             record(stage, "retry_delayed")
             return "waiting"
-        # The GPU's other users come first (Adstrip, a game): this is tried again a minute later
-        why = gpushare.busy_reason()
-        if why:
-            print(f"{script} waits: {why}", flush=True)
-            record(stage, "gpu_busy")
-            return "busy"
         start = time.monotonic()
         try:
-            publish(data, stage, **stats)
-            cmd = [sys.executable, str(Path(__file__).with_name(script)), str(data), "--device", "0", *args]
             while True:
+                # Recheck before every fresh process. A game or another job may have
+                # taken the GPU while the previous process was releasing its memory.
+                why = gpushare.busy_reason()
+                if why:
+                    print(f"{script} waits: {why}", flush=True)
+                    record(stage, "gpu_busy")
+                    return "busy"
+                cmd = [sys.executable, str(Path(__file__).with_name(script)), str(data), "--device", "0", *args]
+                validating = False
+                if candidate:
+                    output = data / "candidates" / candidate["id"]
+                    validating = (output / "pending-validation.json").is_file()
+                    cmd.extend(["--batch", str(candidate["batch"]), "--output", str(output)])
+                    cmd.extend(["--validate-only"] if validating else ["--epochs", "10", "--prioritize"])
+                    done["candidate"] = candidate
+                    save()
+                publish(data, "validating" if validating else stage, **stats)
                 try:
                     subprocess.run(cmd, check=True)
                     break
                 except subprocess.CalledProcessError as exc:
-                    if stage != "training" or exc.returncode != 42:
+                    if not candidate or exc.returncode != 42 or candidate["batch"] <= 1:
                         raise
-                    index = cmd.index("--batch") + 1
-                    if int(cmd[index]) <= 1:
-                        raise
-                    cmd[index] = str(int(cmd[index]) // 2)
-                    print("Retrying in a fresh process with batch", cmd[index], flush=True)
+                    candidate["batch"] //= 2
+                    save()
+                    print("Retrying in a fresh process with batch", candidate["batch"], flush=True)
         except (subprocess.CalledProcessError, OSError) as exc:
             if stage == "training" and isinstance(exc, subprocess.CalledProcessError) and exc.returncode == 3:
                 failed.pop(script, None)   # waiting for data breaks the failure streak
+                done.pop("candidate", None)
                 done["waiting_for_labels"] = names
                 save()
                 record(stage, "waiting_for_labels")
@@ -98,7 +106,9 @@ def cycle(data):
             save()
             raise
         record(stage, "ok", round(time.monotonic()-start))
-        done[script] = names
+        done[script] = candidate["names"] if candidate else names
+        if candidate:
+            done.pop("candidate", None)
         done.pop("waiting_for_labels", None)
         failed.pop(script, None)
         done["failed"] = failed
@@ -109,6 +119,31 @@ def cycle(data):
         record("training", "low_disk")
         print("Less than 1 GiB free. Review old candidates before training.", flush=True)
         return
+    batch = 4
+    candidate = done.get("candidate")
+    if (isinstance(candidate, dict) and isinstance(candidate.get("id"), str)
+            and candidate["id"].isdecimal() and len(candidate["id"]) <= 24
+            and type(candidate.get("batch")) is int and candidate["batch"] in (1, 2, 4)
+            and isinstance(candidate.get("names"), list)
+            and all(isinstance(n, str) for n in candidate["names"])):
+        output = data / "candidates" / candidate["id"]
+        if (output / "result.json").is_file():
+            # The worker finished, but the supervisor was interrupted before saving.
+            done["train.py"] = candidate["names"]
+            done.pop("candidate")
+            done.pop("waiting_for_labels", None)
+            if isinstance(done.get("failed"), dict):
+                done["failed"].pop("train.py", None)
+            save()
+            return
+        if (output / "pending-validation.json").is_file():
+            # New pictures belong to the next cycle, never to this frozen comparison.
+            run("train.py", candidate=candidate)
+            return
+        if candidate["names"] == names:
+            # Interrupted before training finished, e.g. another job took the card
+            # during a retry. Keep the smaller batch with a fresh output directory.
+            batch = candidate["batch"]
     if names and names != done.get("analyze.py"):
         outcome = run("analyze.py", "--quiet")
         if outcome == "busy":
@@ -124,8 +159,7 @@ def cycle(data):
     if names == done.get("waiting_for_labels"):
         record("training", "waiting_for_labels")
     elif len(names) >= 200 and fresh >= 50:
-        output = data / "candidates" / str(time.time_ns())
-        run("train.py", "--epochs", "10", "--batch", "4", "--prioritize", "--output", str(output))
+        run("train.py", candidate=dict(id=str(time.time_ns()), batch=batch, names=names))
     else:
         record("training", "waiting_for_dataset" if len(names) < 200 else "waiting_for_batch")
 

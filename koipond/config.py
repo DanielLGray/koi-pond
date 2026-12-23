@@ -18,6 +18,7 @@ except ModuleNotFoundError:  # Python < 3.11
 log = logging.getLogger("koipond.config")
 
 DEFAULT_PATH = "/etc/koi-pond/config.toml"
+PRIVATE_SETTINGS = {"plug": ("password", "host"), "alerts": ("ntfy", "server")}
 
 DEFAULTS = {
     "audio": {"enabled": True, "microphone": False, "volume": 100, "sensitivity": 100},
@@ -313,7 +314,7 @@ def _merge(base, extra, path=""):
             try:
                 base[k] = _coerce(base[k], v)
             except ValueError as e:
-                if path == "plug." and k in ("password", "host"):
+                if k in PRIVATE_SETTINGS.get(path.rstrip("."), ()):
                     log.warning("Config %s%s must be a string - using the default", path, k)
                 else:
                     log.warning("Config %s%s: %s - using default %r", path, k, e, base[k])

@@ -217,6 +217,11 @@ def test_the_report_leaves_the_plug_password_and_address_behind(tmp_path, monkey
     yesterday = time.strftime('%Y-%m-%d', time.localtime(time.time() - 86400))
     with gzip.open(state / "logs" / f"events-{yesterday}.jsonl.gz", "wt") as f:
         f.write(json.dumps(old) + "\n")
+    with gzip.open(state / "logs" / f"metrics-{yesterday}.jsonl.gz", "wt") as f:
+        f.write(json.dumps({"type": "metrics", "ts": time.time(),
+                            "plug": {"error": "can't reach the plug at 192.168.1.50"}}) + "\n")
+    monkeypatch.setattr(report, "_run", lambda *a, **kw: "Smart plug: can't reach the plug at 192.168.1.50\n"
+                        "Couldn't send the alert (https://ntfy.sh/koi-secret-topic)")
     monkeypatch.setattr(report, "SYSTEM_COMMANDS", ["echo hi"])
     out = tmp_path / "r.tar.gz"
     report.main(types.SimpleNamespace(config=str(conf), days=7, with_images=False, out=str(out)))
@@ -344,3 +349,28 @@ def test_stats_on_a_month_of_metrics_fits_a_pi_3(tmp_path):
     grew_mb = (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before) / 1024
     assert s["performance"]["windows"] == 57600 and s["play"]["keys"] == 115200
     assert grew_mb < 60, grew_mb
+
+
+def test_report_rebuilds_public_toml_and_fails_closed(tmp_path, monkeypatch):
+    from koipond import report
+    import tomllib
+
+    for private in ('alerts.ntfy = "hidden"\nplug.password = "hidden"',
+                    '[alerts]\n"ntfy" = "hidden"\n["plug"]\n"host" = "hidden"',
+                    'alerts = { ntfy = "hidden" }\nplug = { host = "hidden" }',
+                    '[plug]\npassword = """line one\nhidden\nend"""'):
+        text = private + '\n[scene]\nplaylist = ["koi", "space"] # hidden\n[radar]\nfloor = [[1, 2]]\n'
+        tomllib.loads(text)
+        public = report._public_config(text)
+        assert "hidden" not in public
+        parsed = tomllib.loads(public)
+        assert parsed["scene"]["playlist"] == ["koi", "space"]
+        assert parsed["radar"]["floor"] == [[1, 2]]
+    assert "hidden" not in report._public_config('[plug]\npassword = "hidden')
+    monkeypatch.setattr(config, "tomllib", None)
+    assert "hidden" not in report._public_config(text)
+
+    p = tmp_path / "events.jsonl"
+    p.write_text('{"type":"session_start","config":{"pl\\u0075g":{"password":"hidden"}}}\n'
+                 '{"type":"session_start","config":{"alerts":{"ntfy":"hidden"\n')
+    assert b"hidden" not in b"".join(report._public_records(p))

@@ -373,6 +373,28 @@ PY
   journalctl -u "$SERVICE" -n 8 --no-pager 2>/dev/null | sed 's/^/    /' || true
 }
 
+start_revision() {
+  local revision=$1
+  [ "$(sudo git -C "$APP" rev-parse HEAD)" = "$revision" ] || return 1
+  [ -z "${KOI_NO_START:-}" ] || return 0
+  # Stop first so the previous process can't leave a fresh marker during installation.
+  sudo systemctl stop "$SERVICE" || return 1
+  sudo rm -f "$STATE/healthy" || return 1
+  sudo systemctl reset-failed "$SERVICE" 2>/dev/null || true  # unloaded if already stopped
+  sudo systemctl start "$SERVICE" || return 1
+  [ -z "${KOI_NO_ROLLBACK:-}" ] || return 0
+  echo "Checking $revision starts properly (up to 2 minutes)..."
+  for _ in $(seq 1 60); do
+    sleep 2
+    if [ -s "$STATE/healthy" ] && systemctl is-active --quiet "$SERVICE"; then
+      [ "$(sudo git -C "$APP" rev-parse HEAD)" = "$revision" ] || return 1
+      echo "Running $revision."
+      return 0
+    fi
+  done
+  return 1
+}
+
 cmd=${1:-help}
 [ $# -gt 0 ] && shift
 case "$cmd" in
@@ -567,7 +589,7 @@ PY
     case "${1:-}" in
       reset)
         write_state keystone-request reset
-        if nudge; then echo "Picture corners put back."; else sudo rm -f "$STATE/keystone.json"; echo "Corners put back."; fi ;;
+        if nudge; then echo "Picture corners put back."; else echo "Corners will reset on next start."; fi ;;
       "")
         echo "Square up the picture: hold Esc for 3 s on the pond's keyboard, then K (1-4 picks a corner,"
         echo "the arrow keys move it, Enter keeps it) - or 'Square up the picture' on the phone page."
@@ -662,6 +684,11 @@ PY
     # kid-proofing too, and only runs apt if a package is missing. Then wait for the new version to
     # say it's running properly ($STATE/healthy, written after 30 s); if it doesn't, go back to
     # the version that was there before and say so (and tell a phone, with alerts set up).
+    exec 9<"$APP"
+    flock -n 9 || { echo "An update is already running." >&2; exit 1; }
+    unit=/etc/systemd/system/koi-pond.service
+    backup="$APP/.git/koi-previous.service"
+    sudo cp -p "$unit" "$backup"
     branch=$(sudo git -C "$APP" rev-parse --abbrev-ref HEAD)
     origin=$(sudo git -C "$APP" remote get-url origin)
     before=$(sudo git -C "$APP" rev-parse HEAD)
@@ -669,26 +696,22 @@ PY
     sudo git -C "$APP" fetch -q --depth 1 origin "$branch"
     sudo git -C "$APP" reset -q --hard FETCH_HEAD
     after=$(sudo git -C "$APP" rev-parse HEAD)
-    started=$(date +%s)
-    sudo env KOI_REPO="$origin" KOI_BRANCH="$branch" KOI_USER="$(svc_user)" KOI_UPDATE=1 bash "$APP/install.sh"
-    if [ "$before" = "$after" ] || [ -n "${KOI_NO_START:-}" ] || [ -n "${KOI_NO_ROLLBACK:-}" ]; then
+    if sudo env KOI_REPO="$origin" KOI_BRANCH="$branch" KOI_USER="$(svc_user)" KOI_UPDATE=1 \
+        KOI_INSTALL_REV="$after" KOI_NO_START=1 bash "$APP/install.sh" && start_revision "$after"; then
       exit 0
     fi
-    echo "Checking the new version starts properly (up to 2 minutes)..."
-    ok=0
-    for _ in $(seq 1 60); do
-      sleep 2
-      m=$(stat -c %Y "$STATE/healthy" 2>/dev/null || echo 0)
-      if [ "$m" -ge "$started" ] && systemctl is-active --quiet "$SERVICE"; then ok=1; break; fi
-    done
-    if [ "$ok" = 1 ]; then
-      echo "The new version is running."
-      exit 0
-    fi
-    echo "The new version didn't start properly - going back to the one before. (Its log: koi-pond logs)"
+    echo "Update failed. Check 'koi-pond logs'." >&2
+    [ -z "${KOI_NO_ROLLBACK:-}" ] || exit 1
     sudo journalctl -u "$SERVICE" -n 30 --no-pager 2>/dev/null | sed 's/^/    /' || true
-    sudo git -C "$APP" reset -q --hard koi-previous
-    sudo env KOI_REPO="$origin" KOI_BRANCH="$branch" KOI_USER="$(svc_user)" KOI_UPDATE=1 bash "$APP/install.sh"
+    # Even an old installer can fetch the broken branch again. Restore the exact unit and
+    # checkout we saved instead. The installed CLI symlink follows the checkout.
+    echo "Restoring $before..."
+    if ! sudo git -C "$APP" reset -q --hard "$before" ||
+       ! sudo install -m 644 "$backup" "$unit" ||
+       ! sudo systemctl daemon-reload || ! start_revision "$before"; then
+      echo "Rollback to $before could not be verified. Check 'koi-pond logs'." >&2
+      exit 1
+    fi
     as_pond_user_mod koipond.alerts send update \
       "An update didn't start properly, so the pond went back to the version before. It will try the next update as usual." \
       >/dev/null 2>&1 || true

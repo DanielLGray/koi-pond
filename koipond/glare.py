@@ -25,7 +25,7 @@ What it needs:
     outright with glare.projector_at = [x, y] (fractions of the picture: [0.5, -0.1] is a little
     beyond the middle of the top edge)
   * how tall each person is: the camera works it out when it can see their whole height (a camera on a
-    wall usually can); otherwise kids are taken to be 0.7-1.4 m, grown-ups 1.35-1.95 m
+    wall usually can). Without a measurement or specific physical class, cover both height ranges.
 
 The floor test scene (koi-pond scene test) draws the blacked-out patches as red rings instead: stand
 in the picture and look at your head's shadow - it should be inside the ring.
@@ -110,10 +110,12 @@ class GlareShield:
         h = getattr(p, "height_m", 0.0) or 0.0
         if h:
             return 0.75 * h, 1.1 * h + 0.03
-        kind = getattr(p, "kind", None)
-        if p.cls == ADULT or kind == "adult":
+        # p.kind is the gameplay audience. A parent can change it from the phone.
+        if p.cls == ADULT:
             return ADULT_M
-        return KID_M
+        if p.cls == KID:
+            return KID_M
+        return KID_M[0], ADULT_M[1]
 
     def update(self, people):
         """The patches of picture that would land on someone's head, as (x, y, radius) in pond
@@ -133,18 +135,19 @@ class GlareShield:
             speed = math.hypot(getattr(p, "vx", 0.0), getattr(p, "vy", 0.0))
             head = HEAD_M * per_m + min(0.3 * per_m, speed * LATE_S)
             sx, sy = p.x - lx, p.y - ly
-            zs, z = [], lo * per_m
+            z = lo * per_m
             top = min(hi * per_m, 0.96 * hp)            # (a head above the lens can't be lit)
             if z >= top:
                 continue
             # enough circles that each overlaps the next
             k0, k1 = hp / (hp - z), hp / (hp - top)
-            span = math.hypot(sx, sy) * (k1 - k0)
-            n = max(2, min(16, int(span / (0.6 * head * k0)) + 2))
+            # Radius grows with projection scale. Space samples by radius even when
+            # the unknown-height range reaches almost to the lens.
+            distance = math.hypot(sx, sy)
+            ratio = math.log1p(head / max(1.0, distance))
+            n = max(2, min(64, math.ceil(math.log(k1 / k0) / ratio) + 1))
             for i in range(n):
-                zs.append(z + (top - z) * i / (n - 1))
-            for zz in zs:
-                k = hp / (hp - zz)
+                k = k0 * (k1 / k0) ** (i / (n - 1))
                 cx, cy, r = lx + sx * k, ly + sy * k, head * k
                 if -r < cx < W + r and -r < cy < Hh + r:
                     self.patches.append((cx, cy, r))

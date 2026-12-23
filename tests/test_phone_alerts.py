@@ -126,10 +126,11 @@ def test_no_topic_no_alerts(tmp_path):
 
 def test_a_failed_delivery_is_only_logged(tmp_path, caplog):
     def broken(*a):
-        raise OSError("no internet")
+        raise OSError("could not post to https://ntfy.sh/koi-test-123")
     a = alerts.Alerts({"ntfy": "koi-test-123"}, tmp_path, post=broken)
     assert a.send("camera", "x", wait=True)
     assert "Couldn't send the alert" in caplog.text
+    assert "koi-test-123" not in caplog.text
 
 
 def test_a_crash_loop_is_counted(tmp_path):

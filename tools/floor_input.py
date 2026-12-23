@@ -16,6 +16,7 @@ it opens a window; on a Pi without a screen it prints an address to open on a ph
 """
 import argparse
 import glob
+import hashlib
 import json
 import os
 import socket
@@ -295,6 +296,7 @@ def run():
         print(f"Saved {args.map}. Run again without --setup.", file=sys.stderr)
         return
     transform = np.load(args.map)
+    map_id = hashlib.sha256(transform.tobytes()).hexdigest()[:16]
     if args.pose:
         import mediapipe as mp
         pose = mp.tasks.vision.PoseLandmarker.create_from_options(
@@ -342,7 +344,7 @@ def run():
 
         def send(kind, points):
             mapped = cv2.perspectiveTransform(np.float32([points]), transform)[0].tolist() if points else []
-            emit(dict(kind=kind, src=src, time=stamp, points=mapped, light=light,
+            emit(dict(kind=kind, src=src, map_id=map_id, time=stamp, points=mapped, light=light,
                       drift=bool(drift), throttled=throttled))
 
         if args.pose:

@@ -263,12 +263,15 @@ class FloorFit:
         self.path = path
         self.H = None
         self.source = None
+        self.keystone = None
+        self.reference = None
         self.pairs = []            # [(lidar x, y), (pond x, y)]
         self.checks = []           # new pairs' errors (px) once fitted: a moved lidar shows up here
         if corners and len(corners) == 4:
             from .scenes.test import corner_points
             try:
                 self.H = find_homography([tuple(map(float, c)) for c in corners], corner_points(self.size))
+                self.config_corners = corners
                 self.source = "config"
             except ValueError as e:
                 log.warning("Lidar: lidar.floor doesn't describe the floor (%s) - learning it from the camera", e)
@@ -282,12 +285,27 @@ class FloorFit:
             if H.shape != (3, 3) or not np.all(np.isfinite(H)) or tuple(data.get("size", ())) != self.size:
                 raise ValueError("not for this picture")
             self.H, self.source = H, "learned"
+            self.reference = data.get("corners")
             log.info("Lidar: using the floor mapping learned %s (%d pairs, %.0f px)", data.get("made", "?"),
                      data.get("pairs", 0), data.get("rms_px", -1))
         except FileNotFoundError:
             pass
         except (OSError, ValueError, KeyError, TypeError) as e:
             log.warning("Lidar: couldn't use %s (%s) - learning again", self.path, e)
+
+    def use_keystone(self, ks):
+        """Restore the difference between the saved fit and the picture at startup."""
+        from .keystone import valid
+        self.keystone = ks
+        if self.H is None:
+            return
+        if self.source == "config":
+            # A change to lidar.floor means the operator measured the corners again.
+            self.reference = ks.configured_corners("lidar", self.config_corners)
+        if not valid(self.reference):
+            self.reference = ks.original
+        if self.reference != ks.corners:
+            self.reshape(ks.from_corners(self.reference))
 
     def to_pond(self, x, y):
         return apply(self.H, x, y)
@@ -355,6 +373,7 @@ class FloorFit:
             try:
                 tmp = self.path.with_suffix(".tmp")
                 tmp.write_text(json.dumps({"H": H.tolist(), "size": list(self.size), "pairs": int(best[1].sum()),
+                                           "corners": self.keystone.corners if self.keystone else None,
                                            "rms_px": round(rms, 1), "made": time.strftime("%Y-%m-%d %H:%M")}))
                 tmp.replace(self.path)
             except OSError as e:
@@ -367,6 +386,7 @@ class FloorFit:
             self.H = np.asarray(M, dtype=np.float64) @ self.H
             self.H /= self.H[2, 2]
         self.pairs = [(lx, apply(M, *p)) for lx, p in self.pairs]
+        self.checks.clear()
 
 
 # ---------------------------------------------------------------------------- the device

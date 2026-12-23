@@ -639,6 +639,7 @@ def run(args):
                 from .sensors import Sensors
                 try:
                     sensors = Sensors()
+                    sensors.set_keystone(ks)
                     sensors.smoothing = cfg["sensors"]["smoothing"]
                     sensors.lead = cfg["sensors"]["lead_ms"]/1000
                 except OSError as exc:
@@ -648,12 +649,15 @@ def run(args):
         if cfg["radar"]["enabled"]:
             from .radar import Radar
             radar = Radar(cfg["radar"]).start()
+            if cfg["radar"]["floor"]:
+                radar.use_keystone(ks)
         if cfg["light"]["enabled"]:
             from .lightsensor import LightSensor
             light = LightSensor(cfg["light"]).start()
         if cfg["lidar"]["enabled"]:
             from .lidar import Lidar
             lidar = Lidar(cfg["lidar"], size, state / "lidar.json").start()
+            lidar.fit.use_keystone(ks)
         if not headless and (state / DEVICES).exists():
             # Clear old positions even when the last device was disabled in the config.
             write_device_status(state, radar, light, plug, time.monotonic(), lidar)
@@ -787,6 +791,10 @@ def run(args):
             mapper.H = [list(map(float, row)) for row in H / H[2, 2]]
             if worker is not None:
                 worker.check.send_homography(mapper.H)
+            if sensors is not None:
+                sensors.set_keystone(ks)
+            if radar is not None and cfg["radar"]["floor"]:
+                radar.use_keystone(ks)
             if lidar is not None:
                 lidar.fit.reshape(M)
             return True

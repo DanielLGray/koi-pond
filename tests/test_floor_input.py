@@ -166,6 +166,7 @@ def test_a_step_across_the_strip_becomes_a_touch_with_its_source(tmp_path):
     touches = [e for e in events if e["kind"] == "touch" and e["points"]]
     assert touches, run.stderr[-500:]
     assert all(e["src"] == "brio" for e in events)
+    assert len({e["map_id"] for e in events}) == 1
     x, y = touches[0]["points"][0]
     assert 0.25 < x < 0.6 and 0.85 < y < 0.95          # where the foot crossed, as a fraction of the floor
 
@@ -178,6 +179,45 @@ def _reader(monkeypatch, packets, now=100.0):
     monkeypatch.setattr(sensors.socket, "socket", lambda *a: sock)
     monkeypatch.setattr(sensors.time, "time", lambda: now)
     return sensors.Sensors()
+
+
+@pytest.mark.parametrize("map_id", ["", "first-map"])
+def test_keystone_floor_inputs_follow_preview_cancel_save_and_recalibration(tmp_path, monkeypatch, map_id):
+    from koipond.keystone import Keystone
+    scene = Mock(w=960, h=540)
+    ks = Keystone(tmp_path)
+    r = _reader(monkeypatch, [])
+
+    def receive(stamp, brio=map_id):
+        packets = [dict(kind=kind, src=src, time=stamp, map_id=token, points=[[1/6, .5]])
+                   for kind, src, token in (("hand", "brio", brio), ("foot", "noir", map_id),
+                                            ("touch", "noir", map_id))]
+        r.sock.recv.side_effect = [json.dumps(p).encode() for p in packets] + [BlockingIOError()]
+        r.poll(scene, defer=True)
+        return [points[0][0] for points in (scene.hands, scene.feet, r.actions)]
+
+    r.set_keystone(ks)
+    assert receive(99.80) == pytest.approx([160]*3)
+    inset = [[.1, 0], [.9, 0], [.9, 1], [.1, 1]]
+    ks.corners = inset
+    r.set_keystone(ks)
+    assert receive(99.83) == pytest.approx([80]*3)
+    ks.reset()
+    r.set_keystone(ks)
+    assert receive(99.86) == pytest.approx([160]*3)
+    ks.corners = inset
+    ks.save()
+    r.set_keystone(Keystone(tmp_path))
+    assert receive(99.89) == pytest.approx([80]*3)
+    assert receive(99.92, "new-map") == pytest.approx([160, 80, 80])
+    ks = Keystone(tmp_path)
+    ks.reset()
+    r.set_keystone(ks)
+    assert receive(99.95, "new-map") == pytest.approx([224, 160, 160])
+    r.sock.recv.side_effect = [json.dumps(dict(kind="hand", src="brio", time=99.98, map_id="new-map",
+                                               points=[[-.05, .5], [-.5, .5]])).encode(), BlockingIOError()]
+    r.poll(scene)
+    assert np.allclose(scene.hands, [(57.6, 270)])
 
 
 def test_two_cameras_hands_add_up_instead_of_taking_turns(monkeypatch):

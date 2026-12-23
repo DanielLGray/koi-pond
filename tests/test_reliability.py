@@ -209,10 +209,12 @@ def test_pose_filter_and_touch_deduplication(monkeypatch):
     assert test.gauges() == {}
 
 
-def test_training_retries_only_oom(tmp_path, monkeypatch):
+@pytest.mark.parametrize("busy", [False, True])
+def test_training_retries_only_oom(tmp_path, monkeypatch, busy):
     monkeypatch.syspath_prepend(str(ROOT / "tools/gpu"))
     import auto
-    monkeypatch.setattr(auto.gpushare, "busy_reason", lambda: None)
+    admissions = iter([None, None, "busy" if busy else None, None, None])
+    monkeypatch.setattr(auto.gpushare, "busy_reason", lambda: next(admissions))
     monkeypatch.delenv("KOI_STATUS_HOST", raising=False)
     monkeypatch.setattr(auto.analyze, "camera_pictures", lambda _: [({}, Path(str(i))) for i in range(205)])
     batches = []
@@ -223,6 +225,9 @@ def test_training_retries_only_oom(tmp_path, monkeypatch):
                 raise subprocess.CalledProcessError(42, cmd)
     monkeypatch.setattr(subprocess, "run", run)
     auto.cycle(tmp_path)
+    if busy:
+        assert batches == ["4"]
+        auto.cycle(tmp_path)
     assert batches == ["4", "2", "1"]
     assert "train.py" in json.loads((tmp_path / "auto.json").read_text())
 
