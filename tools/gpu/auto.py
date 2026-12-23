@@ -1,11 +1,13 @@
 """Run one incremental GPU cycle after a successful pull."""
 import json
+import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 import analyze
+from progress import publish
 
 RETRY_AFTER_S = 30 * 60   # between tries, once a step has failed twice in a row
 
@@ -29,7 +31,13 @@ def cycle(data):
             done.pop(key, None)
     tmp = state.with_suffix(".tmp")
 
+    free = shutil.disk_usage(data).free // 2**20
+    stats = dict(free_mib=free, candidates=sum(1 for _ in (data/"candidates").glob("*/result.json")),
+                 eligible=len(names), fresh=len(set(names).difference(done.get("train.py", []))))
+
     def record(stage, status, duration=0):
+        if status != "ok":
+            publish(data, status, **stats)
         try:
             with (data / "gpu-health.log").open("a") as out:
                 print(stage, status, duration, file=out)
@@ -56,8 +64,20 @@ def cycle(data):
             return "waiting"
         start = time.monotonic()
         try:
-            subprocess.run([sys.executable, str(Path(__file__).with_name(script)), str(data),
-                            "--device", "0", *args], check=True)
+            publish(data, stage, **stats)
+            cmd = [sys.executable, str(Path(__file__).with_name(script)), str(data), "--device", "0", *args]
+            while True:
+                try:
+                    subprocess.run(cmd, check=True)
+                    break
+                except subprocess.CalledProcessError as exc:
+                    if stage != "training" or exc.returncode != 42:
+                        raise
+                    index = cmd.index("--batch") + 1
+                    if int(cmd[index]) <= 1:
+                        raise
+                    cmd[index] = str(int(cmd[index]) // 2)
+                    print("Retrying in a fresh process with batch", cmd[index], flush=True)
         except (subprocess.CalledProcessError, OSError) as exc:
             if stage == "training" and isinstance(exc, subprocess.CalledProcessError) and exc.returncode == 3:
                 failed.pop(script, None)   # waiting for data breaks the failure streak
@@ -65,32 +85,39 @@ def cycle(data):
                 save()
                 record(stage, "waiting_for_labels")
                 return "waiting"
-            record(stage, "failed", round(time.monotonic()-start))
+            exhausted = stage == "training" and isinstance(exc, subprocess.CalledProcessError) and exc.returncode == 42
+            record(stage, "out_of_memory" if exhausted else "failed", round(time.monotonic()-start))
             done["failed"] = {**failed, script: {"at": time.time(), "times": (times if isinstance(times, int) else 0) + 1}}
             save()
             raise
         record(stage, "ok", round(time.monotonic()-start))
         done[script] = names
+        if script == "analyze.py":
+            done["classes"] = 2
         done.pop("waiting_for_labels", None)
         failed.pop(script, None)
         done["failed"] = failed
         save()
         return "ok"
 
-    if names and names != done.get("analyze.py"):
+    if free < 1024:
+        record("training", "low_disk")
+        print("Less than 1 GiB free. Review old candidates before training.", flush=True)
+        return
+    if names and (names != done.get("analyze.py") or done.get("classes", 2) != 2):
         if run("analyze.py", "--quiet") != "ok":
             # (analysis is waiting out its failures: training checks the same pictures with the
             # same GPU, so it waits too - until an analysis of the current pictures has worked)
             print("Training waits for the analysis to work again", flush=True)
             record("training", "waiting_for_analysis")
             return
-    fresh = len(set(names).difference(done.get("train.py", [])))
+    fresh = stats["fresh"]
     print(f"{len(names)} lit pictures, {fresh} new since training", flush=True)
     if names == done.get("waiting_for_labels"):
         record("training", "waiting_for_labels")
     elif len(names) >= 200 and fresh >= 50:
         output = data / "candidates" / str(time.time_ns())
-        run("train.py", "--epochs", "10", "--batch", "4", "--output", str(output))
+        run("train.py", "--epochs", "10", "--batch", "4", "--prioritize", "--output", str(output))
     else:
         record("training", "waiting_for_dataset" if len(names) < 200 else "waiting_for_batch")
 

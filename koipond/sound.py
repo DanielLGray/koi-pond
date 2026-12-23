@@ -81,8 +81,21 @@ class Sound:
         self.level = self.last = self.clips = 0
         self.music = {}
         self.effects = {}
-        if config["enabled"]:
+        self.configure(config)
+        if config["microphone"]:
             try:
+                import sounddevice
+                self.mic = sounddevice.InputStream(channels=1, blocksize=1024, callback=self.measure)
+                self.mic.start()
+            except Exception as exc:
+                logging.warning("Microphone unavailable: %s", exc)
+
+    def configure(self, config):
+        self.volume = config.get("volume", 100)/100 if config["enabled"] else 0
+        self.sensitivity = config.get("sensitivity", 100)/100
+        if config["enabled"] and not self.music:
+            try:
+                self.scene = None
                 pygame.mixer.init(22050, -16, 2, 512, allowedchanges=0)
                 t = np.arange(22050*8)/22050
                 noise = np.random.default_rng().normal(0, .13, len(t))
@@ -104,17 +117,12 @@ class Sound:
                 _active = self
             except pygame.error as exc:
                 logging.warning("Audio unavailable: %s", exc)
-        if config["microphone"]:
-            try:
-                import sounddevice
-                self.mic = sounddevice.InputStream(channels=1, blocksize=1024, callback=self.measure)
-                self.mic.start()
-            except Exception as exc:
-                logging.warning("Microphone unavailable: %s", exc)
+        for sample in (*self.music.values(), *self.effects.values()):
+            sample.set_volume(self.volume)
 
     def measure(self, data, frames, timestamp, status):
         self.clips += int(np.abs(data).max() >= .99)
-        self.level = min(1., float(np.sqrt(np.mean(data**2)))*12)
+        self.level = min(1., float(np.sqrt(np.mean(data**2)))*12*self.sensitivity)
         self.last = time.monotonic()
 
     def update(self, name):

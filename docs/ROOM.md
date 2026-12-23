@@ -18,9 +18,34 @@ Install the same revision on the Pi and the Linux PC. The main pond works withou
 2. If you have a working map, save it first with `koi-pond profile save lounge-day`. Use a new name for each snapshot.
 3. Run `koi-pond calibrate --focus --color` with the projector on. Focus the projector first. During the 30-second checkerboard, gently turn the IMX500 focus ring with its lens tool. Watch the current score over SSH. Return to the sharpest position and clear the view. The camera measures 12 dots. The optional color step measures a neutral patch through the camera and reduces strong projector channels by at most 25%. This is approximate white balance. A plain calibration clears the correction.
 4. Run `koi-pond scene test`. Verify the ring at the center and four corners. For a constant error only, `koi-pond profile shift 8 -4` moves detections eight logical pixels right and four up at the saved resolution. This example is not a measurement of your room. If errors vary with position, recalibrate. A floor map cannot remove perspective error from a person's head above the floor.
-5. After a bump run calibration again, then `koi-pond profile compare lounge-day`. It compares nine sample positions and flags changes above 12 pixels. It cannot see physical drift without fresh calibration. Use `koi-pond profile list` and `koi-pond profile restore lounge-day` to roll back. Changes restart a running service. Automatic backups start with `before-`.
+5. After a bump run calibration again, then `koi-pond profile compare lounge-day`. It compares nine sample positions and flags changes above 12 pixels. Use the separate five-point check below to measure physical drift against the current map. Use `koi-pond profile list` and `koi-pond profile restore lounge-day` to roll back. Changes restart a running service. Automatic backups start with `before-`.
 
 Use `koi-pond projector` for an SSH shell or `koi-pond projector uptime` for one command. SSH, hostname resolution and a login must already work from the pond Pi. Set `KOI_PROJECTOR=pi@projector.local` if needed. No accounts or keys are created.
+
+### Check the floor without replacing the map
+
+Clear the floor and run `koi-pond verify`. Keep the camera unobstructed while the projector shows
+five dots. Run `koi-pond live` or open the dashboard. The error grid shows the top left, top right,
+center, bottom left and bottom right in logical pixels. Over 12 px triggers a drift warning.
+A missing dot makes the check incomplete. The check uses the AI Camera and discards its samples
+in memory. It needs a calibrated, running camera. Checks pause during studies and night hours.
+Movement, a scene change or a camera outage interrupts a check. Wait for any visitor or mouse ring
+to clear before trying again.
+
+Every six hours of uptime the pond also looks for an empty, resting floor for this check.
+Set `verify_idle_minutes = 0` under `[display]` to suppress the brief pattern.
+A uniformly displaced ring in the floor test can be corrected with the dashboard arrows.
+Each step moves the AI map four saved pixels and restarts the running service.
+For uneven errors use **Realign now** or `koi-pond align`, which restarts into calibration
+without waiting for the keyboard. For manual focus use `koi-pond setup` or Tab, F1, End.
+Color calibration also samples a 4 × 3 grid of projected light. On carpet, brighter regions are
+dimmed by up to 15% with smooth transitions. The regular camera brightness adaptation still runs.
+
+New calibrations store their orientation. Use the orientation command or dashboard to change it
+so the previous orientation is recorded even on an existing installation. Always verify afterwards.
+For older untagged snapshots or a different physical mount, realign. Recheck Brio, NoIR and radar
+maps separately. Use **Undo** or `koi-pond profile undo` to restore the latest automatic backup.
+Save a named profile before major changes.
 
 ## Automatic NVIDIA workflow
 
@@ -40,9 +65,48 @@ New lit picture names trigger cached YOLO11x analysis on GPU 0. The first run af
 
 Inspect `analysis/summary.txt`, `analysis/review/` and `candidates/<timestamp>/result.json` under the PC data folder. Compare validation F1 and manually check misses, shadows and toys. The comparison uses only held-out pictures from the current model. Check `pictures_compared` before interpreting a score. If there is no overlap, collect more pictures with that model. Each candidate keeps its own dataset links and weights. Monitor disk space and remove obsolete candidates. The teacher can be wrong and the validation split can change across runs. Use [the export and installation instructions](GPU.md) with that candidate's weights and YAML for IMX500 8-bit conversion. The timer never changes the live model.
 
+### Training progress and storage on the Linux PC
+
+Update both machines. Run the auto timer installation command again to enable dashboard updates.
+The service sends fixed progress fields over SSH to `koi-pond gpu-status` using the pond service
+account. No new port is needed. The dashboard clears stale reports after 15 minutes.
+The PC also keeps `gpu-progress.json` next to `gpu-health.log`. For an on-demand local run
+use `tools/gpu/nightly.sh pi@koipond.local auto`. Set `KOI_STATUS_HOST=pi@koipond.local`
+for that command if you want it to update the dashboard.
+
+During a candidate run, watch epoch, estimated time remaining and peak allocated and reserved
+PyTorch memory. These peaks cover the training process and differ from total card usage in
+`nvidia-smi`. A CUDA memory error during automatic student training retries in fresh processes
+with batches 4, 2 and 1. Other failures follow the normal retry delay. The training split
+can repeat up to 20% extra examples where the teacher and camera disagree about a person.
+The validation split stays untouched. Check the compared frame count and F1 scores before
+exporting any model. Manually reviewed five-class training remains a separate workflow.
+
+After each pull, automatic processing pauses below 1 GiB free. Copying and candidate retention
+can still fill the disk. Review older resume checkpoints with
+
+```sh
+python3 tools/gpu/storage.py ~/koi-pond-data/koipond --keep 3
+```
+
+Add `--apply` to delete only the listed older `last.pt` files. It preserves the newest three complete
+runs, folders containing a `KEEP` file, best weights, images and labels. Nothing is pruned automatically.
+
 ## Adult controls and play
 
 Run `ssh -L 8765:127.0.0.1:8765 pi@koipond.local 'koi-pond controls'` from the adult computer. Open the private URL printed in the terminal. Stop with Ctrl+C. Commands use the existing service permissions and require noninteractive sudo on the Pi for privileged changes. Keep the SSH tunnel private. Audio off mutes playback only. To disable the microphone set `microphone = false` in `[audio]` and restart.
+
+The dashboard runs on loopback and refreshes every two seconds. Use the same Pi account as the
+pond service. `koi-pond live` shows the same local readings. Top detection shows the highest
+confidence among accepted boxes. An empty reading can mean no accepted boxes. The privacy
+indicator reports automatic picture settings. **Stop study** ends study collection. If you enabled
+independent periodic snapshots in the configuration, disable those separately.
+
+Playback controls apply within about one second. Try `koi-pond volume 35`, `koi-pond audio off`
+or `koi-pond audio on`. A volume of zero stays silent after unmuting. With microphone input
+enabled, `koi-pond sensitivity 80` sets the response to 80% of the default. The range is 10–300%.
+`koi-pond clicks play` reserves left click for play. Restore scene changes with `koi-pond clicks next`.
+The toddler scenes always keep their left-click play actions.
 
 Hold the mouse wheel for 1.2 seconds, or left click, to change scenes (in the piano, right click plays a key; in the floor test, left click marks the spot instead). The shrinking bar shows the 15-second lock. Earlier requests are ignored, and `koi-pond scene` says so. Try `koi-pond scene space` and `koi-pond scene piano`. For toy spotlights add `"frisbee"`, `"sports ball"` and `"teddy bear"` to existing `camera.classes`. Recognition depends on the loaded model. Non-person detections show a label or class number.
 
@@ -98,6 +162,41 @@ The touch strip is the line at `--line` (default 0.9 of the way down the picture
 feet should produce two rings. Test it against shadows and the moving projection. A change
 of over 35 grey levels in the room's light pauses touches until it settles. It also reports the Pi's
 thermal throttling.
+
+### Keep optional cameras running
+
+First complete the map and test each helper in the foreground. Stop the foreground process.
+On the Pi 4, use the same Python interpreter that can import MediaPipe and OpenCV.
+
+```sh
+cd /opt/koi-pond
+python3 tools/floor_service.py brio --map ~/brio.npy --pose ~/pose_landmarker_lite.task --boot
+systemctl --user status koi-brio.service
+```
+
+For a low Brio dedicated to strip touches, replace the pose option with `--line 0.9`.
+For the future NoIR, copy both `floor_service.py` and `floor_input.py` to the same directory on the
+3A+, set up its map and confirm its SSH key works. Run on the 3A+ only
+
+```sh
+python3 floor_service.py noir --map ~/noir.npy --host pi@koipond.local --boot
+systemctl --user status koi-noir.service
+```
+
+The helpers retry eight seconds after an exit or lost connection. The optional `--boot` flag
+enables lingering for this user, so their user services start before login. Omit it to start
+at login. Use `python3 tools/floor_service.py brio --remove` or `python3 floor_service.py noir --remove`
+on the respective machine to remove the helper. Lingering remains enabled.
+
+Keep the floor clear for the first 60 frames. Strip mode learns a minimum width from background
+noise, ignoring pixels marked as shadows by OpenCV. Override with `--touch-width 8`, for example.
+Increase it if narrow reflections trigger touches. Set `smoothing` and `lead_ms` in `[sensors]`
+on the main Pi to adjust pose tracking. Start with 0.55 and 25. Set lead to zero to test overshoot.
+
+In `koi-pond scene test`, left click a spot on the actual touch strip, then step there within
+15 seconds. Right click to check a tracked foot instead. Stand on the mark within three seconds.
+The first available foot reading after that delay is compared with the mark. Repeat near both ends
+and the center. The displayed error includes how accurately the foot was placed.
 
 Use a different `--name` for each helper (1 to 24 characters, default brio or noir). Raw metrics
 include those names. Shared diagnostics omit them and flag a sensor type when any camera sending it

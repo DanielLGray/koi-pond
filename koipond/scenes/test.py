@@ -45,6 +45,8 @@ class TestPattern(Scene):
         self.people = []
         self.marks = []    # [x, y, label, age]: recent clicks and key presses
         self.bg = self._static()
+        self.target = None
+        self.error = None
 
     def _static(self):
         from ..ui import text
@@ -110,8 +112,15 @@ class TestPattern(Scene):
 
     def poke(self, x, y):
         self._mark(x, y, "TOUCH")
+        if self.target and not self.pose_target:
+            self.error = round(math.dist((x, y), self.target[:2]), 1)
+            self.say(f"Touch error {self.error:g} px", 4)
+            self.target = None
 
     def press(self, x, y, button):
+        if button in (1, 3):
+            self.target = x, y, self.now + 15
+            self.pose_target = button == 3
         self._mark(x, y, {1: "LEFT", 2: "MIDDLE", 3: "RIGHT"}.get(button, f"BUTTON {button}"))
 
     def scroll(self, x, y, dy):
@@ -127,6 +136,12 @@ class TestPattern(Scene):
         from ..people import median
 
         self.now = now
+        if self.target and now > self.target[2]:
+            self.target = None
+        if self.target and self.pose_target and now >= self.target[2] - 12 and getattr(self, "feet", []):
+            self.error = round(min(math.dist(pt, self.target[:2]) for pt in self.feet), 1)
+            self.say(f"Foot error {self.error:g} px", 4)
+            self.target = None
         self.people = []
         for p in people:
             label = ""
@@ -152,11 +167,20 @@ class TestPattern(Scene):
             pygame.draw.circle(surf, (255, 220, 60), (x, y), 4 * u)
             if label:
                 text(surf, label, (x, y - r - 16 * u), int(24 * u), (255, 220, 60))
+        if self.target:
+            x, y, _ = self.target
+            pygame.draw.circle(surf, (255, 200, 30), (x, y), int(24*u), 4)
+            text(surf, "Stand here" if self.pose_target else "Step here", (x, y-38*u), 26)
         for x, y, label, age in self.marks:
             k = 1.0 - age / 2.0
             col = (int(120 * k + 40), int(230 * k + 20), int(255 * k))
             pygame.draw.circle(surf, col, (x, y), (10 + 30 * age) * u, lw(self, 2))
             text(surf, label, (x, y + 26 * u), int(22 * u), col)
+
+    def gauges(self):
+        # One observation per step, even if the test pattern stays up for hours.
+        error, self.error = self.error, None
+        return {"touch_error_px": error} if error is not None else {}
 
     def state(self):
         return {"people": [[round(x), round(y), label] for x, y, _, label in self.people]}

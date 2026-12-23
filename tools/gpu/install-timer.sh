@@ -70,6 +70,7 @@ Description=Copy the koi pond's logs from $host and check them on the GPU
 
 [Service]
 Type=oneshot
+Environment=KOI_STATUS_HOST=$host
 ExecStart="$here/nightly.sh" "$host" $mode
 Nice=10
 TimeoutStartSec=6h
@@ -88,7 +89,7 @@ systemctl --user daemon-reload
 systemctl --user enable --now "$name.timer"
 systemctl --user restart "$name.timer"
 me=${USER:-$(id -un)}
-if ! loginctl show-user "$me" -p Linger 2>/dev/null | grep -q yes; then
+if [[ "$(loginctl show-user "$me" -p Linger --value 2>/dev/null || true)" != yes ]]; then
   loginctl enable-linger "$me" 2>/dev/null || sudo loginctl enable-linger "$me"
 fi
 echo

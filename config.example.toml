@@ -20,6 +20,7 @@ playlist = []         # e.g. ["koi", "bubbles", "trains", "race", "bowling"] to 
 rotate_minutes = 0.0  # minutes per scene when rotating (0 = stay put)
 
 [display]
+verify_idle_minutes = 360  # check five targets when resting and empty. 0 disables scheduled checks
 profile = "auto"     # auto-detects the Pi. Its defaults for the commented-out lines below:
                      #   pi4 (Pi 4 / 400): 1280x720, 60 fps, antialias on, camera in its own process at 30 fps
                      #   pi3 (Pi 3A+ etc): 960x540, 30 fps, antialias off, camera thread at 15 fps
@@ -98,6 +99,7 @@ kid_proof = true
 # Mouse: the pointer joins in like a person on the floor. Left/right click and the wheel do
 # something in each scene; hold the wheel down for a second for the next scene.
 mouse = true
+click_next = true         # false reserves left click for play. Hold the wheel to switch
 mouse_rotate = 0          # 0, 90, 180 or 270 if moving the mouse "up" goes the wrong way on the floor
 mouse_speed = 1.0         # 0.5 = slower pointer
 cursor = true             # draw a ring where the mouse points
@@ -153,9 +155,13 @@ max_mb = 0              # keep the whole log folder under this size; 0 = 2% of t
 
 [audio]
 enabled = true
+volume = 100           # playback percent. koi-pond volume 40
 microphone = false
+sensitivity = 100      # microphone percent, from 10 to 300
 
 [sensors]
+smoothing = 0.55       # higher gives new observations more weight, up to 1
+lead_ms = 25           # bounded motion prediction for hands and feet, 0 disables it
 enabled = false  # loopback sensor events (see docs/ROOM.md)
 
 # Radar, light sensor and smart plug: see "Radar, light sensor and smart plug" in docs/ROOM.md.

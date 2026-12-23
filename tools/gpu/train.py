@@ -28,6 +28,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import analyze  # noqa: E402
+from progress import Training, publish
 
 NAMES = ["-"] * 88
 NAMES[0], NAMES[16], NAMES[17], NAMES[36] = "person", "cat", "dog", "sports ball"
@@ -35,7 +36,7 @@ NAMES[33], NAMES[87] = "frisbee", "teddy bear"
 SURE, UNSURE = 0.5, 0.25     # teacher confidence: a label / too unsure to call either way
 
 
-def build_dataset(pictures, cache, root, seed=1, require_people=False):
+def build_dataset(pictures, cache, root, seed=1, require_people=False, prioritize=False):
     """images/{train,val} (links to the pictures) + labels/{train,val} in YOLO format.
     Validation = whole hours of pictures held back (neighbouring pictures look alike, so a random
     split would flatter the model). Pictures with a box the teacher isn't sure about are left out:
@@ -57,6 +58,7 @@ def build_dataset(pictures, cache, root, seed=1, require_people=False):
     val = set(rnd.sample(keys, max(1, len(keys) // 6))) if len(keys) > 1 else set()
     counts = defaultdict(int)
     planned = []
+    hard = []
     for k in keys:
         split = "val" if k in val else "train"
         for e, p in groups[k]:
@@ -76,6 +78,11 @@ def build_dataset(pictures, cache, root, seed=1, require_people=False):
                     w, h = (x2 - x1) / analyze.CAM_W, (y2 - y1) / analyze.CAM_H
                     lines.append(f"{cls} {cx:.5f} {cy:.5f} {w:.5f} {h:.5f}")
             planned.append((split, p, lines))
+            if prioritize and split == "train":
+                # Only oversample the training side. A teacher disagreement is not ground truth.
+                _, fp, fn = analyze.match(e["det"], boxes, 0, .4, SURE)
+                if fp or fn:
+                    hard.append((p, lines))
             counts[split] += 1
             counts[f"{split}_people"] += sum(1 for ln in lines if ln.startswith("0 "))
     if require_people and not (counts["train_people"] and counts["val_people"]):
@@ -90,6 +97,13 @@ def build_dataset(pictures, cache, root, seed=1, require_people=False):
         img = root / "images" / split / p.name
         img.symlink_to(p.resolve())
         (root / "labels" / split / (p.stem + ".txt")).write_text("\n".join(lines) + ("\n" if lines else ""))
+    # Bound the extra work. Never replicate a validation example.
+    rnd.shuffle(hard)
+    hard = hard[:counts["train"] // 5]
+    counts["priority_examples"] = len(hard)
+    for p, lines in hard:
+        (root / "images/train" / ("extra-" + p.name)).symlink_to(p.resolve())
+        (root / "labels/train" / ("extra-" + p.stem + ".txt")).write_text("\n".join(lines))
     yaml = root / "data.yaml"
     yaml.write_text("path: " + str(root.resolve()) + "\ntrain: images/train\nval: images/val\nnames:\n"
                     + "".join(f"  {i}: '{n}'\n" for i, n in enumerate(NAMES)))
@@ -116,6 +130,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("data", help="the folder pull.sh copies into, e.g. ~/koi-pond-data/koipond")
     ap.add_argument("--output", type=Path)
+    ap.add_argument("--prioritize", action="store_true")
     ap.add_argument("--epochs", type=int, default=60)
     ap.add_argument("--batch", type=int, default=16)
     ap.add_argument("--teacher", default="yolo11x.pt")
@@ -146,7 +161,7 @@ def main(argv=None):
     output = a.output.resolve() if a.output else data / "train"
     # Validate before publishing any candidate or replacing the previous manual dataset.
     root = output / "dataset"
-    yaml, counts = build_dataset(pictures, cache, root, require_people=True)
+    yaml, counts = build_dataset(pictures, cache, root, require_people=True, prioritize=a.prioritize)
     if yaml is None:
         print("Need confident person labels in both training and validation. Collect more examples.")
         return 3
@@ -162,8 +177,21 @@ def main(argv=None):
         student = YOLO("yolo11n.pt")
     finally:
         os.chdir(here)
-    student.train(data=str(yaml), epochs=a.epochs, imgsz=640, batch=a.batch, device=a.device,
-                  project=str(output), name="run", exist_ok=True, plots=False, verbose=False)
+    progress = Training(data, a.epochs, a.batch)
+    if hasattr(student, "add_callback"):
+        student.add_callback("on_fit_epoch_end", progress.epoch)
+    try:
+        student.train(data=str(yaml), epochs=a.epochs, imgsz=640, batch=a.batch, device=a.device,
+                      project=str(output), name="run", exist_ok=True, plots=False, verbose=False)
+    except RuntimeError as exc:
+        message = str(exc).lower()
+        oom = "cuda" in message and "out of memory" in message
+        publish(data, "out_of_memory" if oom else "failed", batch=a.batch, **progress.memory())
+        if oom:
+            print("CUDA out of memory during training", file=sys.stderr)
+            return 42
+        raise
+    publish(data, "validating", batch=a.batch, **progress.memory())
     best = output / "run" / "weights" / "best.pt"
     model = YOLO(str(best))
 
@@ -179,7 +207,10 @@ def main(argv=None):
     new_best = analyze.best_threshold(new_rows, 0.05)
     report = {"pictures_held_back": len(val_names), "pictures_compared": len(held), "camera_now": cam_best, "new_model": new_best,
               "weights": str(best), "data_yaml": str(yaml), "teacher_models": str(teacher_models), **counts}
+    report.update(batch=a.batch, **progress.memory())
     (output / "result.json").write_text(json.dumps(report, indent=2))
+    publish(data, "ready", compared=len(held), camera_f1=(cam_best or {}).get("f1"),
+            candidate_f1=(new_best or {}).get("f1"), batch=a.batch, **progress.peak)
     print()
     if not held:
         print("No validation pictures from the current camera model. Cannot compare models yet.")

@@ -14,6 +14,7 @@ WorkingDirectory=/opt/koi-pond
 Environment=PYTHONUNBUFFERED=1
 Environment=KOI_CONFIG=/etc/koi-pond/config.toml
 StateDirectory=koi-pond
+RuntimeDirectory=koi-pond
 ExecStart=/usr/bin/python3 -m koipond run
 # Kid-proof keyboard: the pond switches the text console's keyboard off while it runs (so mashed
 # keys can't reach the login prompt, Ctrl+Alt+Del or Alt+F-keys), and this puts it back.

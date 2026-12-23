@@ -11,10 +11,11 @@ from pathlib import Path
 from . import __version__, stats
 
 EVENTS = ("camera_stall", "camera_process_exit", "no_display", "previous_session_unclean")
+REPORT_EVENTS = (*EVENTS, "calibration_failed", "setup_failed", "alignment_check_failed", "clock_sync_unconfirmed")
 SENSORS = ("touch", "hand", "foot", "shake", "noir")
 GPU_STAGES = ("pull", "analysis", "training", "cycle")
 GPU_STATES = ("waiting_for_labels", "waiting_for_dataset", "waiting_for_batch", "missing_environment",
-              "retry_delayed", "waiting_for_analysis")
+              "retry_delayed", "waiting_for_analysis", "low_disk", "out_of_memory")
 
 
 def number(value, ceiling=1000000):
@@ -38,8 +39,14 @@ def summarize(records):
     for stream, row in records:
         kind = row.get("type")
         if stream == "events":
+            if kind == "alignment":
+                sample("alignment_max_px", row.get("max_px"), 8192)
+                if row.get("state") in ("drift", "incomplete"):
+                    flags["alignment_check_failed"] += 1
             if kind in EVENTS:
                 flags[kind] += 1
+            if kind == "setup" and row.get("ok") is False and not row.get("skipped"):
+                flags["setup_failed"] += 1
             if kind == "calibration" and row.get("ok") is False:
                 flags["calibration_failed"] += 1
             if kind == "session_start" and row.get("clock_synced") is False:
@@ -51,6 +58,7 @@ def summarize(records):
         if type(row.get("mapping_loaded")) is bool:
             mapping = row["mapping_loaded"]
         sys = table(row.get("sys"))
+        sample("touch_error_px", table(table(row.get("gauges")).get("touch_error_px")).get("max"), 8192)
         sample("temperature_c", sys.get("temp_c"), 130)
         sample("cpu_percent", sys.get("sys_cpu_pct"), 100)
         sample("available_ram_mb", sys.get("mem_avail_mb"), 1048576)
@@ -107,6 +115,7 @@ def summarize(records):
             recent = number(silence, 3)
             if info.get("timed") is True or recent:
                 sample(name + "_to_present_ms", info.get("present_ms"), 5000)
+                sample(name + "_to_present_p95_ms", info.get("present_p95_ms"), 5000)
             if not recent:
                 if name != "shake" and number(silence) and silence > 3:
                     sensor_flags.add(name + "_silent")
@@ -160,6 +169,10 @@ def summarize(records):
         checks.append("Check the camera helper, USB connection, SSH relay and clock sync.")
     if any(k.endswith("_throttled") for k in flags):
         checks.append("Check cooling and power on the camera Pi.")
+    if flags["setup_failed"] or flags["calibration_failed"]:
+        checks.append("Setup or calibration failed. Check focus, floor clearance and camera coverage.")
+    if flags["alignment_check_failed"]:
+        checks.append("Clear the floor, run koi-pond verify and realign if drift persists.")
     if mapping is False:
         checks.append("The last mapping was a rough fallback. Recalibrate with the floor clear.")
     if flags["microphone_clipping_seen"]:
@@ -167,9 +180,8 @@ def summarize(records):
     if flags["log_dropped"] or flags["log_write_errors"]:
         checks.append("Check storage space, SD card health and logging rate.")
     return dict(last_mapping_loaded=mapping, metric_windows=windows, full_speed_windows=active, measurements=measures,
-                flagged_windows={k: v for k, v in flags.items() if k not in EVENTS and
-                                 k not in ("calibration_failed", "clock_sync_unconfirmed")},
-                events={k: flags[k] for k in (*EVENTS, "calibration_failed", "clock_sync_unconfirmed") if flags[k]},
+                flagged_windows={k: v for k, v in flags.items() if k not in REPORT_EVENTS},
+                events={k: flags[k] for k in REPORT_EVENTS if flags[k]},
                 suggested_checks=checks)
 
 
@@ -222,7 +234,15 @@ def gpu_health(folder):
             result["gpu0_now"] = dict(zip(("temp_c", "busy_percent", "vram_used_mib", "vram_total_mib"), values))
     except (ValueError, OSError, subprocess.SubprocessError):
         pass
+    from .live import gpu_fields, read
+    progress = gpu_fields(read(folder / "gpu-progress.json", 86400))
+    if progress:
+        result["training_status"] = progress
     checks = []
+    if last.get("training") == "out_of_memory":
+        checks.append("CUDA ran out of memory even at batch size one. Check other GPU jobs and peak usage.")
+    if last.get("training") == "low_disk":
+        checks.append("Free space on the training PC. Review archived candidates.")
     if not counts:
         checks.append("No recent job records. Confirm the timer is installed and the data folder is correct.")
     if last.get("pull") == "failed":

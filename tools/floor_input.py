@@ -87,6 +87,7 @@ def open_capture(spec):
         cap = cv2.VideoCapture(int(spec) if spec.isdigit() else spec)
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, SIZE[0])
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, SIZE[1])
+    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)  # best effort, avoid stale USB frames
     if not cap.isOpened():
         raise SystemExit(f"Couldn't open the camera {node}")
     return cap
@@ -260,16 +261,25 @@ def has_screen():
 
 
 # ------------------------------------------------------------------ running
-def strip_contacts(mask, row, previous):
+def strip_contacts(mask, row, previous, min_width=6):
     """Find separate feet along the strip. A moving foot keeps its contact across frames."""
     columns = mask[max(0, row-4):row+5].sum(axis=0) >= 5
     if columns.sum() >= mask.shape[1] * .45:   # broad background change (a flash of light)
         return [], previous   # (keep who was already down: they aren't new touches when it passes)
     edges = np.flatnonzero(np.diff(columns, prepend=False, append=False))
-    runs = [(int(a), int(b)) for a, b in edges.reshape(-1, 2) if b - a >= 6]
+    runs = [(int(a), int(b)) for a, b in edges.reshape(-1, 2) if b - a >= min_width]
     new = [((a+b-1)/2, row) for a, b in runs
            if not any(a <= end + 6 and b >= start - 6 for start, end in previous)]
     return new[:6], runs
+
+
+def noise_width(mask, row):
+    """Longest narrow false contact on a clear floor. Ignore whole-scene changes."""
+    columns = mask[max(0, row-4):row+5].sum(axis=0) >= 5
+    if columns.mean() > .2:
+        return 0
+    edges = np.flatnonzero(np.diff(columns, prepend=False, append=False))
+    return max([0] + [int(b-a) for a, b in edges.reshape(-1, 2)])
 
 
 def run():
@@ -294,6 +304,8 @@ def run():
     last = time.time()
     warm = []       # the first 60 frames (2-3 s): the background model settles, and the room's light
     active = []
+    widths = []
+    min_width = args.touch_width
     frames = 0
     throttled = False
     src = args.name or ("noir" if args.noir else "brio" if args.camera == "brio" else "camera")
@@ -304,9 +316,17 @@ def run():
         h, w = frame.shape[:2]
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         light = float(gray.mean())
-        mask = bg.apply(gray) == 255
+        # MOG2's 127 is a shadow. Reject it and remove isolated foreground specks.
+        if args.line > 0:
+            row = min(h - 1, int(h * args.line))
+            mask = cv2.medianBlur(bg.apply(gray), 3) == 255
         if len(warm) < 60:
             warm.append(light)
+            if args.line > 0 and not args.touch_width and len(warm) >= 20:
+                widths.append(noise_width(mask, row))
+                if len(warm) == 60:
+                    min_width = int(np.clip(np.percentile(widths, 95)+2, 6, 18))
+                    print(f"Clear-floor touch width: {min_width} px", file=sys.stderr)
             continue
         drift = abs(light - np.median(warm)) > 35
         if stamp-last >= 3:
@@ -335,8 +355,7 @@ def run():
             send("noir", [])
         if args.line > 0:
             # A low side view with the floor at the configured scan line.
-            row = min(h - 1, int(h * args.line))
-            touches, active = ([], []) if drift else strip_contacts(mask, row, active)
+            touches, active = ([], active) if drift else strip_contacts(mask, row, active, min_width)
             send("touch", touches)
             if args.capture and touches and saved < 100:
                 # Preserve coarse shape and contact pixels without retaining the image.
@@ -380,6 +399,8 @@ if __name__ == "__main__":
     parser.add_argument("--name", type=source_name, help="camera name in the pond's health log (default: noir/brio/camera)")
     parser.add_argument("--line", type=line_height, default=.9,
                         help="the touch strip's height in the picture (0..1); 0 = no touch strip (pose only)")
+    parser.add_argument("--touch-width", type=int, default=0, choices=range(0, 65), metavar="PIXELS",
+                        help="minimum contact width, 1-64 pixels, 0 learns noise on an empty floor at start")
     parser.add_argument("--map", default="floor.npy")
     parser.add_argument("--setup", action="store_true", help="tap the floor test's four corners")
     parser.add_argument("--web", action="store_true", help="set up from a phone even if there's a screen")

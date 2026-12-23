@@ -64,8 +64,9 @@ the wait). While that bar is showing, left click does what the table says. In `p
 plays the key under the pointer. In the floor test and the toddler scenes, left click always plays
 instead (marks the spot, pops, bonks, paints...).
 
-Hold the **wheel button** for a second to move to the next scene (at most every 5 seconds; set
-`input.mouse_next_scene = false` if small hands keep finding it). Pair a Bluetooth mouse with
+Use `koi-pond clicks play` to reserve left click for playing, or `koi-pond clicks next` to restore
+the default. Hold the **wheel button** for 1.2 seconds to advance the playlist. The same 15-second
+limit applies to all controls. Set `input.mouse_next_scene = false` to disable wheel switching. Pair a Bluetooth mouse with
 `koi-pond pair-mouse` (put it in pairing mode first). If moving the mouse "up" goes the wrong way on
 the floor, set `input.mouse_rotate` to 90, 180 or 270. Check it with `koi-pond scene test`, where each
 click shows where it lands.
@@ -284,6 +285,13 @@ settings too, and only runs apt if a package is missing.
 | `koi-pond weather [place]` | Check the badge's weather, and where it thinks you are. |
 | `koi-pond status` / `logs` | Is it running? Follow the log. |
 | `koi-pond calibrate` | Line up the camera with the projection. |
+| `koi-pond verify` | Measure drift at five points without replacing the map. |
+| `koi-pond align` | Restart into geometry and color calibration. Clear the floor first. |
+| `koi-pond profile undo` | Restore the previous automatic backup and restart a running pond. |
+| `koi-pond live` | Current local dashboard readings, including training when available. |
+| `koi-pond controls` | [Private dashboard over SSH](docs/ROOM.md#adult-controls-and-play). |
+| `koi-pond volume 50` | Set playback volume to 50% during play. |
+| `koi-pond sensitivity 80` | Set microphone sensitivity to 80% if enabled. |
 | `koi-pond preview` | Run in the foreground with detection circles and fps drawn on the floor. |
 | `koi-pond demo [scene]` | Pretend visitors, no camera. Good for checking the projector. |
 | `koi-pond test-camera` | Print detections in the terminal while you walk under the camera. |
@@ -381,7 +389,9 @@ every 5 minutes whether or not it sees anyone (that's how a check finds people i
 they show your room and whoever is in it. The GPU workflow copies them to the PC. The report archive includes them only with
 `--with-images`.
 
-It switches itself off at the end. A study may use up to 10% of the SD card (about 12 GB on a
+At expiry the camera stops study captures immediately. The service restarts to return to ordinary
+logging. Explicit snapshots and independently configured periodic capture remain separate settings.
+A study may use up to 10% of the SD card (about 12 GB on a
 128 GB card). That room stays reserved for 30 days afterwards, so the data is still there when
 you make the report. The report covers the whole study. If that's more than 25 MB, detections
 and pictures are thinned out evenly to fit, and `README.txt` inside says so. `--max-mb` changes

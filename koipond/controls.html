@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Koi Pond · Room controls</title>
+<style>
+*{box-sizing:border-box}body{background:#eef3ed;color:#133831;font:16px/1.45 system-ui,sans-serif;margin:0}
+main{max-width:1024px;margin:auto;padding:24px}header,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{font-weight:750;margin-bottom:22px}header svg{vertical-align:middle;margin-right:8px}
+h1,h2,p{margin:0}h1{font-size:clamp(32px,6vw,52px);letter-spacing:-2px;line-height:1.2}h2{font-size:19px;margin-bottom:12px}
+section{padding:22px;background:#fff;border:1px solid #d9e4de;border-radius:18px;min-width:0}
+.hero{background:#103f3b;color:white;border:none;position:relative;overflow:hidden}
+.hero svg{position:absolute;right:0;top:0;opacity:.34;height:100%;pointer-events:none}
+.hero .row{position:relative}.hero small{color:#b6d7cb}.hero button{background:#c0f2ce}
+small,.muted{display:block;font-size:14px;color:#507168}small{margin:4px 0 10px}
+#privacy{padding:6px 12px;border-radius:22px;background:#dee8e1;font-size:14px}
+#privacy.active{background:#ffdeb0;color:#702b10}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:14px}
+.wide{grid-column:1/-1}.buttons{display:flex;gap:8px;flex-wrap:wrap}.buttons+h2{margin-top:22px}
+button{border:none;background:#edf3ee;color:#154840;padding:11px 16px;min-height:44px;cursor:pointer;border-radius:10px;font:inherit;font-weight:650}
+button:hover,button[aria-pressed=true]{background:#175f51;color:white}button:disabled{opacity:.55;cursor:wait}button[aria-pressed=true]:disabled{opacity:1;cursor:default}
+button:focus-visible{outline:3px solid #e6903c;outline-offset:2px}
+#message:not(:empty){margin:14px 0;padding:10px 14px;border-radius:10px;background:#fff1d9;overflow-wrap:anywhere}
+dl{display:grid;grid-template-columns:1fr auto;gap:9px;margin:0}dt{color:#507168}dd{margin:0;font-weight:650;text-align:right}
+#map{height:148px;display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(3,1fr);background:#edf3ee;border-radius:12px;margin:12px 0;align-items:center;text-align:center;font-weight:700}
+#map span:nth-child(2){grid-area:1/3}#map span:nth-child(3){grid-area:2/2}
+#map span:nth-child(4){grid-area:3/1}#map span:nth-child(5){grid-area:3/3}.bad{color:#983712}
+progress{width:100%;height:9px;accent-color:#53c398}label{display:block;margin:14px 0}
+input{width:100%;accent-color:#17644b}output{float:right;font-weight:bold}
+@media(max-width:680px){main{padding:14px}.grid{grid-template-columns:1fr}section{padding:17px}.hero svg{right:-22%}button{padding:10px 13px}}
+</style></head><body>
+<main>
+<header><div><svg width="34" height="32" viewBox="0 0 34 32" aria-hidden="true"><circle cx="16" cy="16" r="16" fill="#155448"/><path d="M5 16Q15 4 23 15L29 10Q26 16 29 22L22 17Q15 26 5 16" fill="#ffc289"/><circle cx="11" cy="15" r="1.5" fill="#123b37"/></svg>Koi Pond</div><span id="privacy">Connecting…</span></header>
+<form method="post"><input type="hidden" name="key" value="@TOKEN@">
+<section class="hero"><svg viewBox="0 0 320 185" aria-hidden="true"><g fill="none" stroke="#96d9bb" stroke-width="1.2"><ellipse cx="215" cy="90" rx="50" ry="26"/><ellipse cx="215" cy="90" rx="85" ry="46"/><ellipse cx="215" cy="90" rx="125" ry="66"/><ellipse cx="215" cy="90" rx="163" ry="86"/></g></svg>
+<div class="row"><div><small id="connection">Room status</small><h1 id="scene">Koi Pond</h1><small id="cooldown"></small></div>
+<button name="action" value="scene next">Next scene →</button></div><progress id="lock" max="15" hidden></progress></section>
+<p id="message" role="status">@MESSAGE@</p>
+<div class="grid">
+<section class="wide"><h2>Choose a scene</h2><div class="buttons">@SCENES@</div></section>
+<section><h2>Projection</h2><dl id="room"></dl><p class="muted" id="helpers"></p><br>@PROJECTION@</section>
+<section><h2>Floor alignment</h2><p id="alignment" class="muted"></p><div id="map" aria-label="Alignment error at five floor targets"></div>
+@ALIGN@<small>Clear the floor and stop any study before checking. Arrows shift the AI map by four saved pixels and restart the pond.</small>@ARROWS@</section>
+<section><h2>Sound</h2>@SOUND@
+<label>Playback volume <output id="volumeOut"></output><input name="volume" type="range" min="0" max="100" step="1"></label>
+<label>Microphone sensitivity <output id="sensitivityOut"></output><input name="sensitivity" type="range" min="10" max="300" step="1"></label>
+<small id="mic"></small><small>Muting playback leaves the microphone setting unchanged.</small>
+<h2>Left click</h2>@CLICKS@</section>
+<section><h2>Linux training PC</h2><p id="stage" class="muted"></p><progress id="training" hidden></progress><dl id="gpu"></dl>
+<small>New candidates stay on the PC for review.</small><h2>Privacy and support</h2>@PRIVACY@</section>
+<section class="wide"><h2>Room settings</h2>@SETTINGS@</section>
+</div></form></main>
+<script nonce="@NONCE@">
+const $=id=>document.getElementById(id), form=document.querySelector('form');
+const label=(id,value)=>$(id).textContent=value;
+const number=(n,unit='')=>typeof n==='number'?n+unit:'—';
+function rows(id,items){
+ const dl=$(id);dl.replaceChildren();
+ for(const [key,val] of items){const a=document.createElement('dt'),b=document.createElement('dd');a.textContent=key;b.textContent=val;dl.append(a,b)}
+}
+function draw(data){
+ const p=data.pond,g=data.gpu,online=!!p.scene,seconds=Math.ceil(p.cooldown||0);
+ label('connection',online?'Projector · '+p.rest+' · '+p.mode+' mode':'Waiting for the pond service');
+ const current=Array.from(form.querySelectorAll('button')).find(b=>b.value==='scene '+p.scene);
+ label('scene',current?.textContent||'Koi Pond');
+ label('privacy',!online?'Capture status unknown':p.pictures?'Picture capture enabled':p.study?'Study active · no automatic pictures':'Automatic pictures off');
+ $('privacy').classList.toggle('active',!!(p.pictures||p.study));
+ label('cooldown',seconds?'Next change in '+seconds+' s':online?'Ready to change scene':'');
+ $('lock').hidden=!seconds;$('lock').value=seconds;
+ const selected=['scene '+p.scene,'mode '+p.mode,'audio '+(p.audio?'on':'off'),'clicks '+(p.click_next?'next':'play')];
+ for(const b of form.querySelectorAll('button')){
+   b.setAttribute('aria-pressed',online&&selected.includes(b.value)?'true':'false');
+   if(b.value.startsWith('scene '))b.disabled=seconds>0||b===current;
+ }
+ rows('room',[['Rendering',number(p.fps,' fps')],['Pi temperature',number(p.temperature,' °C')],['Camera',p.camera||'—'],
+ ['Inference',number(p.inference_hz,' Hz')],['Top detection',p.confidence==null?'—':Math.round(p.confidence*100)+'%'],
+ ['Dropped frames (est.)',number(p.drops)],['Room light',number(p.lux,' lux')],['Projector power',number(p.watts,' W')]]);
+ label('helpers',Object.entries(p.helpers||{}).map(([k,v])=>k+' '+v).join(' · '));
+ label('alignment',!online?'Offline':!p.calibrated?'Calibration needed':p.alignment.state==='drift'?'Drift detected · realign the floor':p.alignment.state+' · error in pixels');
+ $('map').replaceChildren();
+ for(let i=0;i<5;i++){const el=document.createElement('span'),e=p.alignment?.errors_px?.[i];el.textContent=number(e,' px');if(e>12)el.className='bad';$('map').append(el)}
+ label('mic',p.mic?'Microphone active':'No microphone readings');
+ for(const k of ['volume','sensitivity']){const r=form.elements[k];r.disabled=!online;if(online&&document.activeElement!==r){r.value=p[k];label(k+'Out',p[k]+'%')}}
+ label('stage',g.stage?g.stage.replaceAll('_',' '):'No recent report from the PC');
+ $('training').hidden=!(g.epochs&&g.stage==='training');$('training').max=g.epochs||1;$('training').value=g.epoch||0;
+ rows('gpu',[['Epoch',g.epochs?g.epoch+' / '+g.epochs:'—'],['Time remaining',g.eta_s==null?'—':Math.ceil(g.eta_s/60)+' min'],
+ ['Batch size',number(g.batch)],['Peak VRAM reserved',number(g.peak_reserved_mib,' MiB')],['Peak VRAM allocated',number(g.peak_allocated_mib,' MiB')],
+ ['New / eligible',g.eligible==null?'—':g.fresh+' / '+g.eligible],['Disk free',number(g.free_mib,' MiB')],['Saved candidates',number(g.candidates)],['Camera / candidate F1',number(g.camera_f1)+' / '+number(g.candidate_f1)],['Compared frames',number(g.compared)]]);
+}
+async function refresh(){try{const r=await fetch(location.pathname+'/status',{cache:'no-store'});if(!r.ok)throw Error();draw(await r.json())}catch{draw({pond:{},gpu:{}})}}
+async function command(action){
+ label('message','Applying change…');
+ try{const r=await fetch(location.pathname,{method:'POST',body:new URLSearchParams({key:form.elements.key.value,action})});
+ if(!r.ok)throw Error();const doc=new DOMParser().parseFromString(await r.text(),'text/html');label('message',doc.getElementById('message').textContent);await refresh()}
+ catch{label('message','Connection lost. Check the SSH tunnel.')}
+}
+form.onsubmit=e=>{const a=e.submitter?.value;if(a==='diagnostics')return;e.preventDefault();if(!a)return;
+ if(['align','profile undo','orientation normal','orientation inverted'].includes(a)&&!confirm('This restarts the pond. Is the floor clear?'))return;
+ command(a)};
+for(const k of ['volume','sensitivity']){const r=form.elements[k];r.oninput=()=>label(k+'Out',r.value+'%');r.onchange=()=>{r.blur();command(k+' '+r.value)}}
+refresh();setInterval(refresh,2000);
+</script></body></html>

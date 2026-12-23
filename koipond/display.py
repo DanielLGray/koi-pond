@@ -117,7 +117,13 @@ class Display:
 
     def present(self):
         pg = self.pg
-        if self.canvas is not self.screen:
+        if (self.canvas is not self.screen and self.flip == (True, True)
+                and self.canvas.get_size() == self.screen.get_size()
+                and self.canvas.get_bitsize() == self.screen.get_bitsize() == 32
+                and self.canvas.get_masks() == self.screen.get_masks()):
+            # Reverse both axes directly into the output, without a temporary full frame.
+            pg.surfarray.pixels2d(self.screen)[:, :] = pg.surfarray.pixels2d(self.canvas)[::-1, ::-1]
+        elif self.canvas is not self.screen:
             src = pg.transform.flip(self.canvas, *self.flip) if any(self.flip) else self.canvas
             if src.get_size() == self.screen.get_size():
                 self.screen.blit(src, (0, 0))

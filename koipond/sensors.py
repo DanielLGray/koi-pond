@@ -15,6 +15,29 @@ KINDS = ("hand", "foot", "touch", "shake", "noir")
 FRESH = 0.25      # hands and feet older than this are gone
 
 
+def fuse(primary, secondary, radius):
+    """Prefer the first camera where two views overlap. Preserve separate fingers in one view."""
+    return list(primary) + [p for p in secondary if all(math.dist(p, q) > radius for q in primary)]
+
+
+def smooth(points, previous, dt, weight, lead, limit):
+    """Match nearest landmarks one-to-one, with capped extrapolation for camera latency."""
+    if not previous or not .005 <= dt < FRESH:
+        return points
+    free = list(previous)
+    out = []
+    for point in points:
+        closest = min(free, key=lambda p: math.dist(p, point), default=None)
+        if closest is None or math.dist(closest, point) > limit:
+            out.append(point)
+            continue
+        free.remove(closest)
+        distance = math.dist(closest, point)
+        gain = weight if distance < limit*.12 else min(1.25, weight + lead/dt)
+        out.append(tuple(a + (b-a)*gain for a, b in zip(closest, point)))
+    return out
+
+
 class Sensors:
     def __init__(self):
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -32,6 +55,8 @@ class Sensors:
         self.actions = []
         self.latencies = defaultdict(lambda: deque(maxlen=512))
         self.accepted_shake = -math.inf
+        self.smoothing, self.lead = 1., 0.
+        self.recent = deque(maxlen=48)
 
     def presented(self):
         now = time.time()
@@ -48,6 +73,7 @@ class Sensors:
         for key, samples in self.latencies.items():
             if samples and key in result:
                 result[key]["present_ms"] = statistics.median(samples)
+                result[key]["present_p95_ms"] = sorted(samples)[math.ceil(.95*len(samples))-1]
                 result[key]["timed"] = True
         self.latencies.clear()
         return result
@@ -89,15 +115,22 @@ class Sensors:
                 if kind in ("hand", "foot"):
                     poses = self.hands if kind == "hand" else self.feet
                     if points and age < FRESH:
-                        poses[src] = (points, min(stamp, now))
+                        old, at = poses.get(src, ([], 0))
+                        filtered = smooth(points, old, stamp-at, self.smoothing, self.lead, min(scene.w, scene.h)*.17)
+                        poses[src] = (filtered, min(stamp, now))
                         self.pending[key] = stamp
                     else:
                         poses.pop(src, None)
                         self.pending.pop(key, None)
                 elif kind == "touch" and points:
                     # An empty heartbeat must not erase a touch that will be shown this frame.
-                    self.actions.extend(points)
-                    self.pending[key] = stamp
+                    for point in points:
+                        if any(other != src and abs(stamp-t) < .13 and math.dist(point, q) < .06*min(scene.w, scene.h)
+                               for other, t, q in self.recent):
+                            continue
+                        self.recent.append((src, stamp, point))
+                        self.actions.append(point)
+                        self.pending[key] = stamp
                 elif kind == "shake" and now-self.accepted_shake > .5:
                     self.accepted_shake = now
                     self.actions.append(None)
@@ -106,8 +139,12 @@ class Sensors:
             except (ValueError, TypeError, KeyError, OverflowError, AttributeError, RecursionError):
                 continue
         # Everyone's hands and feet, from every camera that has seen them just now
-        scene.hands = [p for pts, t in self.hands.values() if now - t < FRESH for p in pts]
-        scene.feet = [p for pts, t in self.feet.values() if now - t < FRESH for p in pts]
+        for field, poses in (("hands", self.hands), ("feet", self.feet)):
+            merged = []
+            for pts, t in poses.values():
+                if now - t < FRESH:
+                    merged = fuse(merged, pts, .04 * min(scene.w, scene.h))
+            setattr(scene, field, merged)
         active = bool(self.actions or scene.hands or scene.feet)
         if not defer:
             self.dispatch(scene)

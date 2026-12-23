@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.9.0
+
+* Study expiry stops automatic study pictures in both camera modes. Visitor arrivals leave the
+  five-minute sample schedule independent. Empty rooms require fewer camera copies.
+* Five-point drift checks, orientation-aware AI maps, carpet brightness correction and a backup
+  restore shortcut are available in the [room guide](docs/ROOM.md).
+* The private dashboard shows live room and training readings. Volume, microphone sensitivity
+  and left-click mode can change during play.
+* Display rotation uses a direct pixel copy on compatible surfaces. Scene creation happens
+  near the darkest part of a transition. Under load the pond reduces antialiasing before FPS.
+* Person tracking keeps separate histories from toys. Optional Brio and NoIR services reconnect
+  after a disconnect. Floor test mode measures touch and foot placement errors.
+* The Linux auto timer reports GPU peak memory and validation results, reduces training batch
+  sizes after CUDA memory failures and checks free space before training.
+
 ## 2.8.1: setup shows that it's working; left click leaves the piano
 
 * **Setup and calibration looked stuck.** The projector went blank while the AI Camera loaded its

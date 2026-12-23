@@ -106,7 +106,7 @@ class Mapper:
         return (np.hypot(bx - ax, by - ay) + np.hypot(cx - ax, cy - ay)) / 20.0
 
     @classmethod
-    def load(cls, path, cam_size, pond_size):
+    def load(cls, path, cam_size, pond_size, flip=None):
         try:
             with open(path) as f:
                 data = json.load(f)
@@ -124,10 +124,15 @@ class Mapper:
             S_cam = np.diag([ccw / cam_size[0], cch / cam_size[1], 1.0])
             S_pond = np.diag([pond_size[0] / pcw, pond_size[1] / pch, 1.0])
             H = S_pond @ H @ S_cam
+            old = data.get("flip", flip)
+            if flip is not None and old is not None:
+                for axis in (0, 1):
+                    if old[axis] != flip[axis]:
+                        H[axis] = pond_size[axis]*H[2] - H[axis]
             why = homography_problem(H, cam_size, pond_size, strict=False)
             if why:
                 raise ValueError(why)
-        except (KeyError, TypeError, ValueError, ZeroDivisionError, AttributeError) as e:
+        except (KeyError, IndexError, TypeError, ValueError, ZeroDivisionError, AttributeError) as e:
             log.error("Calibration %s is damaged (%s) - run 'koi-pond calibrate'. Using a rough guess.", path, e)
             return cls(cam_size, pond_size)
         log.info("Loaded calibration from %s (rms error %.1f px)", path, data.get("rms_error_px", -1))

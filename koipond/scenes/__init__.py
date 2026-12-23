@@ -23,6 +23,12 @@ TITLES = {"koi": "Koi pond", "bubbles": "Bubbles", "race": "Race track", "trains
           "test": "Floor test"}
 
 
+def next_scene(current, playlist):
+    order = [s for s in playlist if s in SCENES] or list(SCENES)
+    i = order.index(current) if current in order else -1
+    return order[(i + 1) % len(order)]
+
+
 def make_scene(name, size, cfg, seed=None):
     if name == "koi":
         from ..pond import Pond as cls

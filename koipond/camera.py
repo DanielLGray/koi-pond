@@ -313,6 +313,11 @@ class _EventFlag(threading.Event):
         return SNAP_REASONS.get(self.code, "request")
 
 
+def capture_allowed(cfg, reason):
+    """Reject expired study pictures even after a blocking capture or a delayed IPC message."""
+    return reason == "request" or "study_until" not in cfg or time.time() < cfg["study_until"]
+
+
 class CameraWorker(threading.Thread):
     """Runs the camera in the background and publishes people positions in pond pixels."""
 
@@ -325,6 +330,8 @@ class CameraWorker(threading.Thread):
         self.dlog = dlog
         self.dcfg = dcfg or {}
         self.snapshot_request = _EventFlag()
+        self.probe_request = _EventFlag()
+        self.probe_result = None
         self._halt = threading.Event()
 
     def stop(self):
@@ -385,6 +392,7 @@ class CameraWorker(threading.Thread):
         self._status(kind)
         last_log = last_det = 0.0
         last_snap = time.monotonic()
+        retry_at = last_snap
         last_light = 0.0
         last_sensor = None
         # display.photometric_compensation (passed in with the camera's settings): how bright the
@@ -393,12 +401,22 @@ class CameraWorker(threading.Thread):
         last_photo, photo_level = -1e9, 1.0
         while not self._halt.is_set():
             now = time.monotonic()
-            want_img = self.snapshot_request.is_set() or (
-                snap_every is not None and now - last_snap >= snap_every)
+            requested = self.snapshot_request.is_set()
+            reason = self.snapshot_request.reason() if requested else None
+            if requested and not capture_allowed(self.dcfg, reason):
+                self.snapshot_request.clear()
+                requested = False
+            due = (snap_every is not None and now - last_snap >= snap_every
+                   and now >= retry_at and capture_allowed(self.dcfg, "timer"))
+            want_img = requested or due
+            if due:
+                # No inference or empty room? Avoid copying every frame for the next hour.
+                retry_at = now + 1.0
+            probe = self.probe_request.code if self.probe_request.is_set() else 0
             want_photo = photo and now - last_photo >= 2.0
             gray = None
             if use_ai:
-                if want_img or want_photo:
+                if want_img or want_photo or probe:
                     md, gray = rig.metadata_and_gray()
                 else:
                     md = rig.metadata()
@@ -411,6 +429,12 @@ class CameraWorker(threading.Thread):
             else:
                 gray = rig.gray()
                 counters["frames"] += 1
+            if probe and gray is not None:
+                self.probe_request.clear()
+                if isinstance(self.shared, _ToParent):
+                    self.shared._put(("probe", probe, gray))
+                else:
+                    self.probe_result = (probe, gray)
             if want_photo:
                 # (measured here, before a frame without inference results is skipped below: one
                 # picture every 2 s whatever the detector is doing - while the IMX500 is still
@@ -443,6 +467,7 @@ class CameraWorker(threading.Thread):
                 logged.append({"c": cls, "s": round(score, 3), "cam": [round(cx), round(cy)], "r": round(r),
                                "sz": sz, "pond": [round(x), round(y)], "use": bool(use)})
             counters["points"] += len(pts)
+            self.shared.confidence = max((d["s"] for d in logged if d["use"]), default=None) if use_ai else None
             self.shared.publish(pts, kind)
 
             # (with nobody really there, only weak guesses: at most one record a second, and never
@@ -459,15 +484,18 @@ class CameraWorker(threading.Thread):
                     self.dlog.record("camera", "light", kind=kind, **light)
             if want_img and gray is not None:
                 # Periodic snapshots only when someone is there (or hourly, to see the empty floor)
-                requested = self.snapshot_request.is_set()
-                if requested or pts or now - last_snap >= 3600 or self.dcfg.get("snapshot_always"):
-                    if self.dlog:
-                        why = getattr(self.snapshot_request, "reason", lambda: "request")()
-                        # "timer": a study's every-5-minutes picture, taken whether or not anyone
-                        # was seen (the GPU check needs those apart: they show outright misses)
-                        self.dlog.camera_snapshot(gray, logged, why if requested else
-                                                  "timer" if self.dcfg.get("snapshot_always") else "periodic")
-                    self.snapshot_request.clear()
+                if requested:
+                    if self.dlog and capture_allowed(self.dcfg, reason):
+                        self.dlog.camera_snapshot(gray, logged, reason)
+                    if self.snapshot_request.reason() == reason:
+                        self.snapshot_request.clear()
+                    # A coincident timer gets its own frame, independent of visitor frequency.
+                    if due:
+                        retry_at = now
+                elif due and (pts or now - last_snap >= 3600 or self.dcfg.get("snapshot_always")):
+                    why = "timer" if self.dcfg.get("snapshot_always") else "periodic"
+                    if self.dlog and capture_allowed(self.dcfg, why):
+                        self.dlog.camera_snapshot(gray, logged, why)
                     last_snap = now
             if self.log_detections and logged and now - last_log > 1.0:
                 last_log = now
@@ -485,6 +513,10 @@ class _Flag:
 
     def __init__(self, ctx):
         self._v = ctx.RawValue("b", 0)
+
+    @property
+    def code(self):
+        return self._v.value
 
     def set(self, code=1):
         self._v.value = code
@@ -527,7 +559,7 @@ class _ToParent:
 
     # SharedDetections
     def publish(self, points, kind):
-        self._put(("publish", points, kind, dict(self.counters)))
+        self._put(("publish", points, kind, dict(self.counters), getattr(self, "confidence", None)))
 
     def set_status(self, status):
         self._put(("status", status))
@@ -564,7 +596,7 @@ class _ForwardLogs(logging.Handler):
         self.link.event("log", **fields)
 
 
-def _child_main(cam_cfg, H, cam_size, pond_size, dcfg, log_detections, conn, stop, snap, verbose):
+def _child_main(cam_cfg, H, cam_size, pond_size, dcfg, log_detections, conn, stop, snap, probe, verbose):
     import os
     import signal
 
@@ -591,6 +623,7 @@ def _child_main(cam_cfg, H, cam_size, pond_size, dcfg, log_detections, conn, sto
 
     worker = CameraWorker(cam_cfg, Mapper(cam_size, pond_size, H), link, log_detections, dlog=link, dcfg=dcfg)
     worker.snapshot_request = snap
+    worker.probe_request = probe
     worker._halt = stop
     worker.run()
     conn.close()
@@ -617,6 +650,8 @@ class CameraProcess:
         self.log_detections, self.dlog, self.dcfg, self.verbose = log_detections, dlog, dcfg or {}, verbose
         self.stop_flag = _Flag(self.ctx)
         self.snapshot_request = _Flag(self.ctx)
+        self.probe_request = _Flag(self.ctx)
+        self.probe_result = None
         self.proc = None
         self.conn = None
         self.restarts = 0
@@ -635,7 +670,7 @@ class CameraProcess:
         self.proc = self.ctx.Process(
             target=_child_main, name="koi-camera", daemon=True,
             args=(self.cfg, self.mapper.H, self.mapper.cam_size, self.mapper.pond_size, self.dcfg,
-                  self.log_detections, writer, self.stop_flag, self.snapshot_request, self.verbose))
+                  self.log_detections, writer, self.stop_flag, self.snapshot_request, self.probe_request, self.verbose))
         self.proc.start()
         writer.close()  # only the child holds the write end, so its death reads as EOF
         self.conn = reader
@@ -646,13 +681,15 @@ class CameraProcess:
     def _handle(self, msg):
         kind = msg[0]
         if kind == "publish":
-            _, pts, k, counters = msg
+            _, pts, k, counters, self.shared.confidence = msg
             self.last_result, self.had_result = time.monotonic(), True
             self.shared.publish(pts, k)
             for key, v in counters.items():
                 self.shared.counters[key] = self._base.get(key, 0) + v
         elif kind == "status":
             self.shared.set_status(msg[1])
+        elif kind == "probe":
+            self.probe_result = (msg[1], msg[2])
         elif kind == "photometric":
             self.shared.set_photometric(msg[1])
         elif self.dlog is None:
@@ -663,7 +700,7 @@ class CameraProcess:
             self.dlog.detection(**msg[1])
         elif kind == "record":
             self.dlog.record(msg[1], msg[2], **msg[3])
-        elif kind == "snapshot":
+        elif kind == "snapshot" and capture_allowed(self.dcfg, msg[3]):
             self.dlog.camera_snapshot(msg[1], msg[2], msg[3])
 
     def _pump(self):
