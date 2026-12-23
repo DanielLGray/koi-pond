@@ -138,6 +138,45 @@ def test_left_click_moves_on_from_the_piano_but_keeps_floor_test_marks():
     assert "piano" not in app.CLICK_SCENES and "test" in app.CLICK_SCENES
 
 
+def test_left_clicks_go_all_the_way_round_the_scenes(tmp_path, monkeypatch):
+    """Clicking through the scenes stopped at Bubble wrap: the toddler scenes kept left click for play."""
+    import time as time_mod
+
+    from koipond.scenes import SCENES
+    monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
+    real_mono, off = time_mod.monotonic, [0.0]
+    monkeypatch.setattr(time_mod, "monotonic", lambda: real_mono() + off[0])
+    monkeypatch.setattr(app.SceneManager, "FADE", 0.2)     # (the frames' own clock isn't sped up)
+    real = pygame.event.get
+    n = [0]
+
+    def fake():
+        out = list(real())
+        n[0] += 1
+        off[0] += 0.5                       # half a second a frame: past the 15-second limit
+        if n[0] % 40 == 0:
+            out.append(pygame.event.Event(pygame.MOUSEBUTTONDOWN, pos=(400, 300), button=1))
+            out.append(pygame.event.Event(pygame.MOUSEBUTTONUP, pos=(400, 300), button=1))
+        return out
+    monkeypatch.setattr(pygame.event, "get", fake)
+    writes = []
+    monkeypatch.setattr(app, "write_scene_file", lambda state, name: writes.append(name))
+    args = _run_args(no_camera=True, windowed=False, frames=40 * (len(SCENES) + 1) + 20, scene="koi")
+    assert app.run(args) == 0
+    assert set(SCENES) <= set(writes) | {"koi"}, f"stuck after {writes[-1] if writes else 'koi'}"
+
+
+def test_right_click_still_plays_in_the_toddler_scenes(tmp_path, monkeypatch):
+    from koipond.scenes.bubblewrap import BubbleWrap
+    monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
+    played = []
+    monkeypatch.setattr(BubbleWrap, "_pop_near", lambda self, x, y, r, cascade=False: played.append((x, y)))
+    actions = [("press", 400, 300, 3)]                  # (a right click: a big stomp)
+    monkeypatch.setattr(app.Interaction, "tick", lambda *a: actions)
+    assert app.run(_run_args(no_camera=True, frames=1, scene="bubblewrap")) == 0
+    assert played == [(400, 300)]
+
+
 def test_left_click_in_piano_during_cooldown_does_not_play_a_note(tmp_path, monkeypatch):
     from koipond.scenes.piano import Piano
     monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))

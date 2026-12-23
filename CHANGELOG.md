@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.11.1
+
+* Left click changes the scene again in every scene. Clicking through the scenes used to stop at
+  Bubble wrap: the toddler scenes (and "Find it!") kept left click for playing, so once there, only
+  the timer or holding the wheel moved on. Now, with `clicks next` (the default), left click moves
+  on everywhere but the floor test, and right click plays. `koi-pond clicks play` still keeps left
+  click for playing everywhere.
+
 ## 2.11.0: what the best systems do
 
 * **Eye safety: the glare shield.** The bit of picture that would shine in someone's eyes is

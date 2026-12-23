@@ -65,10 +65,10 @@ and the koi come to it, cars steer round it, it pops bubbles, and it can pick up
 | `trains` | the nearest train sounds its horn | call a train down the nearest line | train speed |
 | `bowling` | pick up the ball; drag toward the pins and let go to bowl | a fresh rack of pins | steer a rolling ball |
 
-A left click also moves on to the next scene, at most once every 15 seconds (a shrinking bar shows
-the wait). While that bar is showing, left click does what the table says. In `piano`, right click
-plays the key under the pointer. In the floor test and the toddler scenes, left click always plays
-instead (marks the spot, pops, bonks, paints...).
+A left click also moves on to the next scene, in every scene, at most once every 15 seconds (a
+shrinking bar shows the wait). While that bar is showing, left click does what the table says. In
+`piano`, the toddler scenes and `learn`, right click plays: the key, the pop, the bonk, the paint,
+the thing to find. Only the floor test keeps left click for itself (it marks the spot).
 
 Use `koi-pond clicks play` to reserve left click for playing, or `koi-pond clicks next` to restore
 the default. Hold the **wheel button** for 1.2 seconds to advance the playlist. The same 15-second

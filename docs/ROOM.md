@@ -277,9 +277,10 @@ Playback controls apply within about one second. Try `koi-pond volume 35`, `koi-
 or `koi-pond audio on`. A volume of zero stays silent after unmuting. With microphone input
 enabled, `koi-pond sensitivity 80` sets the response to 80% of the default. The range is 10–300%.
 `koi-pond clicks play` reserves left click for play. Restore scene changes with `koi-pond clicks next`.
-The toddler scenes always keep their left-click play actions.
+With `next` (the default), left click changes the scene in every scene but the floor test, and right
+click plays (pops, bonks, paints...). With `play`, left click plays everywhere and the wheel changes scenes.
 
-Hold the mouse wheel for 1.2 seconds, or left click, to change scenes (in the piano, right click plays a key; in the floor test, left click marks the spot instead). The shrinking bar shows the 15-second lock. Earlier requests are ignored, and `koi-pond scene` says so. Try `koi-pond scene space` and `koi-pond scene piano`. For toy spotlights add `"frisbee"`, `"sports ball"` and `"teddy bear"` to existing `camera.classes`. Recognition depends on the loaded model. Non-person detections show a label or class number.
+Hold the mouse wheel for 1.2 seconds, or left click, to change scenes (in the piano, the toddler scenes and "Find it!", right click plays; in the floor test, left click marks the spot instead). The shrinking bar shows the 15-second lock. Earlier requests are ignored, and `koi-pond scene` says so. Try `koi-pond scene space` and `koi-pond scene piano`. For toy spotlights add `"frisbee"`, `"sports ball"` and `"teddy bear"` to existing `camera.classes`. Recognition depends on the loaded model. Non-person detections show a label or class number.
 
 For microphone response install the Python sounddevice package and PortAudio for the service interpreter, choose the default capture device, set `microphone = true` in `[audio]` and restart. Keep speakers away from the mic to avoid feedback. The app measures level and clipping without saving samples. Missing audio devices leave the pictures running.
 

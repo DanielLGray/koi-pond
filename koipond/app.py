@@ -32,7 +32,10 @@ SETUP_LIMIT_S = 600.0   # the guided setup may block the main loop this long bef
 # Left click moves on to the next scene, except in these, where the click is the point: the floor
 # test (which shows where each click lands, to check the mouse) and the toddler scenes (pop, bonk,
 # paint...). The piano isn't one: left click moves on there too (right click, keys and feet play it).
-CLICK_SCENES = ("test", "bubblewrap", "followme", "colorpop", "fireflies", "paint", "lava", "moles", "learn")
+# Where left click never changes the scene: the floor test (it marks the spot). Everywhere else,
+# with input.click_next, left click moves on (right click plays); `koi-pond clicks play` keeps left
+# click for playing everywhere.
+CLICK_SCENES = ("test",)
 _EDGE_CACHE = {}
 
 
