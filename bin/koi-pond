@@ -29,8 +29,13 @@ Usage: koi-pond <command>
   start | stop | restart
   projector [command]   SSH to projector.pi
   profile list | save NAME | compare NAME | restore NAME | shift DX DY
-  orientation normal|inverted   rotate projection and recalibrate afterwards
-  audio on|off  turn sound output on or off
+  orientation normal|inverted   rotate projection and verify the floor afterwards
+  audio on|off | volume 0..100 | sensitivity 10..300   live sound controls
+  clicks play|next   left-click behavior
+  verify        check five points on a clear floor
+  realign       recalibrate geometry and color on a clear floor now
+  profile undo  restore the last automatic backup
+  live          current local dashboard readings
   devices [--watch]   what the radar, light sensor and smart plug say now
   plug [status|on|off]   the projector's Shelly smart plug
   controls      local adult controls on port 8765
@@ -352,8 +357,21 @@ case "$cmd" in
     ;;
   start | stop | restart) sudo systemctl "$cmd" "$SERVICE" ;;
   projector) exec ssh "${KOI_PROJECTOR:-projector.pi}" "$@" ;;
-  audio|orientation)
+  gpu-status) cd "$APP"; exec python3 -m koipond.live ;;
+  live) cd "$APP"; exec python3 -c 'from koipond.controls import status; import json; print(json.dumps(status(), indent=2))' ;;
+  verify)
+    systemctl is-active --quiet "$SERVICE" || { echo "Start the pond first."; exit 1; }
+    write_state verify-request "$(date +%s)"
+    echo "Keep the floor clear. See koi-pond live for the result." ;;
+  realign)
+    write_state setup-request "realign"
+    sudo systemctl restart "$SERVICE"
+    echo "Aligning now. Keep the floor clear." ;;
+  audio|orientation|volume|sensitivity|clicks)
     cd "$APP"
+    if [[ "$cmd" == orientation && ( "${1:-}" == normal || "${1:-}" == inverted ) ]]; then
+      sudo -u "$(svc_user)" env STATE_DIRECTORY="$STATE" KOI_CONFIG="$CONFIG" python3 -m koipond.profiles tag
+    fi
     sudo python3 - "$CONFIG" "$cmd" "${1:-}" <<'PYTHON'
 import sys
 from koipond.config import set_value
@@ -361,24 +379,35 @@ path, cmd, arg = sys.argv[1:]
 if cmd == "orientation" and arg in ("normal", "inverted"):
     for axis in ("flip_x", "flip_y"):
         set_value(path, "display", axis, arg == "inverted")
-    print("Recalibrate with the floor clear after changing orientation.")
+    print("AI map adapted. Run verify and recheck any separate floor sensors.")
+elif cmd in ("volume", "sensitivity") and arg.isdecimal():
+    lo, hi = (0, 100) if cmd == "volume" else (10, 300)
+    if not lo <= int(arg) <= hi:
+        raise SystemExit(f"Choose {lo} to {hi}.")
+    set_value(path, "audio", cmd, int(arg))
+elif cmd == "clicks" and arg in ("play", "next"):
+    set_value(path, "input", "click_next", arg == "next")
 elif cmd == "audio" and arg in ("on", "off"):
     set_value(path, "audio", "enabled", arg == "on")
 else:
-    raise SystemExit("Use orientation normal|inverted or audio on|off")
+    raise SystemExit("Use orientation normal|inverted, audio on|off, volume 0..100, sensitivity 10..300 or clicks play|next")
 PYTHON
-    sudo systemctl try-restart "$SERVICE" ;;
+    if [[ "$cmd" == orientation ]]; then
+      sudo systemctl try-restart "$SERVICE"
+    else
+      write_state reload-settings 1
+    fi ;;
   controls) cd "$APP"; exec python3 -m koipond.controls ;;
   profile)
     cd "$APP"
     sudo -u "$(svc_user)" env STATE_DIRECTORY="$STATE" python3 -m koipond.profiles "$@"
-    case "$1" in restore|shift) sudo systemctl try-restart "$SERVICE" ;; esac ;;
+    case "$1" in restore|shift|undo) sudo systemctl try-restart "$SERVICE" ;; esac ;;
   calibrate) pause_service; as_pond_user calibrate "$@" ;;
   setup) pause_service; as_pond_user setup "$@" ;;
   ssh)
     host=${1:?usage: koi-pond ssh HOST COMMAND}; shift
     cmd=${1:?usage: koi-pond ssh HOST COMMAND}
-    case "$cmd" in status|diagnostics|stats|test-camera|snapshot|calibrate|align|setup|scene|mode|night|study) ;; *) echo "Command is not allowlisted: $cmd"; exit 2 ;; esac
+    case "$cmd" in status|diagnostics|stats|test-camera|snapshot|calibrate|setup|scene|mode|night|study|verify|align|realign|live|clicks|audio|volume|sensitivity) ;; *) echo "Command is not allowlisted: $cmd"; exit 2 ;; esac
     # (a host starting with "-" would be an ssh option; and every word is quoted for the remote
     # shell, so "status; anything" can't run more than the allowlisted command)
     if [[ "$host" == -* ]]; then echo "Not a host name: $host"; exit 2; fi
@@ -401,11 +430,13 @@ PYTHON
     name=$1
     if [ "$name" = next ]; then
       cur=$(current_scene)
-      read -r -a list <<<"$SCENES"
-      name=${list[0]}
-      for i in "${!list[@]}"; do
-        if [ "${list[$i]}" = "$cur" ]; then name=${list[$(( (i + 1) % ${#list[@]} ))]}; fi
-      done
+      name=$(cd "$APP" && python3 - "$CONFIG" "$cur" <<'PY'
+import sys
+from koipond.config import load
+from koipond.scenes import next_scene
+print(next_scene(sys.argv[2], load(sys.argv[1])["scene"]["playlist"]))
+PY
+      )
     fi
     if [[ " $SCENES test " != *" $name "* ]]; then
       echo "Unknown scene '$name'. Choose from: $SCENES"

@@ -10,14 +10,15 @@ import signal
 import time
 
 from . import config as config_mod
-from . import hardware
+from . import hardware, live as dashboard
 from . import people as people_mod
 from . import setup as setup_mod
 from .geometry import Mapper
 from .inputs import Interaction, input_device_names
 from .sdnotify import Notifier
+from .sensors import fuse
 from .people import POINTER, Kinds, Lesson
-from .scenes import EXTRA, SCENES, make_scene
+from .scenes import EXTRA, SCENES, TITLES, make_scene, next_scene
 from .tracker import PeopleTracker, SharedDetections
 from .ui import text
 
@@ -97,18 +98,38 @@ class Tint:
     def __init__(self):
         self.sheet = None
         self.rgb = None
+        self.grid = None
+
+    def configure(self, info, flip):
+        import pygame
+        self.grid = self.sheet = self.rgb = None
+        vals, old = info.get("grid"), info.get("flip", flip)
+        if (isinstance(vals, list) and len(vals) == 12 and all(type(v) is int and 216 <= v <= 255 for v in vals)
+                and min(vals) < 255 and isinstance(old, (list, tuple)) and len(old) == 2):
+            grid = pygame.Surface((4, 3), depth=32)
+            for i, v in enumerate(vals):
+                grid.set_at((i % 4, i // 4), (v, v, v))
+            self.grid = pygame.transform.flip(grid, old[0] != flip[0], old[1] != flip[1])
 
     def apply(self, surf, rgb):
         rgb = tuple(max(0, min(255, int(round(c)))) for c in rgb)
-        if rgb == (255, 255, 255):
+        if rgb == (255, 255, 255) and self.grid is None:
             return
         import pygame
 
         if self.sheet is None or self.sheet.get_size() != surf.get_size():
-            self.sheet = pygame.Surface(surf.get_size(), 0, surf)
+            # smoothscale writes in the source format. The display may be 16 or 24 bit.
+            template = self.grid if self.grid is not None else surf
+            self.sheet = pygame.Surface(surf.get_size(), 0, template)
             self.rgb = None
         if rgb != self.rgb:
-            self.sheet.fill(rgb)
+            if self.grid is None:
+                self.sheet.fill(rgb)
+            else:
+                # Fuse static carpet gains and dynamic white balance into the same blit.
+                small = self.grid.copy()
+                small.fill(rgb, special_flags=pygame.BLEND_RGB_MULT)
+                pygame.transform.smoothscale(small, surf.get_size(), self.sheet)
             self.rgb = rgb
         surf.blit(self.sheet, (0, 0), special_flags=pygame.BLEND_RGB_MULT)
 
@@ -190,8 +211,8 @@ def _calibration_info(path):
     try:
         with open(path) as f:
             d = json.load(f)
-        return {k: d.get(k) for k in ("created", "rgb_gain", "rms_error_px", "dots_seen", "contrast", "camera_size", "pond_size")}
-    except (OSError, ValueError):
+        return {k: d.get(k) for k in ("created", "rgb_gain", "rms_error_px", "dots_seen", "contrast", "camera_size", "pond_size", "grid", "flip")}
+    except (OSError, ValueError, AttributeError):
         return None
 
 
@@ -260,6 +281,11 @@ class SceneManager:
         self.black = pygame.Surface(size)
         self.black.fill((0, 0, 0))
         self.scene = self._build(first, "start")
+        self.pending = None
+
+    @property
+    def selected(self):
+        return self.pending[0] if self.pending else self.scene.name
 
     def _build(self, name, reason):
         t = time.perf_counter()
@@ -270,25 +296,30 @@ class SceneManager:
         return scene
 
     def switch(self, name, reason):
-        if name not in SCENES + EXTRA or name == self.scene.name:
+        if name not in SCENES + EXTRA or name == self.selected or self.pending:
             return False
         if time.monotonic() < self.unlock:
             return False
         self.previous = self.canvas.copy() if self.canvas is not None else None
-        self.scene = self._build(name, reason)
+        if self.previous is None:
+            self.scene = self._build(name, reason)
+        else:
+            self.pending = (name, reason)
         self.unlock = time.monotonic() + 15
         self.since = 0.0
         self.fade = self.FADE
         return True
 
     def next(self, reason):
-        order = self.playlist or list(SCENES)
-        i = order.index(self.scene.name) if self.scene.name in order else -1
-        return self.switch(order[(i + 1) % len(order)], reason)
+        return self.switch(next_scene(self.selected, self.playlist), reason)
 
     def tick(self, dt):
         self.since += dt
         self.fade = max(0.0, self.fade - dt)
+        if self.pending and self.fade <= self.FADE / 2:
+            # SDL surface creation stays on the main thread, under the black midpoint.
+            self.scene = self._build(*self.pending)
+            self.pending = None
         if self.rotate_s > 0 and self.since >= self.rotate_s:
             self.next("playlist")
 
@@ -321,6 +352,7 @@ class FpsGovernor:
         self.slow = 0.0
         self.fast = 0.0
         self.retry_after = 60.0
+        self.reduce_effects = 0.0
 
     @property
     def fps(self):
@@ -335,6 +367,7 @@ class FpsGovernor:
             self.slow += frame_ms / 1000.0
         else:
             self.slow = max(0.0, self.slow - frame_ms / 2000.0)
+        self.reduce_effects = 30.0 if self.slow > 1.2 else max(0., self.reduce_effects - frame_ms/1000)
         if self.slow > 4.0 and self.i < len(self.levels) - 1:
             old = self.fps
             self.i += 1
@@ -366,6 +399,7 @@ class _Window:
         self.motion_rejected = 0
         self.g_sum = {}
         self.g_max = {}
+        self.g_count = {}
 
     def add(self, people, scene):
         self.frames += 1
@@ -375,6 +409,7 @@ class _Window:
         self.adults_max = max(self.adults_max, sum(1 for p in people if p.kind == "adult"))
         self.kids_max = max(self.kids_max, sum(1 for p in people if p.kind == "kid"))
         for k, v in scene.gauges().items():
+            self.g_count[k] = self.g_count.get(k, 0) + 1
             self.g_sum[k] = self.g_sum.get(k, 0) + v
             self.g_max[k] = max(self.g_max.get(k, v), v)
 
@@ -383,7 +418,8 @@ class _Window:
         return {"people_avg": round(self.people_sum / n, 2), "people_max": self.people_max,
                 "adults_max": self.adults_max, "kids_max": self.kids_max,
                 "motion_rejected": self.motion_rejected,
-                "gauges": {k: {"avg": round(self.g_sum[k] / n, 3), "max": self.g_max[k]} for k in self.g_sum}}
+                "gauges": {k: {"avg": round(self.g_sum[k] / self.g_count[k], 3), "max": self.g_max[k]}
+                           for k in self.g_sum}}
 
 
 class _Collect(logging.Handler):
@@ -554,7 +590,7 @@ def run(args):
             except Exception as e:  # noqa: BLE001 - see above
                 log.warning("Guided setup didn't finish (%s) - starting the pond. "
                             "Run 'koi-pond setup' (or press Tab, F1, End) to try again.", e)
-                dlog.event("setup", ok=False, error=str(e)[:200])
+                dlog.event("setup", ok=False, skipped=isinstance(e, setup_mod.Skipped), error=str(e)[:200])
             if not running:
                 return 0
             display = Display(size, windowed=args.windowed, flip_x=dc["flip_x"], flip_y=dc["flip_y"],
@@ -571,6 +607,8 @@ def run(args):
                 from .sensors import Sensors
                 try:
                     sensors = Sensors()
+                    sensors.smoothing = cfg["sensors"]["smoothing"]
+                    sensors.lead = cfg["sensors"]["lead_ms"]/1000
                 except OSError as exc:
                     log.warning("Optional sensors unavailable: %s", exc)
         # Radar and light sensor: each in its own thread, so a missing or slow one never
@@ -592,8 +630,14 @@ def run(args):
         tracker.paths = bool(study)
         shared = SharedDetections()
         cal_path = state / CALIBRATION_FILE
-        mapper = Mapper.load(cal_path, CAM_SIZE, size)
-        gain = (_calibration_info(cal_path) or {}).get("rgb_gain") if mapper.calibrated else None
+        flip = (dc["flip_x"], dc["flip_y"])
+        mapper = Mapper.load(cal_path, CAM_SIZE, size, flip=flip)
+        from .alignment import Check
+        check = Check(mapper, dc["verify_idle_minutes"], time.monotonic())
+        info = (_calibration_info(cal_path) or {}) if mapper.calibrated else {}
+        gain = info.get("rgb_gain")
+        if dc["photometric_compensation"]:
+            tint.configure(info, flip)
         if not (isinstance(gain, list) and len(gain) == 3 and all(type(v) is int and 190 <= v <= 255 for v in gain)):
             gain = None
 
@@ -663,6 +707,9 @@ def run(args):
         window = _Window()
         metrics_every = float(lc["metrics_seconds"])
         last_metrics = last_poll = time.monotonic()
+        next_status = last_poll
+        last_inferences = 0
+        status_start = last_poll
         prev_cam = dict(shared.counters)
         prev_counters = dict(scenes.scene.counters)
         log.info("Running: scene=%s, camera=%s, session %s", scenes.scene.name,
@@ -686,12 +733,12 @@ def run(args):
             elif kind_ == "mash":
                 sc.mash()
             elif kind_ == "press":
-                if a[3] == 1 and sc.name not in CLICK_SCENES and scenes.next("left_click"):
-                    write_scene_file(state, scenes.scene.name)
-                    inter.toast.show(scenes.scene.title, 2.0)
+                if ic["click_next"] and a[3] == 1 and sc.name not in CLICK_SCENES and scenes.next("left_click"):
+                    write_scene_file(state, scenes.selected)
+                    inter.toast.show(TITLES[scenes.selected], 2.0)
                     if sound:
                         sound.effect("scene")
-                elif sc.name != "piano" or a[3] != 1:   # a blocked scene change shouldn't play a note
+                elif sc.name != "piano" or a[3] != 1 or not ic["click_next"]:   # a blocked scene change shouldn't play a note
                     sc.press(a[1], a[2], a[3])
                     if sound:
                         sound.effect("click")
@@ -706,8 +753,8 @@ def run(args):
                     changed = scenes.switch(a[1] if kind_ == "scene" else SCENES[a[1]], "input")
                 if not changed:
                     return
-                write_scene_file(state, scenes.scene.name)
-                inter.toast.show(scenes.scene.title, 2.0)
+                write_scene_file(state, scenes.selected)
+                inter.toast.show(TITLES[scenes.selected], 2.0)
                 if sound:
                     sound.effect("scene")
             elif kind_ == "debug":
@@ -727,7 +774,7 @@ def run(args):
                 else:
                     # Restart into the guided setup (the service runs it at start-up when asked)
                     setup_mod.request(state)
-                    write_scene_file(state, scenes.scene.name)
+                    write_scene_file(state, scenes.selected)
                     running, reason = False, "setup_requested"
             elif kind_ == "night_skip":
                 if not rest.night:
@@ -779,6 +826,11 @@ def run(args):
         notifier.send("READY=1")
         last_ping = -1e9
         while running:
+            if study and time.time() >= study["until"]:
+                log.info("Study ended. Restarting with normal logging.")
+                dlog.event("study_end", days=study.get("days"))
+                reason = "study_over"
+                break
             if time.monotonic() - last_ping >= 5.0:     # systemd's watchdog: "still drawing"
                 last_ping = time.monotonic()
                 notifier.send("WATCHDOG=1", f"STATUS={scenes.scene.name}, {fps} fps, {kinds.mode} mode, {rest.state}")
@@ -810,9 +862,9 @@ def run(args):
                 touched = True          # someone asked for something: let them see it
                 wanted = read_scene_file(state)
                 if wanted:
-                    if not scenes.switch(wanted, "request") and wanted != scenes.scene.name:
-                        write_scene_file(state, scenes.scene.name)
-                    write_scene_ack(state, wanted, scenes.scene.name == wanted)
+                    if not scenes.switch(wanted, "request") and wanted != scenes.selected:
+                        write_scene_file(state, scenes.selected)
+                    write_scene_ack(state, wanted, scenes.selected == wanted)
                 mode = people_mod.read_mode(state)
                 if mode:
                     set_mode(mode, "request")
@@ -921,8 +973,8 @@ def run(args):
             else:
                 scene.hands, scene.feet = [], []
             if time.monotonic() - last_stamp < .3:
-                scene.hands.extend(body_points.get(103, []))
-                scene.feet.extend(body_points.get(104, []))
+                scene.hands = fuse(scene.hands, body_points.get(103, []), 25*unit)
+                scene.feet = fuse(scene.feet, body_points.get(104, []), 25*unit)
                 seen = seen or bool(scene.hands or scene.feet)
             if radar and radar.present(mono, size):
                 seen = True    # (in the room - or on the floor, with radar.floor set)
@@ -954,14 +1006,15 @@ def run(args):
                     dlog.event("camera_moved", scene=scene.name, **knock[1])
                     from .aligncheck import save_mapping
                     save_mapping(mapper, cal_path, "camera moved")
+                    check.result = {"state": "camera moved"}
                     if align:
                         align.check_soon()
+            if touched or pv is not None:
+                last_input = mono
             if align:
                 # Anyone about? People on the floor (in motion mode the check's own dots look like
                 # movement: only other signs count), the radar, hands and feet from the sensors, and
                 # anyone using the keyboard or mouse in the last minute (from the sofa, perhaps)
-                if touched or pv is not None:
-                    last_input = mono
                 on_floor = sum(1 for p in people if p.cls != POINTER and not (align.active and p.cls == -1))
                 on_floor += bool(radar and radar.present(mono, size)) + bool(scene.hands or scene.feet)
                 on_floor += mono - last_input < 60.0
@@ -974,8 +1027,10 @@ def run(args):
                         dlog.event("align_check", scene=scene.name, **{k: v for k, v in res.items() if k != "H"})
                         if res.get("moved"):
                             align.apply(res["H"], "alignment check")
-                elif align.due(mono, on_floor, can_show and not inter.keys.admin.open and scenes.fade <= 0
-                               and scene.name != "test" and lesson is None):
+                            check.result = {"state": "realigned"}
+                elif not check.active and not check.requested and align.due(
+                        mono, on_floor, can_show and not inter.keys.admin.open and scenes.fade <= 0
+                        and scene.name != "test" and lesson is None):
                     # (not over the floor test or a lesson: a grown-up is setting something up)
                     align.start(mono)
                 # Checks keep failing (they only run on an empty floor): tell the next person who
@@ -1005,6 +1060,7 @@ def run(args):
                 display.canvas.fill((0, 0, 0))
                 inter.toast.draw(display.canvas, inter.unit)
             else:
+                scene.aa = dc["antialias"] and not governor.reduce_effects
                 scene.draw(display.canvas)
                 if (sensors or any(body_points.values())) and scene.name == "test":
                     part = "hands" if int(now / 5) % 2 == 0 else "feet"
@@ -1037,6 +1093,16 @@ def run(args):
             if align and align.active and not dark:
                 align.draw(display.canvas)     # (black and one dot, over everything)
             t2 = time.perf_counter()
+            if not headless:
+                clear = not (dark or seen or people or touched or scenes.fade or lesson or rest.night_dark
+                             or study or flags["snapshot"] or (align and align.active) or inter.keys.admin.open
+                             or scene.name == "test" or mono - last_input < 60.0)
+                result = check.tick(mono, display.canvas, worker,
+                                    clear and status == "ai" and mono - last_stamp < 1,
+                                    rest.state == "resting" and mapper.calibrated and align is not None)
+                if result:
+                    dlog.event("alignment", **result)
+                    inter.toast.show("Alignment " + result["state"], 3)
             display.present()
             if sensors and rest.state == "awake":
                 sensors.presented()
@@ -1051,7 +1117,7 @@ def run(args):
                 log.info("Frame rate %d -> %d fps (%s)", old, fps, why)
                 dlog.event("fps_change", old=old, new=fps, reason=why, scene=scene.name)
 
-            if study and study.get("pictures") and worker and not flags["snapshot"]:
+            if study and study.get("pictures") and worker and not flags["snapshot"] and time.time() < study["until"]:
                 # Study mode with pictures: someone new arrived - what does the camera see, and
                 # what was on the floor? (at most every 2 minutes)
                 arrived = [p for p in people if p.cls != POINTER and p.pid not in known]
@@ -1078,13 +1144,33 @@ def run(args):
                     log.info("Input devices: +%s -%s", added, gone)
                     dlog.event("input_devices", added=added, removed=gone, now=now_devs)
                     devices = now_devs
-                # A study's settings were applied at start: when it ends, restart to go back to
-                # normal logging - at a quiet moment (resting or dark), or 6 hours on at the latest
-                over = time.time() - study["until"] if study else -1
-                if over >= 0 and (rest.state != "awake" or over >= 6 * 3600):
-                    log.info("The study has ended - restarting with normal logging")
-                    dlog.event("study_end", days=study.get("days"))
-                    running, reason = False, "study_over"
+            if not headless and not args.demo and t_now >= next_status:
+                next_status = t_now + 1
+                if (state / "reload-settings").exists():
+                    try:
+                        (state / "reload-settings").unlink()
+                        fresh = config_mod.load(args.config)
+                        ic["click_next"] = fresh["input"]["click_next"]
+                        for field in ("enabled", "volume", "sensitivity"):
+                            cfg["audio"][field] = fresh["audio"][field]
+                        sound.configure(cfg["audio"])
+                        if hasattr(scene, "set_volume"):
+                            scene.set_volume(sound.volume)
+                    except OSError as exc:
+                        log.warning("Live settings unavailable: %s", exc)
+                requested = state / "verify-request"
+                if requested.exists():
+                    try:
+                        check.requested = 0 <= time.time() - float(requested.read_text()) < 15
+                        requested.unlink()
+                    except (ValueError, OSError):
+                        pass
+                count = shared.counters["inferences"]
+                dashboard.report(scenes=scenes, rest=rest, status=status, check=check, shared=shared,
+                                 hz=(count-last_inferences)/max(.1, t_now-status_start), fps=clock.get_fps(),
+                                 cfg=cfg, light=light, plug=plug, sound=sound, sensors=sensors,
+                                 study=bool(study), now=t_now, stamp=last_stamp, mode=kinds.mode)
+                last_inferences, status_start = count, t_now
             if t_now - last_poll >= 1.0:
                 health.poll()
                 last_poll = t_now
@@ -1123,10 +1209,12 @@ def run(args):
                 last_metrics = t_now
 
             if not dark:
+                selected = scenes.selected
                 scenes.tick(dt)
                 if scenes.scene is not scene:
                     prev_counters = {}
-                    write_scene_file(state, scenes.scene.name)
+                if scenes.selected != selected:
+                    write_scene_file(state, scenes.selected)
             frame += 1
             if headless and frame >= args.frames:
                 reason = "frames"
@@ -1246,6 +1334,12 @@ def setup(args, wait=None, stop=None, service=False):
     set_font_bold(cfg["display"].get("font_bold", False))
     size = (int(cfg["display"]["width"]), int(cfg["display"]["height"]))
     state = config_mod.state_dir()
+    align_only = False
+    if service:
+        try:
+            align_only = (state / setup_mod.REQUEST).read_text().strip() == "realign"
+        except OSError:
+            pass
     setup_mod.clear_request(state)   # one try per request: a failure mustn't come back at every start
     from . import calibrate as cal
     from .camera import open_rig
@@ -1263,7 +1357,10 @@ def setup(args, wait=None, stop=None, service=False):
                 # for a grown-up's Tab, F1 or End (or `koi-pond setup`) from now on.
                 setup_mod.dismiss(state, e)
             raise
-        rms, dots = setup_mod.run(display, rig, state, cal, text, wait=wait, stop=stop)
+        if align_only:
+            rms, dots = cal.run(display, rig, state / CALIBRATION_FILE, text=text, color=True)
+        else:
+            rms, dots = setup_mod.run(display, rig, state, cal, text, wait=wait, stop=stop)
     except Exception as e:
         # Say what happened on the floor, where the grown-up is looking (it used to stay on the
         # focus checkerboard, looking frozen)
@@ -1312,7 +1409,8 @@ def test_camera(args):
 
     rig, use_ai = open_rig(cc)
     mapper = Mapper.load(config_mod.state_dir() / CALIBRATION_FILE, rig.size,
-                         (cfg["display"]["width"], cfg["display"]["height"]))
+                         (cfg["display"]["width"], cfg["display"]["height"]),
+                         flip=(cfg["display"]["flip_x"], cfg["display"]["flip_y"]))
     wanted = wanted_classes(rig, cc, use_ai)
     locator = FeetLocator(cc, mapper)        # (the same feet the pond uses: camera.mount)
     motion = MotionDetector(cc["motion_threshold"], cc["motion_min_cells"])

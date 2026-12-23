@@ -419,7 +419,10 @@ def run(display, rig, out_path, text=None, color=False):
     if rms > .025 * min(W, H):
         fail(f"the remaining error is {rms:.1f}px")
     mapper = Mapper(rig.size, (W, H), Hm)
-    mapper.save(out_path, {"rgb_gain": gain, "rms_error_px": round(rms, 2), "dots_seen": len(found), "dots": dots,
+    from .alignment import regional_gain
+    grid = regional_gain(grey, ref, mapper) if color else None
+    mapper.save(out_path, {"flip": list(getattr(display, "flip", (False, False))), "grid": grid,
+                           "rgb_gain": gain, "rms_error_px": round(rms, 2), "dots_seen": len(found), "dots": dots,
                            "contrast": round(contrast, 1) if contrast else None})
     log.info("Saved %s (%d dots, rms error %.1f px)", out_path, len(found), rms)
 
@@ -453,6 +456,7 @@ def focus(display, rig, say, seconds=30, ping=None, stop=None):
     canvas = display.canvas
     start = time.monotonic()
     best = score = 0.0
+    last_left = -1
     log.info("Focus: %d s with the checkerboard", seconds)
     while time.monotonic() - start < seconds:
         if ping:
@@ -468,11 +472,16 @@ def focus(display, rig, say, seconds=30, ping=None, stop=None):
         left = max(0, int(seconds - (time.monotonic() - start)) + 1)
         say(canvas, f"Focus: turn the camera's focus ring slowly. Score {score:.1f}, best {best:.1f} - {left} s left",
             (width//2, 30), 24)
+        if best and left <= 10 and score < .9*best:
+            say(canvas, "Turn back slowly toward the best score", (width//2, 66), 22, (255, 215, 120))
         display.present()
         frame = _grab(rig, 3)
         edges = np.diff(frame, axis=1)
         score = float(np.percentile(abs(edges), 99))
         best = max(best, score)
+        if left != last_left:
+            log.info("Focus %d s left, current %.1f, best %.1f", left, score, best)
+            last_left = left
     log.info("Focus: best score %.1f", best)
 
 

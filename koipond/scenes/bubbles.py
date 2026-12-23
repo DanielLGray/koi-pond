@@ -277,8 +277,8 @@ class Bubbles(Scene):
                     self.pop(b, p)
                 elif speed > 50 * u and d < p.r + 140 * u:
                     push = (1.0 - d / (p.r + 140 * u)) * min(speed, 300 * u) * 1.5 * dt
-                    b.vx += dx / d * push
-                    b.vy += dy / d * push
+                    b.vx += (.75*dx/d + .25*p.vx/speed) * push
+                    b.vy += (.75*dy/d + .25*p.vy/speed) * push
 
         # Bubbles nudge each other apart
         bs = self.bubbles

@@ -20,8 +20,8 @@ log = logging.getLogger("koipond.config")
 DEFAULT_PATH = "/etc/koi-pond/config.toml"
 
 DEFAULTS = {
-    "audio": {"enabled": True, "microphone": False},
-    "sensors": {"enabled": False},
+    "audio": {"enabled": True, "microphone": False, "volume": 100, "sensitivity": 100},
+    "sensors": {"enabled": False, "smoothing": 0.55, "lead_ms": 25},
     # HLK-LD2450 radar on a USB serial adapter: someone's in the room even when the camera can't tell
     "radar": {"enabled": False, "port": "auto", "max_range_m": 6.0, "hold_seconds": 60.0,
               "floor": []},      # the radar's [x, y] (mm) of the floor test's corners 1-4: positions on the floor
@@ -54,6 +54,7 @@ DEFAULTS = {
         "font_bold": False,    # use a heavy sans-serif face for low-contrast floors
         "photometric_compensation": False,  # adapt brightness from the camera's measured light
         # The default ceiling mount is upside down. Set both false for a normal mount.
+        "verify_idle_minutes": 0,
         "flip_x": True,
         "flip_y": True,
     },
@@ -126,6 +127,7 @@ DEFAULTS = {
     "input": {
         "kid_proof": True,     # every key is a toy; grown-ups hold Esc for 3 s for the menu
         "mouse": True,         # the mouse takes part (buttons and wheel do something in each scene)
+        "click_next": True,
         "mouse_rotate": 0,     # 0 | 90 | 180 | 270: turn the mouse's directions to match the floor
         "mouse_speed": 1.0,    # pointer speed (SDL's mouse speed scale)
         "cursor": True,        # draw a ring where the mouse is
@@ -186,6 +188,9 @@ CHOICES = {("pond", "style"): ("water", "dark"), ("camera", "detector"): ("ai", 
            ("weather", "units"): ("auto", "imperial", "metric"),
            ("light", "sensor"): ("auto", "bh1750", "tsl2591"), ("camera", "mount"): ("auto", "wall")}
 RANGES = {
+    ("display", "verify_idle_minutes"): (0, 1440),
+    ("audio", "volume"): (0, 100), ("audio", "sensitivity"): (10, 300),
+    ("sensors", "smoothing"): (0.1, 1.), ("sensors", "lead_ms"): (0, 100),
     ("display", "width"): (160, 3840), ("display", "height"): (90, 2160), ("display", "fps"): (5, 60),
     ("pond", "fish"): (0, 40), ("pond", "fish_size"): (0.3, 3.0), ("pond", "lily_pads"): (0, 20),
     ("pond", "background_brightness"): (0.0, 2.0), ("pond", "fish_brightness"): (0.3, 2.0),

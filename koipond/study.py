@@ -99,6 +99,7 @@ def apply(cfg, state, log_dir, now=None):
             lc["snapshot_keep"] = max(int(lc.get("snapshot_keep", 300)), 20000)
     if not now < st["until"]:
         return None
+    lc["study_until"] = st["until"]  # also enforced by the separate camera process
     lc["detections_hz"] = 10.0
     lc["detection_floor"] = 0.10
     lc["metrics_seconds"] = 5

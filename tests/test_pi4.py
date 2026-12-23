@@ -164,3 +164,31 @@ def test_a_hung_camera_process_is_restarted(fake_picamera2, tmp_path, monkeypatc
         dlog.close()
     events = [json.loads(line) for line in open(next(tmp_path.glob("events-*.jsonl")))]
     assert any(e["type"] == "camera_stall" and e["had_frames"] for e in events)
+
+
+def test_probe_is_ram_only_and_separate_from_study(fake_picamera2, tmp_path):
+    from koipond.camera import CameraProcess
+    cfg = config.load("/nonexistent")
+    dlog = datalog.DataLog(cfg["datalog"], tmp_path)
+    shared = SharedDetections()
+    cam = CameraProcess(cfg["camera"], Mapper((640, 480), (960, 540)), shared, dlog=dlog, dcfg=cfg["datalog"])
+    cam.start()
+    try:
+        assert wait_until(lambda: shared.snapshot()[1] > 0)
+        rid = cam.check.request()
+        frames = []
+
+        def arrived():
+            frame = shared.take_check_frame(rid)
+            if frame is not None:
+                frames.append(frame)
+            return bool(frames)
+
+        assert wait_until(arrived)
+        assert frames[0].shape == (480, 640)
+        assert shared.confidence == .8
+    finally:
+        cam.stop()
+        cam.join(5)
+        dlog.close()
+    assert not list((tmp_path / "snapshots").iterdir())

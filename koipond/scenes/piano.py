@@ -16,11 +16,17 @@ class Piano(Scene):
         self.seen = {}          # key -> when something was last on it
         self.lit = [-1.] * 8
         self.notes = []
-        if pygame.mixer.get_init() == (22050, -16, 2):
+        self.set_volume(cfg["audio"].get("volume", 100)/100 if cfg["audio"]["enabled"] else 0)
+
+    def set_volume(self, volume):
+        if not self.notes and pygame.mixer.get_init() == (22050, -16, 2):
             t = np.arange(22050)/22050
             for step in (0, 2, 4, 5, 7, 9, 11, 12):
                 phase = 2*np.pi*261.63*2**(step/12)*t
                 self.notes.append(waveform(.18*(np.sin(phase)+.3*np.sin(2*phase))*np.exp(-5*t)))
+
+        for note in self.notes:
+            note.set_volume(volume)
 
     def poke(self, x, y):
         i = min(7, max(0, int(8*x/self.w)))
@@ -36,7 +42,9 @@ class Piano(Scene):
         # people play (not a rolling ball, a toy or the cat; the mouse plays by clicking), and only
         # on the keys: the camera sees past the edges of the projection.
         spots = list(getattr(self, "hands", [])) + list(getattr(self, "feet", []))
-        spots += [(p.x, p.y) for p in people if p.cls in BODY]
+        # An overhead torso and its side-camera feet can straddle a key boundary.
+        spots += [(p.x, p.y) for p in people if p.cls in BODY and
+                  all((p.x-x)**2 + (p.y-y)**2 > max(p.r, self.w/10)**2 for x, y in spots)]
         keys = {int(8*x/self.w) for x, y in spots if 0 <= x < self.w and 0 <= y < self.h}
         for i in sorted(keys):
             # A key plays when something arrives on it - not again while someone stays, and not

@@ -606,6 +606,11 @@ class ShiftWatch:
         return S @ A @ np.linalg.inv(S)       # (in camera pixels)
 
 
+def capture_allowed(cfg, reason):
+    """Reject expired study pictures even after a blocking capture or a delayed IPC message."""
+    return reason == "request" or "study_until" not in cfg or time.time() < cfg["study_until"]
+
+
 class CameraWorker(threading.Thread):
     """Runs the camera in the background and publishes people positions in pond pixels."""
 
@@ -699,6 +704,7 @@ class CameraWorker(threading.Thread):
         self._status(kind)
         last_log = last_det = 0.0
         last_snap = time.monotonic()
+        retry_at = last_snap
         last_light = 0.0
         last_sensor = None
         # display.photometric_compensation (passed in with the camera's settings): how bright the
@@ -731,8 +737,17 @@ class CameraWorker(threading.Thread):
             want_check = check.req.value != served
             # (not while the alignment check holds the exposure: its black screen with one dot would
             # count as a dark floor for the brightness, and be saved as a study's timed picture)
-            want_img = self.snapshot_request.is_set() or (
-                snap_every is not None and now - last_snap >= snap_every and not locked)
+            requested = self.snapshot_request.is_set()
+            reason = self.snapshot_request.reason() if requested else None
+            if requested and not capture_allowed(self.dcfg, reason):
+                self.snapshot_request.clear()
+                requested = False
+            due = (not locked and snap_every is not None and now - last_snap >= snap_every
+                   and now >= retry_at and capture_allowed(self.dcfg, "timer"))
+            want_img = requested or due
+            if due:
+                # No inference or empty room? Avoid copying every frame for the next hour.
+                retry_at = now + 1.0
             want_photo = photo and now - last_photo >= 2.0 and not locked
             want_watch = watch is not None and watch.usable and now - watch.last >= watch.every and not locked
             gray = None
@@ -799,6 +814,7 @@ class CameraWorker(threading.Thread):
                 logged.append({"c": cls, "s": round(score, 3), "cam": [round(cx), round(cy)], "r": round(r),
                                "sz": sz, "pond": [round(x), round(y)], "use": bool(use)})
             counters["points"] += len(pts)
+            self.shared.confidence = max((d["s"] for d in logged if d["use"]), default=None) if use_ai else None
             self.shared.publish(pts, kind)
 
             # (with nobody really there, only weak guesses: at most one record a second, and never
@@ -823,15 +839,18 @@ class CameraWorker(threading.Thread):
                     self.dlog.record("camera", "light", kind=kind, **light)
             if want_img and gray is not None:
                 # Periodic snapshots only when someone is there (or hourly, to see the empty floor)
-                requested = self.snapshot_request.is_set()
-                if requested or pts or now - last_snap >= 3600 or self.dcfg.get("snapshot_always"):
-                    if self.dlog:
-                        why = getattr(self.snapshot_request, "reason", lambda: "request")()
-                        # "timer": a study's every-5-minutes picture, taken whether or not anyone
-                        # was seen (the GPU check needs those apart: they show outright misses)
-                        self.dlog.camera_snapshot(gray, logged, why if requested else
-                                                  "timer" if self.dcfg.get("snapshot_always") else "periodic")
-                    self.snapshot_request.clear()
+                if requested:
+                    if self.dlog and capture_allowed(self.dcfg, reason):
+                        self.dlog.camera_snapshot(gray, logged, reason)
+                    if self.snapshot_request.reason() == reason:
+                        self.snapshot_request.clear()
+                    # A coincident timer gets its own frame, independent of visitor frequency.
+                    if due:
+                        retry_at = now
+                elif due and (pts or now - last_snap >= 3600 or self.dcfg.get("snapshot_always")):
+                    why = "timer" if self.dcfg.get("snapshot_always") else "periodic"
+                    if self.dlog and capture_allowed(self.dcfg, why):
+                        self.dlog.camera_snapshot(gray, logged, why)
                     last_snap = now
             if self.log_detections and logged and now - last_log > 1.0:
                 last_log = now
@@ -891,7 +910,7 @@ class _ToParent:
 
     # SharedDetections
     def publish(self, points, kind):
-        self._put(("publish", points, kind, dict(self.counters)))
+        self._put(("publish", points, kind, dict(self.counters), getattr(self, "confidence", None)))
 
     def set_status(self, status):
         self._put(("status", status))
@@ -1120,7 +1139,7 @@ class CameraProcess:
     def _handle(self, msg):
         kind = msg[0]
         if kind == "publish":
-            _, pts, k, counters = msg
+            _, pts, k, counters, self.shared.confidence = msg
             self.last_result, self.had_result = time.monotonic(), True
             self.shared.publish(pts, k)
             for key, v in counters.items():
@@ -1143,7 +1162,7 @@ class CameraProcess:
             self.dlog.detection(**msg[1])
         elif kind == "record":
             self.dlog.record(msg[1], msg[2], **msg[3])
-        elif kind == "snapshot":
+        elif kind == "snapshot" and capture_allowed(self.dcfg, msg[3]):
             self.dlog.camera_snapshot(msg[1], msg[2], msg[3])
 
     def _pump(self):

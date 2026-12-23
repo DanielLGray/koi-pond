@@ -451,7 +451,9 @@ class Pond(Scene):
                 threats.append((p.x, p.y, p.r + 20 * u, 0.6))  # don't swim into feet
             else:
                 s = min(1.0, 0.3 + speed / (240.0 * u))
-                threats.append((p.x, p.y, p.r + self.scare_radius * (0.5 + 0.6 * s), s))
+                # Bias flight away from the next footfall, with a cap for noisy detections.
+                lead = min(.075, 38*u/max(speed, 1.))
+                threats.append((p.x + lead*p.vx, p.y + lead*p.vy, p.r + self.scare_radius * (0.5 + 0.6 * s), s))
             if p.travel >= self.footstep:
                 p.travel = 0.0
                 ring = RING

@@ -161,11 +161,16 @@ class PeopleTracker:
         points = [(p[0], p[1], p[2], p[3] if len(p) > 3 else 0, p[4] if len(p) > 4 else 0.0) for p in points
                   if math.isfinite(p[0]) and math.isfinite(p[1]) and math.isfinite(p[2])]   # a bad mapping
         pairs = []
-        for i, (x, y, _, _, _) in enumerate(points):
+        for i, (x, y, _, cls, _) in enumerate(points):
             for p in self.people:
+                if p.cls != cls and not (p.cls in (0, 101, 102) and cls in (0, 101, 102)):
+                    continue  # never carry size history between a toy, pet and person
                 d = math.hypot(p.x - x, p.y - y)
                 if d < self.match_dist + p.r:
-                    pairs.append((d, i, p))
+                    # Prefer the track moving towards this observation at crossings.
+                    lead = min(.12, max(0., now - p.seen))
+                    ahead = math.hypot(p.x + lead*p.vx - x, p.y + lead*p.vy - y)
+                    pairs.append((.3 * d + .7 * ahead, i, p))
         pairs.sort(key=lambda t: t[0])
         used_pts, used_people = set(), set()
         for d, i, p in pairs:

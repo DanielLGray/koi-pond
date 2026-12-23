@@ -206,6 +206,17 @@ def save_mapping(mapper, path, why):
         extra = {k: v for k, v in old.items() if k not in ("version", "created", "camera_size", "pond_size", "homography")}
     except (OSError, ValueError):
         pass
+    # The in-memory map is already in the current display orientation. Tag it accordingly
+    # so restarting after a camera knock cannot apply a second flip to the same map.
+    flip = getattr(mapper, "flip", None)
+    if flip is not None:
+        previous = extra.get("flip")
+        grid = extra.get("grid")
+        if isinstance(previous, list) and len(previous) == 2 and isinstance(grid, list) and len(grid) == 12:
+            extra["grid"] = [grid[(2-y if previous[1] != flip[1] else y)*4 +
+                                  (3-x if previous[0] != flip[0] else x)]
+                             for y in range(3) for x in range(4)]
+        extra["flip"] = list(flip)
     extra.update(adjusted=time.strftime("%Y-%m-%dT%H:%M:%S"), adjusted_why=why)
     try:
         mapper.save(path, extra)

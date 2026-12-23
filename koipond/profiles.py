@@ -5,7 +5,7 @@ import re
 
 import numpy as np
 
-from .config import state_dir
+from .config import state_dir, load
 from .geometry import Mapper, homography_problem, reprojection_errors
 
 
@@ -32,7 +32,7 @@ def drift(old, new):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["save", "restore", "compare", "list", "shift"])
+    parser.add_argument("action", choices=["save", "restore", "compare", "list", "shift", "tag", "undo"])
     parser.add_argument("args", nargs="*")
     a = parser.parse_args()
     root = state_dir()
@@ -42,11 +42,27 @@ def main():
     if a.action == "list":
         print(*(p.stem for p in sorted(folder.glob("*.json"))), sep="\n")
         return
-    if a.action == "shift":
+    dc = load()["display"]
+    flip = [dc["flip_x"], dc["flip_y"]]
+    if a.action == "tag":
+        if not active.exists():
+            return
+        data = read(active)
+        if "flip" in data:
+            return
+        data["flip"] = flip
+    elif a.action == "undo":
+        backups = sorted(folder.glob("before-*.json"))
+        if not backups:
+            parser.error("No previous calibration to restore.")
+        data = read(backups[-1])
+    elif a.action == "shift":
         dx, dy = map(int, a.args)
         data = read(active)
         if max(abs(dx), abs(dy)) > min(data["pond_size"]) / 5:
             parser.error("Large shift. Run koi-pond calibrate instead.")
+        old = data.setdefault("flip", flip)
+        dx, dy = [(-d if old[i] != flip[i] else d) for i, d in enumerate((dx, dy))]
         data["homography"] = [[1, 0, dx], [0, 1, dy], [0, 0, 1]] @ np.array(data["homography"])
         data.pop("rms_error_px", None)
     else:
