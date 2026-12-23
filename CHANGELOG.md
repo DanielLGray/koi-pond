@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.11.3: calibrating a camera that can't see the whole picture
+
+* **"The camera's view folds over" when part of the picture is out of view.** A dot the camera
+  couldn't see still got "found": its light on a wall, or a bright patch at the edge of the camera's
+  view. Those false dots bent the whole mapping until it failed the sanity check. Now a dot touching
+  the edge of the camera's picture doesn't count, a dot is its own bright blob (not the middle of
+  it and its reflection), and calibration keeps the largest set of dots that agree on one floor,
+  leaving out the rest. The log (and the message, if it still fails) says which side of the
+  picture the camera can't see.
+* Every calibration saves `calibration-view.png`: what the camera saw, each dot marked.
+* The lens correction is only kept when it still makes a sensible floor.
+* **Focus takes as long as you need**: up to 3 minutes, ended with Enter or a click, with a steadier
+  score and a bar.
+
 ## 2.11.2
 
 * Changing the play mode leaves the glare shield in place. Unknown heights get wider coverage.

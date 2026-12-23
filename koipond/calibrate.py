@@ -282,11 +282,85 @@ def find_dot(diff, min_peak=20.0):
     mask = small > peak * 0.5
     if mask.mean() > 0.08:  # far too big: room lights changed, not our dot
         return None, peak
-    ys, xs = np.nonzero(mask)
+    # Only the blob around the brightest spot: the dot's light bouncing off a wall makes a second
+    # bright patch, and averaging the two would put the dot between them
+    py, px = np.unravel_index(int(np.argmax(small)), small.shape)
+    r = max(8, int(0.08 * max(small.shape)))
+    y0, x0 = max(0, py - r), max(0, px - r)
+    win = mask[y0:py + r + 1, x0:px + r + 1]
+    ys, xs = np.nonzero(win)
+    ys, xs = ys + y0, xs + x0
+    sh, sw = small.shape
+    if ys.min() == 0 or xs.min() == 0 or ys.max() == sh - 1 or xs.max() == sw - 1:
+        # Touching the edge of the picture: a dot cut off (its middle would be wrong), or the dot's
+        # light on a wall beyond what the camera sees. Either way, not a dot to line up on.
+        return None, peak
     wts = small[ys, xs]
     cx = float((xs * wts).sum() / wts.sum()) * 2 + 0.5
     cy = float((ys * wts).sum() / wts.sum()) * 2 + 0.5
     return (cx, cy), peak
+
+
+def consistent(cam, pond, cam_size, pond_size, tol):
+    """The largest set of dots that agree on one believable floor mapping (every 4 of them tried:
+    at most 495 for 12 dots), as a boolean mask - or None if no 4 dots make a believable one.
+    A dot the camera didn't really see (it was out of view, and light on the wall was taken for
+    it) disagrees with the rest and is left out, instead of bending the whole mapping."""
+    from itertools import combinations
+    cam, pond = np.asarray(cam, float), np.asarray(pond, float)
+    best, best_err = None, float("inf")
+    for idx in combinations(range(len(cam)), 4):
+        try:
+            H = find_homography(cam[list(idx)], pond[list(idx)])
+        except ValueError:
+            continue
+        if homography_problem(H, cam_size, pond_size):
+            continue
+        err = np.array(reprojection_errors(H, cam, pond))
+        inl = err < tol
+        score = float(np.sqrt((err[inl] ** 2).mean())) if inl.any() else float("inf")
+        if best is None or inl.sum() > best.sum() or (inl.sum() == best.sum() and score < best_err):
+            best, best_err = inl, score
+    return best
+
+
+def describe_dots(targets, size):
+    """Where some dots are on the picture, in the floor test's terms (corners 1-4)."""
+    W, H = size
+    sides = []
+    for name, test in (("top (corners 1-2 in the floor test)", lambda x, y: y < 0.3 * H),
+                       ("bottom (corners 3-4)", lambda x, y: y > 0.7 * H),
+                       ("left (corners 1 and 4)", lambda x, y: x < 0.3 * W),
+                       ("right (corners 2 and 3)", lambda x, y: x > 0.7 * W)):
+        n = sum(1 for x, y in targets if test(x, y))
+        if n and n >= len(targets) / 2:
+            sides.append(name)
+    return " and ".join(sides) if sides else "around the picture"
+
+
+def save_view(path, img, dots, size_cam):
+    """What the camera saw, with each dot marked where it was found (green: used, red: left out),
+    numbered 1-12 in the order they were shown. For checking the camera covers the picture."""
+    try:
+        import pygame
+        g = np.clip(np.asarray(img, dtype=np.float32), 0, 255)
+        g = (255 * (g / max(1.0, float(np.percentile(g, 99.5)))) ** 0.6).clip(0, 255).astype(np.uint8)
+        surf = pygame.surfarray.make_surface(np.repeat(g.T[:, :, None], 3, axis=2))
+        pygame.font.init()
+        font = pygame.font.Font(None, 22)
+        for k, d in enumerate(dots):
+            if d.get("camera") is None:
+                continue
+            x, y = (int(v) for v in d["camera"])
+            color = (40, 220, 90) if d.get("used", True) else (240, 50, 50)
+            pygame.draw.circle(surf, color, (x, y), 9, 2)
+            surf.blit(font.render(str(k + 1), True, color), (x + 10, y - 8))
+        tmp = path.with_name(path.stem + ".tmp.png")
+        pygame.image.save(surf, str(tmp))
+        tmp.replace(path)
+        log.info("What the camera saw: %s", path)
+    except Exception as e:  # noqa: BLE001 - a picture for checking, never worth failing over
+        log.warning("Couldn't save the camera's view (%s)", e)
 
 
 GREY = 110  # the settle colour; in linear light it's ~15.5 % of white
@@ -391,39 +465,61 @@ def run(display, rig, out_path, text=None, color=False):
             f"Only saw {len(found)} of 12 dots. Check the camera can see the whole projection, "
             "the lens is focused, and the room isn't too bright.")
 
-    def fail(why):   # keep the old calibration: a wrong one is worse than a rough one
-        raise CalibrationError(f"Saw {len(found)} dots, but {why}. The previous calibration is kept. Check the "
-                               "camera sees the whole projection and nothing moved, then try again.")
+    view = out_path.parent / "calibration-view.png"
+    seen = [d for d in dots if d["camera"] is not None]
+    missing = [tuple(d["target"]) for d in dots if d["camera"] is None]
+
+    def fail(why, left_out=()):   # keep the old calibration: a wrong one is worse than a rough one
+        save_view(view, grey, dots, rig.size)
+        where = left_out or missing
+        hint = (f" The dots that don't fit are at the {describe_dots(where, (W, H))} of the picture: the camera "
+                "probably can't see that part (light on a wall was taken for those dots). Point the camera "
+                "toward the middle of the picture so it sees all of it." if where else
+                " Check the camera sees the whole projection and nothing moved.")
+        raise CalibrationError(f"Saw {len(found)} dots, but {why}. The previous calibration is kept.{hint} "
+                               f"What the camera saw: {view} (green: dots used, red: left out).")
 
     cam = np.array([f[0] for f in found])
     pond = np.array([f[1] for f in found])
+    keep = np.ones(len(cam), bool)
+    if len(found) >= 6:
+        best = consistent(cam, pond, rig.size, (W, H), max(15.0, 0.04 * min(W, H)))
+        if best is None:
+            fail("no four of them make a sensible floor")
+        if best.sum() < max(6, len(found) - 4):
+            for d, ok in zip(seen, best):
+                d["used"] = bool(ok)
+            fail(f"only {int(best.sum())} of them line up with each other",
+                 [tuple(d["target"]) for d, ok in zip(seen, best) if not ok] + missing)
+        keep = best
+        if not keep.all():
+            for d, ok in zip(seen, keep):
+                d["used"] = bool(ok)
+            log.info("Leaving out %d dot(s) that don't line up with the rest (%s): the camera may not see "
+                     "the %s of the picture", int((~keep).sum()),
+                     ", ".join(str(dots.index(d) + 1) for d, ok in zip(seen, keep) if not ok),
+                     describe_dots([tuple(d["target"]) for d, ok in zip(seen, keep) if not ok], (W, H)))
+    cam, pond = cam[keep], pond[keep]
     try:
         Hm = find_homography(cam, pond)
     except ValueError as e:
         fail(str(e))
     errs = np.array(reprojection_errors(Hm, cam, pond))
-    if len(found) >= 6:
-        keep = errs < max(15.0, 3 * float(np.median(errs)))
-        if keep.sum() >= 4 and not keep.all():
-            log.info("Dropping %d outlier dot(s)", int((~keep).sum()))
-            cam, pond = cam[keep], pond[keep]
-            try:
-                Hm = find_homography(cam, pond)
-            except ValueError as e:
-                fail(str(e))
-            errs = np.array(reprojection_errors(Hm, cam, pond))
+    why = homography_problem(Hm, rig.size, (W, H))
+    if why:
+        fail(why)
     # The lens bends straight lines a little: with enough dots, straighten them out too (and keep
-    # the bend only when it clearly fits better)
+    # the bend only when it clearly fits better, and still makes a sensible floor)
     k1, Hk, rms_k = fit_lens(cam, pond, rig.size)
+    if k1 and homography_problem(Hk, rig.size, (W, H)):
+        log.info("Not using a lens correction of %+.3f: it doesn't make a sensible floor", k1)
+        k1 = 0.0
     if k1:
         rms0 = float(np.sqrt((errs ** 2).mean()))
         log.info("Lens correction %+.3f: error %.1f px -> %.1f px", k1, rms0, rms_k)
         Hm = Hk
         ux, uy = undistort(cam[:, 0], cam[:, 1], k1, rig.size)
         errs = np.array(reprojection_errors(Hm, np.column_stack([ux, uy]), pond))
-    why = homography_problem(Hm, rig.size, (W, H))
-    if why:
-        fail(why)
     rms = float(np.sqrt((errs ** 2).mean()))
     if rms > .025 * min(W, H):
         fail(f"the remaining error is {rms:.1f}px")
@@ -434,6 +530,13 @@ def run(display, rig, out_path, text=None, color=False):
                            "rgb_gain": gain, "rms_error_px": round(rms, 2), "dots_seen": len(found), "dots": dots,
                            "contrast": round(contrast, 1) if contrast else None})
     log.info("Saved %s (%d dots, rms error %.1f px)", out_path, len(found), rms)
+    save_view(view, grey, dots, rig.size)
+    unseen = [k + 1 for k, d in enumerate(dots) if d["camera"] is None or d.get("used") is False]
+    if unseen:
+        log.warning("The camera didn't see dot%s %s, at the %s of the picture: it can't follow anyone there. "
+                    "Point it toward the middle of the picture (what it saw: %s)", "s" if len(unseen) > 1 else "",
+                    ", ".join(map(str, unseen)), describe_dots([tuple(dots[k - 1]["target"]) for k in unseen], (W, H)),
+                    view)
 
     # Show what the camera covers, so you can see whether it sees the whole pond.
     cw, ch = rig.size
@@ -458,40 +561,65 @@ def run(display, rig, out_path, text=None, color=False):
     return rms, len(found)
 
 
-def focus(display, rig, say, seconds=30, ping=None, stop=None):
-    """A relative edge score from the same projected checkerboard at each lens setting.
-    ping: called every frame (the service's watchdog); stop: returns True to end early."""
+FOCUS_S = 180         # the longest the focus step waits (press Enter or click when it's done)
+
+
+def focus(display, rig, say, seconds=FOCUS_S, ping=None, stop=None):
+    """A relative edge score from the same projected checkerboard at each lens setting. Turn the
+    lens slowly; when the score has peaked, press Enter (or space, or click) to go on - or it goes on
+    by itself after `seconds`. The score shown is the middle of the last few frames, so it doesn't
+    jump about. ping: called every frame (the service's watchdog); stop: returns True to end early."""
+    pg = display.pg
     width, height = display.size
     canvas = display.canvas
     start = time.monotonic()
     best = score = 0.0
+    recent = []
     last_left = -1
-    log.info("Focus: %d s with the checkerboard", seconds)
+    log.info("Focus: up to %d s with the checkerboard (Enter or a click when it's sharp)", seconds)
     while time.monotonic() - start < seconds:
         if ping:
             ping()
         if stop and stop():
             return
-        display.pg.event.pump()
+        done = False
+        for ev in pg.event.get():
+            if time.monotonic() - start < 3:
+                continue                   # (a key still held from starting setup isn't "done")
+            if ev.type == pg.KEYDOWN and ev.key in (pg.K_RETURN, pg.K_KP_ENTER, pg.K_SPACE):
+                done = True
+            elif ev.type == pg.MOUSEBUTTONDOWN and getattr(ev, "button", 1) == 1:
+                done = True
+        if done:
+            log.info("Focus: done by hand after %d s", time.monotonic() - start)
+            break
         canvas.fill((12, 12, 12))
         for i in range(14):
             for j in range(8):
                 if (i+j) % 2:
                     canvas.fill((235, 235, 235), (width*(i+1)//16, height*(j+2)//11, width//16, height//11))
         left = max(0, int(seconds - (time.monotonic() - start)) + 1)
-        say(canvas, f"Focus: turn the camera's focus ring slowly. Score {score:.1f}, best {best:.1f} - {left} s left",
+        say(canvas, f"Focus: turn the camera's focus ring slowly. Score {score:.1f}, best {best:.1f}",
             (width//2, 30), 24)
-        if best and left <= 10 and score < .9*best:
-            say(canvas, "Turn back slowly toward the best score", (width//2, 66), 22, (255, 215, 120))
+        say(canvas, f"Press Enter or click when it's as sharp as it gets ({_clock(left)} left)",
+            (width//2, 62), 22, (200, 210, 220))
+        bar = int(width * 0.5 * min(1.0, score / best)) if best else 0
+        canvas.fill((60, 60, 60), (width//4, height - 36, width//2, 14))
+        canvas.fill((90, 220, 120) if best and score >= .97 * best else (230, 200, 90),
+                    (width//4, height - 36, bar, 14))
+        if best and score < .9*best:
+            say(canvas, "Turn back slowly toward the best score", (width//2, 94), 22, (255, 215, 120))
         display.present()
         frame = _grab(rig, 3)
         edges = np.diff(frame, axis=1)
-        score = float(np.percentile(abs(edges), 99))
+        recent.append(float(np.percentile(abs(edges), 99)))
+        del recent[:-5]
+        score = float(np.median(recent))
         best = max(best, score)
-        if left != last_left:
+        if left != last_left and left % 10 == 0:
             log.info("Focus %d s left, current %.1f, best %.1f", left, score, best)
             last_left = left
-    log.info("Focus: best score %.1f", best)
+    log.info("Focus: best score %.1f, ended on %.1f", best, score)
 
 
 def neutral_gain(lit, dark):
