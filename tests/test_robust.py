@@ -95,6 +95,20 @@ def test_stats_survive_damaged_logs(tmp_path):
     assert s["visitors"]["count"] == 1
 
 
+def test_stats_survive_impossible_times(tmp_path):
+    """A damaged timestamp (1e300) in any stream: the clock functions would throw on it."""
+    import datetime
+    d = tmp_path / "logs"
+    d.mkdir()
+    today = datetime.date.today().isoformat()
+    (d / f"camera-{today}.jsonl").write_text('{"type": "light", "lux": 5, "ts": 1e300}\n')
+    (d / f"events-{today}.jsonl").write_text(
+        '{"type": "calibration", "ok": true, "ts": 1e20}\n{"type": "visitor", "dwell_s": 3, "ts": -1e300}\n')
+    s = stats.summarise(d, 7)
+    stats.format_text(s)
+    assert s["visitors"]["count"] == 1
+
+
 @pytest.mark.parametrize("size", [(160, 90), (100, 1000), (1000, 100)])
 def test_tiny_and_thin_pictures(size):
     pygame.display.init()

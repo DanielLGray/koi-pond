@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.11.10: fixes from a fourth review
+
+* **How camera processes end.** `koi-pond diagnostics` counts how they ended
+  (`camera_exits_by_code`: stopped, killed, crashed, or "not stopped" - stuck in the camera
+  driver, which only a restart of the Pi clears) and how long they ran
+  (`camera_process_lived_s`). A camera process that won't stop now says so in the log.
+* **The voice's phrase cache** was only trimmed when the pond started, so one left on for weeks
+  kept every "That's B. Find the letter Q!" it ever made. It's trimmed as it goes now.
+* **`koi-pond stats` stopped on a damaged timestamp** (a number too big for the clock, from a
+  bad spot on the card) instead of leaving that one record's time out.
+
 ## 2.11.9: camera stalls explained, and fixes from a third review
 
 * **Camera stalls say what stopped.** A stall now records whether pictures kept coming without

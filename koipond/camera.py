@@ -1306,6 +1306,11 @@ class CameraProcess:
                 if self.proc.is_alive():
                     self.proc.kill()
                     self.proc.join(3.0)
+                if self.proc.is_alive():
+                    # (stuck inside the camera driver: it holds the camera, so each new process
+                    # fails to open it until the Pi restarts)
+                    log.error("The old camera process (%s) won't stop - it's stuck in the camera driver. "
+                              "Restart the Pi if the camera doesn't come back.", self.proc.pid)
             code = self.proc.exitcode
             lived = time.monotonic() - self.started_at
             if lived > 60:

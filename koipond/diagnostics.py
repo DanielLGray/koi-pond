@@ -34,6 +34,7 @@ def summarize(records):
     readings = defaultdict(lambda: array("d"))
     flags = Counter()
     stall_days = Counter()      # (are the camera's stalls every day, or one bad night?)
+    exit_codes = Counter()      # (how camera processes ended: -15 stopped, -9 killed, "not stopped"...)
     windows = active = 0
     mapping = None
 
@@ -55,6 +56,13 @@ def summarize(records):
                     stall_days[time.strftime("%Y-%m-%d", time.localtime(row["ts"]))] += 1
                 if number(row.get("frames_without_results")) and row["frames_without_results"] > 0:
                     flags["camera_network_stopped"] += 1     # frames kept coming; the AI network didn't
+            if kind == "camera_process_exit":
+                code = row.get("code")
+                if code is None:
+                    exit_codes["not stopped"] += 1           # still running after a kill: the driver hung
+                elif type(code) is int and -64 <= code <= 255:
+                    exit_codes[str(code)] += 1
+                sample("camera_process_lived_s", row.get("lived_s"), 10**8)
             if kind == "setup" and row.get("ok") is False and not row.get("skipped"):
                 flags["setup_failed"] += 1
             if kind == "calibration" and row.get("ok") is False:
@@ -166,6 +174,9 @@ def summarize(records):
         checks.append("Check cooling and power before increasing compute load.")
     if flags["below_85_percent_target"]:
         checks.append("Compare draw, update and present costs. Check resolution and display refresh.")
+    if exit_codes["not stopped"]:
+        checks.append("A camera process couldn't be stopped (stuck in the camera driver): restart the Pi "
+                      "(sudo reboot). If it keeps happening, check the camera cable.")
     if flags["camera_network_stopped"]:
         checks.append("The AI Camera kept sending pictures but its network stopped: update the Pi "
                       "(sudo apt update && sudo apt full-upgrade) for newer IMX500 firmware.")
@@ -203,6 +214,7 @@ def summarize(records):
                 flagged_windows={k: v for k, v in flags.items() if k not in REPORT_EVENTS},
                 events={k: flags[k] for k in REPORT_EVENTS if flags[k]},
                 camera_stalls_by_day=dict(sorted(stall_days.items())),
+                camera_exits_by_code=dict(sorted(exit_codes.items())),
                 suggested_checks=checks)
 
 

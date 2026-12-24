@@ -3,6 +3,7 @@ import os
 import sys
 import time
 import types
+from pathlib import Path
 
 import pytest
 
@@ -204,5 +205,24 @@ def test_the_phrase_cache_is_trimmed_at_start(tmp_path, monkeypatch):
             time.sleep(0.02)
         left = sorted(p.name for p in folder.glob("*.wav"))
         assert left == [f"{n:016x}.wav" for n in range(7, 12)]     # the newest kept
+    finally:
+        v.close()
+
+
+def test_the_phrase_cache_is_trimmed_while_running(tmp_path, monkeypatch):
+    """A pond left on for weeks: the cache is kept to KEEP phrases as it goes, not only at a start."""
+    folder = tmp_path / "v"
+
+    def fake_espeak(cmd, **k):
+        Path(cmd[cmd.index("-w") + 1]).write_bytes(b"RIFF")
+    monkeypatch.setattr(voice.Voice, "KEEP", 30)
+    v = voice.Voice(folder, run=fake_espeak, which=lambda n: "/usr/bin/espeak-ng")
+    try:
+        v.prepare([f"Find the number {n}!" for n in range(250)])
+        end = time.monotonic() + 10
+        while v.made < 250 and time.monotonic() < end:
+            time.sleep(0.02)
+        assert v.made == 250
+        assert len(list(folder.glob("*.wav"))) <= 30 + 50     # (trimmed every 100 made)
     finally:
         v.close()

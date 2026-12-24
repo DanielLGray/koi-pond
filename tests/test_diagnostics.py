@@ -114,3 +114,17 @@ def test_camera_stalls_are_counted_by_day_and_by_kind():
     assert sum(days.values()) == 3 and len(days) == 2 and sorted(days.values()) == [1, 2]
     assert result["events"]["camera_stall"] == 4 and result["events"]["camera_network_stopped"] == 1
     assert any("network stopped" in c for c in result["suggested_checks"])
+
+
+def test_camera_process_exits_are_counted_by_how_they_ended():
+    records = [("events", {"type": "camera_process_exit", "code": -15, "lived_s": 40.0}),
+               ("events", {"type": "camera_process_exit", "code": -15, "lived_s": 200.0}),
+               ("events", {"type": "camera_process_exit", "code": None, "lived_s": 185.0}),
+               ("events", {"type": "camera_process_exit", "code": 1, "lived_s": 2.0}),
+               ("events", {"type": "camera_process_exit", "code": "secret text", "lived_s": "x"}),
+               ("events", {"type": "camera_process_exit", "code": True})]
+    result = diag.summarize(records)
+    assert result["camera_exits_by_code"] == {"-15": 2, "1": 1, "not stopped": 1}
+    assert result["measurements"]["camera_process_lived_s"]["median"] == 112.5
+    assert any("sudo reboot" in c for c in result["suggested_checks"])
+    assert diag.summarize([])["camera_exits_by_code"] == {}

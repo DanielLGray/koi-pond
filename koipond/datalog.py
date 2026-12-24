@@ -276,6 +276,7 @@ class DataLog:
             cur[1].close()
             del self._open[stream]
             self._compress(self.dir / f"{stream}-{cur[0]}.jsonl")
+            self._tidy_tmp()
             self._prune()
         self.dir.mkdir(parents=True, exist_ok=True)   # someone may have cleared the logs folder
         f = open(self.dir / f"{stream}-{day}.jsonl", "a", encoding="utf-8")

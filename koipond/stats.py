@@ -52,6 +52,8 @@ def clean(r):
         if (k in _NUMBERS and not _num(v)) or (k in _TABLES and not isinstance(v, dict)) or \
                 (k in _TEXT and not isinstance(v, str)) or (k == "sid" and not isinstance(v, str)):
             del r[k]
+    if "ts" in r and not 0 <= r["ts"] < 1e10:     # (a damaged one: the clock functions can't take it)
+        del r["ts"]
     for k in ("frame_ms", "work_ms", "log", "input", "sys", "camera", "counters", "rest"):
         if k in r:   # tables of numbers (plus the camera's status words and the under-voltage flag)
             r[k] = {kk: vv for kk, vv in r[k].items()

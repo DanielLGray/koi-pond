@@ -108,7 +108,10 @@ class Voice:
             text = self.jobs.get()
             if text is None:
                 return
+            made = self.made
             self._make(text)
+            if self.made != made and self.made % 100 == 0:
+                self.tidy()   # (a pond left on for weeks makes thousands, otherwise)
 
     def prepare(self, texts):
         """Make these phrases now, in the background, so they're ready when wanted."""
