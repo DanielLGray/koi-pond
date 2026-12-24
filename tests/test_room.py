@@ -111,3 +111,20 @@ def test_old_calibrations_dont_pile_up(tmp_path, monkeypatch):
     ours = [p for p in (tmp_path / "profiles").glob("before-*.json") if p.stem[7:].isdigit()]
     assert len(ours) == 5
     assert (tmp_path / "profiles" / "before-kitchen.json").exists()
+
+
+def test_undo_uses_the_automatic_backup_not_a_room_saved_by_hand(tmp_path, monkeypatch):
+    monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
+    active = tmp_path / "calibration.json"
+    size = (640, 480)
+    Mapper(size, size, np.eye(3)).save(active)
+
+    def run(*args):
+        monkeypatch.setattr(sys, "argv", ["profile", *args])
+        profiles.main()
+
+    run("save", "before-party")                  # a room saved by hand, named like a backup
+    run("shift", "12", "-5")
+    run("shift", "4", "0")
+    run("undo")                                  # back to the first shift, not to the party
+    assert Mapper.load(active, size, size).to_pond(20, 20) == (32, 15)

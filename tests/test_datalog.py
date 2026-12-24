@@ -374,3 +374,74 @@ def test_report_rebuilds_public_toml_and_fails_closed(tmp_path, monkeypatch):
     p.write_text('{"type":"session_start","config":{"pl\\u0075g":{"password":"hidden"}}}\n'
                  '{"type":"session_start","config":{"alerts":{"ntfy":"hidden"\n')
     assert b"hidden" not in b"".join(report._public_records(p))
+
+
+def test_a_card_filling_up_while_compressing_leaves_no_broken_part(tmp_path, monkeypatch):
+    import gzip as gz_mod
+    import shutil
+
+    from koipond import datalog
+    dl = datalog.DataLog({"enabled": True}, tmp_path)
+    old = tmp_path / "events-2026-01-01.jsonl"
+    gz = tmp_path / "events-2026-01-01.jsonl.gz"
+    with gz_mod.open(gz, "wt") as f:
+        f.write('{"type": "a"}\n')
+    old.write_text("".join(f'{{"type": "b", "n": {i}}}\n' for i in range(5000)))
+    real = shutil.copyfileobj
+
+    def full(src, dst, *a):
+        dst.write(src.read(1000))
+        dst.flush()
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(datalog.shutil, "copyfileobj", full)
+    dl._compress(old)
+    assert old.exists()                                    # kept, to be tried again
+    with gz_mod.open(gz, "rt") as f:
+        assert f.read() == '{"type": "a"}\n'              # the earlier part still reads, alone
+    monkeypatch.setattr(datalog.shutil, "copyfileobj", real)
+    dl._compress(old)
+    with gz_mod.open(gz, "rt") as f:
+        lines = f.read().splitlines()
+    assert len(lines) == 5001 and not old.exists()
+    dl.close()
+
+
+def test_a_power_cut_while_compressing_hides_nothing(tmp_path, monkeypatch):
+    """Cut off half way (no exception handler runs), then started again: every record reads."""
+    import gzip as gz_mod
+    import os
+    import time as time_mod
+
+    from koipond import datalog
+
+    class PowerCut(BaseException):
+        pass
+
+    dl = datalog.DataLog({"enabled": True}, tmp_path)
+    old = tmp_path / "events-2026-01-01.jsonl"
+    gz = tmp_path / "events-2026-01-01.jsonl.gz"
+    old.write_text("".join(f'{{"type": "b", "n": {i}}}\n' for i in range(5000)))
+    real = datalog.shutil.copyfileobj
+
+    def cut(src, dst, *a):
+        if not isinstance(dst, gz_mod.GzipFile):
+            return real(src, dst, *a)
+        dst.write(src.read(100000))
+        dst.flush()                                         # (some of it on the card)
+        raise PowerCut
+    monkeypatch.setattr(datalog.shutil, "copyfileobj", cut)
+    try:
+        dl._compress(old)
+    except PowerCut:
+        pass
+    assert old.exists()
+    for left in tmp_path.glob(".compressing-*"):
+        os.utime(left, (time_mod.time() - 7200,) * 2)
+    monkeypatch.setattr(datalog.shutil, "copyfileobj", real)
+    dl._maintain()
+    with gz_mod.open(gz, "rt") as f:
+        assert len(f.read().splitlines()) == 5000
+    assert not old.exists() and not list(tmp_path.glob(".compressing-*"))
+    from koipond import stats
+    assert sum(1 for _ in stats.iter_records(tmp_path, 100000, streams=("events",))) == 5000
+    dl.close()

@@ -33,6 +33,7 @@ from pathlib import Path
 SCHEMA = 1
 log = logging.getLogger("koipond.datalog")
 FLUSH_SECONDS = 10.0
+TMP_PREFIX = ".compressing-"   # (never matches the logs' *-YYYY-MM-DD.jsonl* names)
 
 
 def today():
@@ -293,18 +294,44 @@ class DataLog:
 
     def _compress(self, path):
         """Append path's contents to path.gz (multi-member gzip is valid) and delete it."""
+        # Built whole beside it and swapped in: a full card or a power cut half way through used
+        # to leave a cut-off part in the .gz, and every part after it (the plain file compressed
+        # again on the next start) was hidden from every reader - the whole day, usually.
+        gz = Path(str(path) + ".gz")
+        tmp = path.parent / f"{TMP_PREFIX}{os.getpid()}"
         try:
-            with open(path, "rb") as src, gzip.open(str(path) + ".gz", "ab") as dst:
-                shutil.copyfileobj(src, dst)
+            with open(tmp, "wb") as out:
+                if gz.exists():
+                    with open(gz, "rb") as old:
+                        shutil.copyfileobj(old, out)
+                with open(path, "rb") as src, gzip.GzipFile(gz.name, "wb", fileobj=out) as dst:
+                    shutil.copyfileobj(src, dst)
+                out.flush()
+                os.fsync(out.fileno())
+            os.replace(tmp, gz)
             path.unlink()
         except OSError as e:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
             log.warning("Couldn't compress %s: %s", path, e)
+
+    def _tidy_tmp(self):
+        """A compression cut short by a power cut leaves its file: gone after an hour."""
+        for p in self.dir.glob(TMP_PREFIX + "*"):
+            try:
+                if time.time() - p.stat().st_mtime > 3600:
+                    p.unlink()
+            except OSError:
+                pass
 
     def _maintain(self):
         day = today()
         for p in sorted(self.dir.glob("*-????-??-??.jsonl")):
             if p.stem.split("-", 1)[1] < day:
                 self._compress(p)
+        self._tidy_tmp()
         self._prune()
         self._prune_snapshots()
 

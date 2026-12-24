@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.11.9: camera stalls explained, and fixes from a third review
+
+* **Camera stalls say what stopped.** A stall now records whether pictures kept coming without
+  results (the AI Camera's network stopped) or nothing came at all (`frames_without_results`).
+  `koi-pond diagnostics` counts stalls per day (`camera_stalls_by_day`: every day, or one bad
+  night?) and the network-only ones (`camera_network_stopped`), and suggests updating the Pi
+  when it's the network. Those frames also count in the metrics' camera fps (which read 0
+  before), so camera fps above 0 with `inference_hz` at 0 says the same thing.
+* **A full card or a power cut while compressing yesterday's logs** left a cut-off part in the
+  day's `.gz`; compressed again on the next start, the day read twice over or stopped at the
+  break (hiding it from stats, diagnostics and the GPU analysis). The `.gz` is now built whole
+  beside the old one and swapped in.
+* **`koi-pond profile undo`** could restore a room saved by hand with a name starting
+  "before-" instead of the last automatic backup.
+* **Tests that changed the clock for every thread.** A few tests replaced `time.sleep` and
+  `time.monotonic` for the whole program, so a background thread left by an earlier test could
+  move their fake clock (the GPU-sharing test failed now and then). They now change only the
+  module under test's clock.
+
 ## 2.11.8: more fixes from a review
 
 * **A sure phantom right after the picture is learned.** The picture's usual label score was

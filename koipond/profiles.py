@@ -52,7 +52,8 @@ def main():
             return
         data["flip"] = flip
     elif a.action == "undo":
-        backups = sorted(folder.glob("before-*.json"))
+        # (the automatic ones: a room saved by hand as "before-party" isn't one)
+        backups = sorted(p for p in folder.glob("before-*.json") if p.stem[7:].isdigit())
         if not backups:
             parser.error("No previous calibration to restore.")
         data = read(backups[-1])

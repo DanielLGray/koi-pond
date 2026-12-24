@@ -213,3 +213,28 @@ def test_probe_is_ram_only_and_separate_from_study(fake_picamera2, tmp_path):
         cam.join(5)
         dlog.close()
     assert not list((tmp_path / "snapshots").iterdir())
+
+
+def test_a_stall_says_whether_frames_kept_coming(fake_picamera2, tmp_path, monkeypatch):
+    """An AI Camera whose network stops but whose sensor doesn't: the stall says so."""
+    from koipond.camera import CameraProcess
+
+    monkeypatch.setenv("FAKE_IMX500_SILENT_AFTER", "20")
+    monkeypatch.setattr(CameraProcess, "STALL", 4.5)     # (frames without results are reported every 2 s)
+    cfg = config.load("/nonexistent")
+    dlog = datalog.DataLog(cfg["datalog"], tmp_path)
+    shared = SharedDetections()
+    cam = CameraProcess(cfg["camera"], Mapper((640, 480), (960, 540)), shared, dlog=dlog, dcfg=cfg["datalog"])
+    cam.start()
+    try:
+        assert wait_until(lambda: shared.counters["inferences"] >= 20, timeout=30)
+        assert wait_until(lambda: shared.counters["frames"] >= 40, timeout=10), "frames not counted"
+        assert shared.counters["inferences"] == 20          # (the metrics: fps > 0, inference_hz 0)
+        assert wait_until(lambda: cam.restarts >= 1, timeout=30), "not restarted"
+    finally:
+        cam.stop()
+        cam.join(5)
+        dlog.close()
+    events = [json.loads(line) for line in open(next(tmp_path.glob("events-*.jsonl")))]
+    stalls = [e for e in events if e["type"] == "camera_stall"]
+    assert stalls and stalls[0]["frames_without_results"] > 10

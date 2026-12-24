@@ -6,6 +6,7 @@ import statistics
 import subprocess
 from array import array
 from collections import Counter, defaultdict
+import time
 from pathlib import Path
 
 from . import __version__, stats
@@ -17,7 +18,8 @@ SENSORS = ("touch", "hand", "foot", "shake", "noir")
 GPU_STAGES = ("pull", "analysis", "training", "cycle")
 GPU_STATES = ("waiting_for_labels", "waiting_for_dataset", "waiting_for_batch", "missing_environment",
               "retry_delayed", "waiting_for_analysis", "gpu_busy", "low_disk", "out_of_memory")
-REPORT_EVENTS = (*EVENTS, *ALIGN, "calibration_failed", "setup_failed", "alignment_check_failed", "clock_sync_unconfirmed")
+REPORT_EVENTS = (*EVENTS, *ALIGN, "calibration_failed", "setup_failed", "alignment_check_failed", "clock_sync_unconfirmed",
+                 "camera_network_stopped")
 
 
 def number(value, ceiling=1000000):
@@ -31,6 +33,7 @@ def table(value):
 def summarize(records):
     readings = defaultdict(lambda: array("d"))
     flags = Counter()
+    stall_days = Counter()      # (are the camera's stalls every day, or one bad night?)
     windows = active = 0
     mapping = None
 
@@ -47,6 +50,11 @@ def summarize(records):
                     flags["alignment_check_failed"] += 1
             if kind in EVENTS:
                 flags[kind] += 1
+            if kind == "camera_stall":
+                if number(row.get("ts"), 10**10):
+                    stall_days[time.strftime("%Y-%m-%d", time.localtime(row["ts"]))] += 1
+                if number(row.get("frames_without_results")) and row["frames_without_results"] > 0:
+                    flags["camera_network_stopped"] += 1     # frames kept coming; the AI network didn't
             if kind == "setup" and row.get("ok") is False and not row.get("skipped"):
                 flags["setup_failed"] += 1
             if kind == "calibration" and row.get("ok") is False:
@@ -158,7 +166,10 @@ def summarize(records):
         checks.append("Check cooling and power before increasing compute load.")
     if flags["below_85_percent_target"]:
         checks.append("Compare draw, update and present costs. Check resolution and display refresh.")
-    if flags["camera_stall"] or flags["camera_process_exit"] or flags["camera_errors"] or flags["camera_dropped_estimate"]:
+    if flags["camera_network_stopped"]:
+        checks.append("The AI Camera kept sending pictures but its network stopped: update the Pi "
+                      "(sudo apt update && sudo apt full-upgrade) for newer IMX500 firmware.")
+    elif flags["camera_stall"] or flags["camera_process_exit"] or flags["camera_errors"] or flags["camera_dropped_estimate"]:
         checks.append("Check camera cable, configured FPS, inference rate and CPU load.")
     if flags["clock_sync_unconfirmed"]:
         checks.append("Verify device clock sync before interpreting remote latency.")
@@ -191,6 +202,7 @@ def summarize(records):
     return dict(last_mapping_loaded=mapping, metric_windows=windows, full_speed_windows=active, measurements=measures,
                 flagged_windows={k: v for k, v in flags.items() if k not in REPORT_EVENTS},
                 events={k: flags[k] for k in REPORT_EVENTS if flags[k]},
+                camera_stalls_by_day=dict(sorted(stall_days.items())),
                 suggested_checks=checks)
 
 

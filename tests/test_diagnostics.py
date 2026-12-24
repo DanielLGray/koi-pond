@@ -101,3 +101,16 @@ def test_adult_console_shows_the_scene_cooldown(monkeypatch):
     monkeypatch.setattr(controls.subprocess, "run", Mock(return_value=result))
     controls.Controls.do_POST(handler)
     handler.page.assert_called_once_with(result.stdout)
+
+
+def test_camera_stalls_are_counted_by_day_and_by_kind():
+    day1, day2 = 1798000000.0, 1798000000.0 + 86400
+    records = [("events", {"type": "camera_stall", "ts": day1, "silent_s": 31.0, "frames_without_results": 0}),
+               ("events", {"type": "camera_stall", "ts": day1 + 60, "silent_s": 31.0}),
+               ("events", {"type": "camera_stall", "ts": day2, "silent_s": 31.0, "frames_without_results": 420}),
+               ("events", {"type": "camera_stall", "ts": "garbage", "frames_without_results": "x"})]
+    result = diag.summarize(records)
+    days = result["camera_stalls_by_day"]
+    assert sum(days.values()) == 3 and len(days) == 2 and sorted(days.values()) == [1, 2]
+    assert result["events"]["camera_stall"] == 4 and result["events"]["camera_network_stopped"] == 1
+    assert any("network stopped" in c for c in result["suggested_checks"])

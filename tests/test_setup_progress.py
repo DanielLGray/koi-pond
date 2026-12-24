@@ -274,8 +274,8 @@ def quick(monkeypatch):
 
     def sleep(s):                      # the 3 s pause between tries, without the wait
         skip[0] += s
-    monkeypatch.setattr(calibrate.time, "sleep", sleep)
-    monkeypatch.setattr(calibrate.time, "monotonic", lambda: real() + skip[0])
+    # (the module's own clock: patching the time module itself would change it for every thread)
+    monkeypatch.setattr(calibrate, "time", types.SimpleNamespace(sleep=sleep, monotonic=lambda: real() + skip[0]))
 
 
 def test_a_camera_that_sends_no_pictures_is_reopened_then_reported(quick):

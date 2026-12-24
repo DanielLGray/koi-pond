@@ -782,6 +782,7 @@ class CameraWorker(threading.Thread):
         watch = (ShiftWatch(self.mapper.H, rig.size, self.mapper.pond_size, self.cfg.get("move_check_seconds", 5.0))
                  if self.cfg.get("follow_moves", True) and self.mapper.calibrated else None)
         kpi, last_kpi = [], time.monotonic()
+        last_beat = last_kpi
         # (the picture called a TV every frame and now and then a cat; someone who was there a
         # moment ago at a lower score: see Chooser)
         chooser = Chooser(self.cfg, wanted, (pw, ph), use_ai)
@@ -875,7 +876,13 @@ class CameraWorker(threading.Thread):
             if use_ai:
                 raw = ai_points(rig, md, floor)
                 if raw is None:
+                    # (so a stall can tell a sensor that stopped from a network that stopped)
+                    beat = getattr(self.shared, "frames_only", None)
+                    if beat and now - last_beat >= 2.0:
+                        last_beat = now
+                        beat()
                     continue
+                last_beat = now
             else:
                 raw = motion.points(gray)
             counters["inferences"] += 1
@@ -999,6 +1006,10 @@ class _ToParent:
     # SharedDetections
     def publish(self, points, kind, captured=None):
         self._put(("publish", points, kind, dict(self.counters), getattr(self, "confidence", None), captured))
+
+    def frames_only(self):
+        """Frames are arriving but no results (an AI Camera whose network has stopped)."""
+        self._put(("frames", dict(self.counters)))
 
     def set_status(self, status):
         self._put(("status", status))
@@ -1225,6 +1236,7 @@ class CameraProcess:
         writer.close()  # only the child holds the write end, so its death reads as EOF
         self.conn = reader
         self.started_at = self.last_result = time.monotonic()
+        self.frames_seen = self.frames_at_result = 0
         self.had_result = False
         log.info("Camera process started (pid %s)", self.proc.pid)
 
@@ -1233,8 +1245,14 @@ class CameraProcess:
         if kind == "publish":
             _, pts, k, counters, self.shared.confidence, captured = (*msg, None, None)[:6]
             self.last_result, self.had_result = time.monotonic(), True
+            self.frames_seen = self.frames_at_result = counters.get("frames", 0)
             self.shared.publish(pts, k, captured)
             for key, v in counters.items():
+                self.shared.counters[key] = self._base.get(key, 0) + v
+        elif kind == "frames":
+            # (counted in the metrics too: camera fps above 0 with inference_hz at 0)
+            self.frames_seen = msg[1].get("frames", 0)
+            for key, v in msg[1].items():
                 self.shared.counters[key] = self._base.get(key, 0) + v
         elif kind == "status":
             self.shared.set_status(msg[1])
@@ -1276,9 +1294,13 @@ class CameraProcess:
                 silent = time.monotonic() - self.last_result
                 if silent < (self.STALL if self.had_result else self.STALL_FIRST):
                     continue
-                log.warning("Camera process has sent nothing for %.0f s (hung?) - restarting it", silent)
+                # (frames still coming in with no results: the AI network stopped, not the sensor)
+                frames = self.frames_seen - self.frames_at_result
+                log.warning("Camera process has sent nothing for %.0f s (hung? %s) - restarting it", silent,
+                            f"{frames} frames came without results" if frames else "no frames either")
                 if self.dlog:
-                    self.dlog.event("camera_stall", silent_s=round(silent, 1), had_frames=self.had_result)
+                    self.dlog.event("camera_stall", silent_s=round(silent, 1), had_frames=self.had_result,
+                                    frames_without_results=frames)
                 self.proc.terminate()
                 self.proc.join(3.0)
                 if self.proc.is_alive():

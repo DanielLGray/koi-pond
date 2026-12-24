@@ -5,6 +5,7 @@ import socket
 import stat
 import sys
 import time
+import types
 import urllib.error
 import urllib.request
 
@@ -133,15 +134,14 @@ def test_connections_that_send_nothing_cant_pile_up(tmp_path, monkeypatch):
 
 def test_wrong_links_slow_down_only_for_a_while(tmp_path, monkeypatch):
     s = phone.PhoneServer(tmp_path, free_port(), SCENES, TITLES, host="127.0.0.1")
-    clock = [1000.0]
-    monkeypatch.setattr(phone.time, "monotonic", lambda: clock[0])
+    clock = [1100.0]
     slept = []
-    monkeypatch.setattr(phone.time, "sleep", slept.append)
-    s.bad = [999.0] * 50                               # a favicon or a mistyped link, many times
-    clock[0] = 1100.0                                  # ... over a minute ago
+    # (the module's own clock: patching the time module itself would change it for every thread)
+    monkeypatch.setattr(phone, "time", types.SimpleNamespace(monotonic=lambda: clock[0], sleep=slept.append,
+                                                              time=time.time))
+    s.bad = [999.0] * 50                               # a favicon or a mistyped link, many times, over a minute ago
     s.start()
     try:
-        monkeypatch.setattr(phone.time, "sleep", slept.append)
         with pytest.raises(urllib.error.HTTPError):
             urllib.request.urlopen(f"http://127.0.0.1:{s.port}/favicon.ico", timeout=3)
         assert slept and slept[-1] == pytest.approx(0.05)

@@ -83,7 +83,9 @@ def test_settings_from_the_environment(monkeypatch):
 def test_command_line_exit_codes(stubs, monkeypatch):
     monkeypatch.setenv("KOI_GPU_YIELD_TO", "")
     stubs("nvidia-smi", ["90, 500"])
-    monkeypatch.setattr(gpushare.time, "sleep", lambda s: None)
+    # (the module's own clock: patching the time module itself would change it for every thread)
+    monkeypatch.setattr(gpushare, "time", types.SimpleNamespace(time=time.time, monotonic=time.monotonic,
+                                                                 sleep=lambda s: None))
     assert gpushare.main([]) == gpushare.BUSY
     stubs("nvidia-smi", ["2, 7900"])
     assert gpushare.main([]) == 0
@@ -92,8 +94,8 @@ def test_command_line_exit_codes(stubs, monkeypatch):
 def test_waiting_for_the_card(stubs, monkeypatch):
     monkeypatch.setenv("KOI_GPU_YIELD_TO", "")
     clock = [0.0]
-    monkeypatch.setattr(gpushare.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(gpushare.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    monkeypatch.setattr(gpushare, "time", types.SimpleNamespace(
+        time=time.time, monotonic=lambda: clock[0], sleep=lambda s: clock.__setitem__(0, clock[0] + s)))
     said = []
     # busy for a while (3 readings per look), then free
     stubs("nvidia-smi", ["90, 500"] * 9 + ["2, 7900"])

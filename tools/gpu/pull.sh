@@ -31,8 +31,8 @@ gentle="nice -n 19 ionice -c3 rsync"     # low CPU and disk priority on the Pi
 t0=$(date +%s)
 echo "$(date '+%F %T') copying from $host to $dest"
 # --partial-dir: a copy cut short waits in a side folder instead of looking like a finished file;
-# *.part.*: a picture the Pi is still writing
-rsync -az --partial-dir=.rsync-partial --exclude='*.part.*' --timeout=300 -e "$ssh_cmd" --rsync-path="$gentle" \
+# *.part.*: a picture the Pi is still writing; .compressing-*: a day's log it is still gzipping
+rsync -az --partial-dir=.rsync-partial --exclude='*.part.*' --exclude='.compressing-*' --timeout=300 -e "$ssh_cmd" --rsync-path="$gentle" \
   "$host:$state/logs/" "$dest/logs/"
 # The only config value used by analysis is the fallback camera threshold. Extract it on
 # the Pi so a Shelly password never travels with the config. Send the path as data on stdin.
