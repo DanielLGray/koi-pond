@@ -63,7 +63,8 @@ def test_the_page_needs_the_link(server):
     nonce = csp.split("nonce-")[1].split("'")[0]
     assert f'nonce="{nonce}"'.encode() in body
     assert get(f"{base}/")[0] == 404
-    assert get(f"{base}/{server.key[:-1]}x")[0] == 404
+    wrong = server.key[:-1] + ("x" if server.key[-1] != "x" else "y")   # (1 in 64 keys ends in x)
+    assert get(f"{base}/{wrong}")[0] == 404
     assert post(f"{base}/nope/do", {"action": "next"})[0] == 404
 
 
@@ -116,9 +117,14 @@ def test_connections_that_send_nothing_cant_pile_up(tmp_path, monkeypatch):
         extra.settimeout(2)
         assert extra.recv(10) == b""                   # turned away at once, not queued
         extra.close()
-        time.sleep(0.8)                                # the idle ones time out and free their places
         url = f"http://127.0.0.1:{s.port}/{s.key}/status"
-        assert urllib.request.urlopen(url, timeout=3).status == 200
+        end, ok = time.monotonic() + 5, False         # the idle ones time out and free their places
+        while not ok and time.monotonic() < end:
+            try:
+                ok = urllib.request.urlopen(url, timeout=1).status == 200
+            except OSError:
+                time.sleep(0.1)
+        assert ok
         for c in idle:
             c.close()
     finally:

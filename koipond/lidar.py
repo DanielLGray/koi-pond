@@ -429,7 +429,12 @@ class Lidar:
                                                                ("rplidar", 460800), ("rplidar", 256000)]
         for kind, baud in tries:
             link = serial.Serial(port, baud, timeout=0.2)
-            if self._handshake(link, kind):
+            try:
+                ok = self._handshake(link, kind)
+            except BaseException:
+                link.close()      # (unplugged mid-handshake: every 5 s, a leaked port would add up)
+                raise
+            if ok:
                 self.model = f"{kind} at {baud}"
                 return link, kind
             link.close()

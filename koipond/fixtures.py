@@ -37,7 +37,8 @@ def shared(a, b):
 def iou(a, b):
     """Overlap of two (cx, cy, w, h) boxes: shared area / combined area."""
     s = shared(a, b)
-    return s / (a[2] * a[3] + b[2] * b[3] - s) if s else 0.0
+    whole = a[2] * a[3] + b[2] * b[3] - s
+    return s / whole if s and whole > 0 else 0.0
 
 
 def same_thing(a, f):
@@ -50,7 +51,7 @@ def same_thing(a, f):
 
 
 class Fixture:
-    __slots__ = ("box", "born", "seen", "vis", "non", "cls", "told", "ready")
+    __slots__ = ("box", "born", "seen", "vis", "non", "cls", "told", "ready", "hits")
 
     def __init__(self, box, now, cls):
         self.box = list(box)
@@ -61,6 +62,7 @@ class Fixture:
         self.cls = cls     # what it was first called (for the log)
         self.told = False
         self.ready = False  # learned (see Fixtures.settled)
+        self.hits = 0       # frames it's been seen in
 
     def summary(self):
         return {"box": [round(v) for v in self.box], "cls": self.cls, "seen": round(self.seen, 2),
@@ -102,7 +104,7 @@ class Fixtures:
         a = 1.0 - math.exp(-dt / self.tau)
         match = {}
         for i, (cx, cy, w, h, cls, s) in enumerate(dets):
-            if s < MIN_SCORE or w <= 0 or h <= 0:
+            if not (s >= MIN_SCORE and w > 0 and h > 0 and math.isfinite(cx + cy + w + h)):
                 continue
             box = (cx, cy, w, h)
             j, top = None, MATCH
@@ -132,8 +134,10 @@ class Fixtures:
             non = max((d[5] for d in others), default=0.0)
             f.seen += a * ((1.0 if got else 0.0) - f.seen)
             if got:     # (what it's called while it's there: a dark spell mustn't wear that down)
-                f.vis += a * (vis - f.vis)
-                f.non += a * (non - f.non)
+                f.hits += 1
+                w = max(a, 1.0 / f.hits)    # (a plain average at first: from 0, it'd take a minute)
+                f.vis += w * (vis - f.vis)
+                f.non += w * (non - f.non)
             if others:
                 top = max(others, key=lambda d: d[5])
                 for n in range(4):

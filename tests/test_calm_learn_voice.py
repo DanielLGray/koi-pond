@@ -187,3 +187,22 @@ def test_phrases_are_made_once_and_kept(tmp_path):
 def test_no_espeak_no_voice(tmp_path):
     v = voice.Voice(tmp_path / "v", which=lambda n: None)
     assert not v.enabled and v.say("hello") is False
+
+
+def test_the_phrase_cache_is_trimmed_at_start(tmp_path, monkeypatch):
+    folder = tmp_path / "v"
+    folder.mkdir()
+    for n in range(12):
+        p = folder / f"{n:016x}.wav"
+        p.write_bytes(b"x")
+        os.utime(p, (1000 + n, 1000 + n))
+    monkeypatch.setattr(voice.Voice, "KEEP", 5)
+    v = voice.Voice(folder, run=lambda *a, **k: None, which=lambda n: "/usr/bin/espeak-ng")
+    try:
+        end = time.monotonic() + 3
+        while len(list(folder.glob("*.wav"))) > 5 and time.monotonic() < end:
+            time.sleep(0.02)
+        left = sorted(p.name for p in folder.glob("*.wav"))
+        assert left == [f"{n:016x}.wav" for n in range(7, 12)]     # the newest kept
+    finally:
+        v.close()

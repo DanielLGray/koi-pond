@@ -176,6 +176,8 @@ class Keyboard:
     MASH_END = 2.5       # a mash "session" ends after this long without a key
     ESC_HOLD = 3.0
     STUCK = 8.0          # a key "held" longer than this is assumed released (lost key-up)
+    # the keys squaring up the picture uses (USB scancodes): arrows, 1-4, R, Enter, keypad Enter, Esc
+    KEYSTONE_KEYS = frozenset((79, 80, 81, 82, 30, 31, 32, 33, 21, 40, 88, 41))
 
     def __init__(self, size, ic, stats, rng):
         self.w, self.h = size
@@ -185,6 +187,7 @@ class Keyboard:
         self.rng = rng
         self.down = {}          # scancode -> when it went down
         self.recent = deque()
+        self.recent_keys = deque()   # (when, scancode) over MASH_WINDOW
         self.last_mash = -1e9
         self.session = None     # [start, presses] while someone is mashing
         self.last_key = -1e9
@@ -265,6 +268,9 @@ class Keyboard:
         self.recent.append(now)
         while self.recent and now - self.recent[0] > self.MASH_WINDOW:
             self.recent.popleft()
+        self.recent_keys.append((now, sc))
+        while self.recent_keys and now - self.recent_keys[0][0] > self.MASH_WINDOW:
+            self.recent_keys.popleft()
         mashing = len(self.recent) >= self.MASH_KEYS or len(self.down) >= self.MASH_HELD
         if mashing:
             if self.session is None:
@@ -272,8 +278,11 @@ class Keyboard:
             self.session[1] += 1
 
         if self.keystone:
-            if mashing:
-                return [("keystone", "cancel")]      # a small person: put it back as it was
+            # A small person: put it back as it was. (Not a grown-up tapping an arrow quickly - a
+            # corner moves a little each press - but other keys, or a handful held down at once.)
+            others = {k for _, k in self.recent_keys if k not in self.KEYSTONE_KEYS}
+            if len(others) >= 3 or len(self.down) >= self.MASH_HELD:
+                return [("keystone", "cancel")]
             k = ev.key
             ch = (ev.unicode or "").lower()
             arrows = {pygame.K_UP: "up", pygame.K_DOWN: "down", pygame.K_LEFT: "left", pygame.K_RIGHT: "right"}

@@ -1,5 +1,25 @@
 # Changelog
 
+## 2.11.8: more fixes from a review
+
+* **A sure phantom right after the picture is learned.** The picture's usual label score was
+  averaged from zero, so for its first minute it read about half what it really was, and a
+  confident "cat" on it still got through. It's now a plain average from the start.
+* **`koi-pond test-camera` says USED the way the pond does.** It went by the threshold alone; it
+  now runs every frame through the pond's own choosing and marks KEPT (someone already seen, at a
+  lower score) and PICT (a pet or toy on the picture itself, ignored).
+* **Squaring up the picture with the arrow keys:** tapping an arrow quickly (a corner moves a little
+  each press) could look like a toddler mashing and undo everything. Now only other keys, or a
+  handful held down at once, undo it.
+* **Calibration backups no longer pile up.** Every realignment, knocked camera and keystone change
+  kept a copy of the old calibration in `profiles/`, for ever; now the latest 30.
+* **The learning game's voice files are trimmed** at each start (the trimming was never called):
+  "That's B. Find the letter Q!" alone has hundreds of versions.
+* **The lidar's serial port is closed** when it fails during the handshake (unplugged), instead of
+  leaking one every 5 s.
+* The picture and keep filters ignore impossible numbers instead of failing on them.
+* A test of the phone page failed 1 time in 64 (when the secret ended in "x").
+
 ## 2.11.7: fixes from a review
 
 * **The learning game's "not that one" shake flashed red.** A wrong answer shook the target side to

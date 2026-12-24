@@ -1691,7 +1691,7 @@ def test_camera(args):
     """Print what the camera detects, without touching the display."""
     cfg = config_mod.load(args.config)
     cc = cfg["camera"]
-    from .camera import FeetLocator, MotionDetector, ai_points, open_rig, usable, wanted_classes
+    from .camera import Chooser, FeetLocator, MotionDetector, ai_points, open_rig, wanted_classes
 
     rig, use_ai = open_rig(cc)
     mapper = Mapper.load(config_mod.state_dir() / CALIBRATION_FILE, rig.size,
@@ -1701,23 +1701,36 @@ def test_camera(args):
     locator = FeetLocator(cc, mapper)        # (the same feet the pond uses: camera.mount)
     motion = MotionDetector(cc["motion_threshold"], cc["motion_min_cells"])
     thr = float(cc["threshold"])
-    floor = min(thr, float(cfg["datalog"]["detection_floor"]))
+    floor = min(thr, float(cc["keep_threshold"]), float(cfg["datalog"]["detection_floor"]))
+    # (every frame through the same choosing as the pond, so USED means the same; printed twice a second)
+    chooser = Chooser(cc, wanted, mapper.pond_size, use_ai)
     print(f"Watching for {args.seconds}s with {'AI' if use_ai else 'motion'} detection, threshold {thr} "
-          f"(showing everything above {floor}; 'USED' = the koi react to it). Ctrl+C to stop.")
+          f"(showing everything above {floor}; USED = the koi react to it, KEPT = someone already seen, at a "
+          f"lower score; PICT = a pet or toy on something that stays put, such as the picture, ignored; "
+          f"for the first 15 s it's still learning those). Ctrl+C to stop.")
     end = time.monotonic() + args.seconds
     last = 0.0
     try:
         while time.monotonic() < end:
             raw = ai_points(rig, rig.metadata(), floor) if use_ai else motion.points(rig.gray())
-            if raw is None or time.monotonic() - last < 0.5:
+            if raw is None:
                 continue
-            last = time.monotonic()
+            now = time.monotonic()
+            where = [locator.measure(d[0], d[1], d[6], d[7], d[3]) for d in raw]
+            sure, kept, fixed = chooser.choose(raw, where, now)
+            chooser.counted([(where[i][0], where[i][1], d[3], sure[i]) for i, d in enumerate(raw)
+                             if sure[i] or i in kept], now)
+            for f in chooser.learned():
+                print(f"  (learned something that stays put: {f.summary()})")
+            if now - last < 0.5:
+                continue
+            last = now
             if not raw:
                 print("  (nothing)")
             ph = float(cfg["display"]["height"])
-            for cx, cy, r, cls, score, size, bw, bh in raw:
-                px, py = locator.locate(cx, cy, bw, bh, cls)
-                flag = "USED" if usable(cls, score, thr, wanted) else "    "
+            for i, (cx, cy, r, cls, score, size, bw, bh) in enumerate(raw):
+                px, py = where[i][:2]
+                flag = "USED" if sure[i] else "KEPT" if i in kept else "PICT" if i in fixed else "    "
                 sz = size * mapper.scale_at(cx, cy) / ph
                 print(f"  {flag} class={cls:>3} score={score:.2f} camera=({cx:4.0f},{cy:4.0f}) "
                       f"pond=({px:4.0f},{py:4.0f}) size={sz:.3f}")

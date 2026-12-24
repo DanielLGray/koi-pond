@@ -59,7 +59,7 @@ class Keep:
         out, taken = set(), list(taken)
         for i, x, y, cls, _s in sorted(candidates, key=lambda c: -c[4]):
             g = self.group(cls)
-            if not self.holds(x, y, cls, now):
+            if not (math.isfinite(x) and math.isfinite(y)) or not self.holds(x, y, cls, now):
                 continue
             if any(self.group(c) == g and math.hypot(tx - x, ty - y) <= self.near_px for tx, ty, c in taken):
                 continue
@@ -71,6 +71,8 @@ class Keep:
         """used: this frame's detections that counted, as (x, y, cls, sure) - sure when they
         scored the full threshold. Only sure ones start a spot."""
         for x, y, cls, sure in used:
+            if not (math.isfinite(x) and math.isfinite(y)):
+                continue
             g = self.group(cls)
             best, dist = None, self.near_px
             for s in self.spots:

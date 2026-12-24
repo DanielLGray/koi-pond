@@ -319,6 +319,47 @@ def usable(cls, score, threshold, wanted):
     return score >= threshold and (wanted is None or cls in wanted)
 
 
+class Chooser:
+    """Which of a frame's detections count, the same for the pond and `koi-pond test-camera`:
+    scoring the threshold, standing in (or just off) the picture, and not a pet or toy on something
+    that stays put (fixtures.py) - or, scoring less, keeping someone who was just there (keep.py)."""
+
+    def __init__(self, cfg, wanted, pond_size, use_ai):
+        self.wanted = wanted
+        self.pw, self.ph = pond_size
+        self.thr = float(cfg["threshold"])
+        self.keep_thr = float(cfg.get("keep_threshold", self.thr))
+        self.fixtures = Fixtures(wanted, keep=BODY) if use_ai and cfg.get("ignore_fixtures", True) else None
+        self.keeper = (Keep(self.keep_thr, 0.15 * self.ph, people=(0, KID, ADULT))
+                       if use_ai and self.keep_thr < self.thr else None)
+
+    def choose(self, raw, where, now):
+        """raw: ai_points() or MotionDetector.points(); where: [(x, y, height)] per detection (pond
+        pixels). Returns (sure, kept, fixed): who counts at the full threshold (a list of bools), and
+        the indices kept at the lower one, and of those left out on a fixture."""
+        fx, kp, pw, ph = self.fixtures, self.keeper, self.pw, self.ph
+        fixed = fx.update([(d[0], d[1], d[6], d[7], d[3], d[4]) for d in raw], now) if fx else set()
+        inside = [-0.15 * pw < x < 1.15 * pw and -0.15 * ph < y < 1.15 * ph for x, y, _ in where]
+        sure = [usable(d[3], d[4], self.thr, self.wanted) and i not in fixed and inside[i]
+                for i, d in enumerate(raw)]
+        kept = set()
+        if kp is not None:
+            weak = [(i, where[i][0], where[i][1], d[3], d[4]) for i, d in enumerate(raw)
+                    if not sure[i] and inside[i] and usable(d[3], d[4], self.keep_thr, self.wanted)
+                    and not (fx and fx.covers((d[0], d[1], d[6], d[7]), now))]
+            if weak:
+                kept = kp.pick(weak, [(where[i][0], where[i][1], d[3]) for i, d in enumerate(raw) if sure[i]], now)
+        return sure, kept, fixed
+
+    def counted(self, used, now):
+        """used: [(x, y, cls, sure)] of this frame's detections that counted."""
+        if self.keeper is not None:
+            self.keeper.update(used, now)
+
+    def learned(self):
+        return self.fixtures.take_new() if self.fixtures else []
+
+
 SNAP_REASONS = {1: "request", 2: "visitor"}
 
 
@@ -717,8 +758,7 @@ class CameraWorker(threading.Thread):
         wanted = wanted_classes(rig, self.cfg, use_ai)
         motion = None if use_ai else MotionDetector(self.cfg["motion_threshold"], self.cfg["motion_min_cells"])
         thr = float(self.cfg["threshold"])
-        keep_thr = float(self.cfg.get("keep_threshold", thr))
-        floor = min(thr, keep_thr, float(self.dcfg.get("detection_floor", thr)))
+        floor = min(thr, float(self.cfg.get("keep_threshold", thr)), float(self.dcfg.get("detection_floor", thr)))
         det_hz = float(self.dcfg.get("detections_hz", 0))
         snap_every = float(self.dcfg.get("snapshot_minutes", 10)) * 60 if self.dcfg.get("snapshots") else None
         pw, ph = self.mapper.pond_size
@@ -742,10 +782,9 @@ class CameraWorker(threading.Thread):
         watch = (ShiftWatch(self.mapper.H, rig.size, self.mapper.pond_size, self.cfg.get("move_check_seconds", 5.0))
                  if self.cfg.get("follow_moves", True) and self.mapper.calibrated else None)
         kpi, last_kpi = [], time.monotonic()
-        # (the projected picture called a TV every frame, and now and then a cat: see fixtures.py)
-        fixtures = Fixtures(wanted, keep=BODY) if use_ai and self.cfg.get("ignore_fixtures", True) else None
-        # (someone the camera was sure of stays at a lower score: see keep.py)
-        keeper = Keep(keep_thr, 0.15 * ph, people=(0, KID, ADULT)) if use_ai and keep_thr < thr else None
+        # (the picture called a TV every frame and now and then a cat; someone who was there a
+        # moment ago at a lower score: see Chooser)
+        chooser = Chooser(self.cfg, wanted, (pw, ph), use_ai)
         while not self._halt.is_set():
             now = time.monotonic()
             got = check.take_homography(seen_h)
@@ -841,25 +880,13 @@ class CameraWorker(threading.Thread):
                 raw = motion.points(gray)
             counters["inferences"] += 1
 
-            pts, logged = [], []
-            fixed = fixtures.update([(d[0], d[1], d[6], d[7], d[3], d[4]) for d in raw], now) if fixtures else ()
-            if fixtures:
-                for f in fixtures.take_new():
-                    log.info("Ignoring visitors on something that stays put: %s", f.summary())
-                    if self.dlog:
-                        self.dlog.record("camera", "fixture", **f.summary())
-            used = []
+            pts, logged, used = [], [], []
             where = [self.locator.measure(d[0], d[1], d[6], d[7], d[3]) for d in raw]
-            inside = [-0.15 * pw < x < 1.15 * pw and -0.15 * ph < y < 1.15 * ph for x, y, _ in where]
-            sure = [usable(d[3], d[4], thr, wanted) and i not in fixed and inside[i] for i, d in enumerate(raw)]
-            keeping = set()
-            if keeper is not None:
-                weak = [(i, where[i][0], where[i][1], d[3], d[4]) for i, d in enumerate(raw)
-                        if not sure[i] and inside[i] and usable(d[3], d[4], keep_thr, wanted)
-                        and not (fixtures and fixtures.covers((d[0], d[1], d[6], d[7]), now))]
-                if weak:
-                    keeping = keeper.pick(weak, [(where[i][0], where[i][1], d[3])
-                                                 for i, d in enumerate(raw) if sure[i]], now)
+            sure, keeping, fixed = chooser.choose(raw, where, now)
+            for f in chooser.learned():
+                log.info("Ignoring visitors on something that stays put: %s", f.summary())
+                if self.dlog:
+                    self.dlog.record("camera", "fixture", **f.summary())
             for i, (cx, cy, r, cls, score, size, bw, bh) in enumerate(raw):
                 x, y, tall = where[i]
                 use, kept = sure[i], i in keeping
@@ -873,8 +900,7 @@ class CameraWorker(threading.Thread):
                                "sz": sz, "pond": [round(x), round(y)], "use": bool(use or kept),
                                **({"m": tall} if tall else {}), **({"fx": 1} if i in fixed else {}),
                                **({"keep": 1} if kept else {})})
-            if keeper:
-                keeper.update(used, now)
+            chooser.counted(used, now)
             counters["points"] += len(pts)
             self.shared.confidence = max((d["s"] for d in logged if d["use"]), default=None) if use_ai else None
             self.shared.publish(pts, kind, captured)

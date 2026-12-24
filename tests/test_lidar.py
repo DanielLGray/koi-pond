@@ -238,3 +238,29 @@ def test_the_device_thread_reads_sweeps_snaps_and_learns(tmp_path):
         assert h["mapped"] == "config" and len(h["legs"]) == 2
     finally:
         dev.stop()
+
+
+def test_a_port_that_fails_mid_handshake_is_closed(monkeypatch):
+    opened = []
+
+    class Port:
+        def __init__(self, *a, **k):
+            self.closed = False
+            opened.append(self)
+
+        def read(self, n):
+            raise OSError("device disconnected")
+
+        def close(self):
+            self.closed = True
+
+    import types
+
+    import pytest
+    fake = types.ModuleType("serial")
+    fake.Serial = Port
+    monkeypatch.setitem(sys.modules, "serial", fake)
+    li = L.Lidar({"port": "/dev/ttyUSB9", "model": "ld06"}, (960, 540))
+    with pytest.raises(OSError):
+        li._open_serial()
+    assert opened and all(p.closed for p in opened)

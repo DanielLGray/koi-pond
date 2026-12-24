@@ -156,6 +156,9 @@ def undistort_box(cx, cy, bw, bh, k1, cam_size):
     return float(ux[4]), float(uy[4]), float(ux[:4].max() - ux[:4].min()), float(uy[:4].max() - uy[:4].min())
 
 
+BACKUPS = 30      # earlier calibrations kept in profiles/ (koi-pond profile undo)
+
+
 class Mapper:
     """Maps camera pixels to pond (render-canvas) pixels.
 
@@ -247,6 +250,11 @@ class Mapper:
                 folder = Path(path).parent / "profiles"
                 folder.mkdir(exist_ok=True)
                 os.link(path, folder / f"before-{time.time_ns()}.json")
+                # (every alignment check that realigns, a knocked camera and the keystone save one:
+                # keep the latest BACKUPS, or over months they'd pile up into thousands)
+                ours = sorted(p for p in folder.glob("before-*.json") if p.stem[7:].isdigit())
+                for old in ours[:-BACKUPS]:
+                    old.unlink()
             except OSError as e:
                 log.warning("Couldn't keep a copy of the old calibration (%s)", e)
         tmp = f"{path}.tmp"

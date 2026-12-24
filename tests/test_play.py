@@ -815,3 +815,25 @@ def test_tells_systemd_it_is_alive(tmp_path, monkeypatch):
         pass
     srv.close()
     assert "READY=1" in got[0] and any("WATCHDOG=1" in g and "STATUS=koi" in g for g in got)
+
+
+def test_squaring_up_lets_a_grown_up_tap_the_arrows_quickly():
+    kb = Keyboard(SIZE, cfg()["input"], new_stats(), random.Random(1))
+    kb.keystone = True
+    acts, now = [], 0.0
+    for _ in range(15):                       # the Up arrow, ten times a second
+        acts += kb.handle(key(82, k=pygame.K_UP), now)
+        acts += kb.handle(key(82, False, k=pygame.K_UP), now + 0.04)
+        now += 0.1
+    assert acts == [("keystone", "up")] * 15
+
+
+def test_squaring_up_is_undone_by_a_small_person():
+    kb = Keyboard(SIZE, cfg()["input"], new_stats(), random.Random(1))
+    kb.keystone = True
+    acts, now = [], 0.0
+    for sc in (20, 26, 8, 21, 23, 28):        # q w e r t y, quickly
+        acts += kb.handle(key(sc, uni=""), now)
+        acts += kb.handle(key(sc, False, uni=""), now + 0.02)
+        now += 0.08
+    assert ("keystone", "cancel") in acts

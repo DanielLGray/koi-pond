@@ -170,3 +170,10 @@ def test_something_gone_for_good_is_forgotten():
     frames(fx, 40, start=60.0, picture=False)        # the picture's off (night) for a while
     got = frames(fx, 1, start=100.0, picture=False, extra=lambda t: [(*PICTURE, 16, 0.45)])
     assert got and all(v == set() for v in got.values())
+
+
+def test_a_sure_phantom_is_left_out_as_soon_as_the_picture_is_learned():
+    fx = Fixtures(WANTED)
+    # (the real one: 0.562 for a cat, on a picture called a TV at about 0.45)
+    got = frames(fx, 17, extra=lambda t: [(*PICTURE, 16, 0.562)] if t >= 16.5 else [])
+    assert got and all(v == {0} for v in got.values())

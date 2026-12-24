@@ -97,3 +97,17 @@ def test_empty_heartbeat_does_not_replace_touch_latency(monkeypatch):
     scene.poke.assert_called_once_with(480, 270)
     assert reader.health()["touch"]["present_ms"] == 150
     assert "present_ms" not in reader.health()["touch"]
+
+
+def test_old_calibrations_dont_pile_up(tmp_path, monkeypatch):
+    from koipond import geometry
+    monkeypatch.setattr(geometry, "BACKUPS", 5)
+    path = tmp_path / "calibration.json"
+    m = geometry.Mapper((640, 480), (960, 540), [[1.5, 0, 0], [0, 1.1, 0], [0, 0, 1]])
+    (tmp_path / "profiles").mkdir()
+    (tmp_path / "profiles" / "before-kitchen.json").write_text("{}")     # a room saved by hand
+    for _ in range(12):
+        m.save(path)
+    ours = [p for p in (tmp_path / "profiles").glob("before-*.json") if p.stem[7:].isdigit()]
+    assert len(ours) == 5
+    assert (tmp_path / "profiles" / "before-kitchen.json").exists()

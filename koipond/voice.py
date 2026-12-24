@@ -103,6 +103,7 @@ class Voice:
             return None
 
     def _maker(self):
+        self.tidy()          # (once a start: "That's B. Find the letter Q!" alone has hundreds of versions)
         while True:
             text = self.jobs.get()
             if text is None:

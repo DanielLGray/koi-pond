@@ -417,3 +417,19 @@ def test_a_weak_second_box_round_someone_is_not_published(monkeypatch):
     beside = [0.42, 0.47, 0.62, 0.58]               # overlapping the person's box, a little off
     seen = run_script(monkeypatch, lambda t: [(PERSON, 0.5, 0), (beside, 0.3, 0)], 1.0)
     assert seen[-1] == [0] and all(len(s) <= 1 for s in seen)
+
+
+def test_test_camera_says_used_the_way_the_pond_does(monkeypatch, tmp_path, capsys):
+    install_fakes(monkeypatch)
+    sys.modules["picamera2.devices"].IMX500 = PictureIMX500
+    from koipond import app, fixtures
+    monkeypatch.setattr(fixtures, "TAU", 0.2)
+    monkeypatch.setattr(fixtures, "SETTLE", 0.3)
+    monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
+    app.test_camera(types.SimpleNamespace(config="/nonexistent", seconds=2))
+    out = capsys.readouterr().out
+    assert "learned something that stays put" in out
+    last = out.strip().splitlines()[-3:]       # the last frame printed: the TV, the "cat", the person
+    assert any("USED class=  0" in line for line in last), last
+    assert any("PICT class= 16" in line for line in last), last
+    assert not any("USED class= 16" in line for line in last), last

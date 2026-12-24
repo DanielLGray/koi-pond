@@ -315,7 +315,7 @@ when recovery succeeds. OS packages and settings are outside this rollback.
 | `koi-pond lidar relearn` | Forget where the [floor lidar](docs/ROOM.md#floor-lidar) thinks the picture is, and learn it again. |
 | `koi-pond preview` | Run in the foreground with detection circles and fps drawn on the floor. |
 | `koi-pond demo [scene]` | Pretend visitors, no camera. Good for checking the projector. |
-| `koi-pond test-camera` | Print detections in the terminal while you walk under the camera. |
+| `koi-pond test-camera` | Print detections in the terminal while you walk under the camera: USED (the koi react), KEPT (someone already seen, at a lower score), PICT (a pet or toy on the picture itself, ignored). |
 | `koi-pond diagnostics` | [AI troubleshooting JSON](docs/DIAGNOSTICS.md) with aggregate measurements and suggested checks. |
 | `koi-pond stats` | Summary of the data logs (frame rate, temperature, visitors, detections), with tuning suggestions. |
 | `koi-pond study [days\|off] [--pictures]` | Log much more for a while (default 14 days), to share with `koi-pond report`. |
