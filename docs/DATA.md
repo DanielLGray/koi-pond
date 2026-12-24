@@ -175,7 +175,9 @@ the camera measured them (metres): only when their whole height is in the pictur
 looks at an angle (the glare shield uses it). `fx: 1` marks a pet or toy left out because it sat on
 something that stays put, such as the picture itself (`camera.ignore_fixtures`).
 
-Detections between `detection_floor` and `camera.threshold` are logged with `use: false`. That's
+Detections between `detection_floor` and `camera.threshold` are logged with `use: false`, unless
+they kept someone the camera had already seen clearly (`keep: 1`, `use: true`; see
+`camera.keep_threshold`). That's
 how `stats` can tell you the threshold is too strict for a camera looking straight down. Other
 classes are logged too: from overhead, a person sometimes scores as something else entirely.
 

@@ -348,7 +348,9 @@ These are the ones you're most likely to change:
 * `pond.style = "dark"` gives a black background, so the fish appear to swim on your actual floor.
 * `pond.fish`, `pond.fish_size`, `pond.lily_pads`
 * `camera.threshold`: person detection is trained mostly on side-on photos, so from straight overhead
-  it's less confident. Try `0.25`–`0.3` if people aren't picked up.
+  it's less confident. Try `0.25`–`0.3` if people aren't picked up. Once someone has been seen, a
+  weaker score keeps them, close to where they were (`camera.keep_threshold`, 0.25), so someone
+  sitting still stays one visitor instead of arriving again every time the score wobbles.
 * `camera.detector = "motion"` is the fallback: CPU motion detection, which works from any angle. The
   pond ignores motion where it is drawing fish or ripples, so it doesn't chase its own projection.
   Motion detection can't see someone who stops moving. It assumes they're still there (for up

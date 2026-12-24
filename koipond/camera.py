@@ -18,6 +18,7 @@ from collections import deque
 import numpy as np
 
 from .fixtures import Fixtures
+from .keep import Keep
 
 log = logging.getLogger("koipond.camera")
 
@@ -716,7 +717,8 @@ class CameraWorker(threading.Thread):
         wanted = wanted_classes(rig, self.cfg, use_ai)
         motion = None if use_ai else MotionDetector(self.cfg["motion_threshold"], self.cfg["motion_min_cells"])
         thr = float(self.cfg["threshold"])
-        floor = min(thr, float(self.dcfg.get("detection_floor", thr)))
+        keep_thr = float(self.cfg.get("keep_threshold", thr))
+        floor = min(thr, keep_thr, float(self.dcfg.get("detection_floor", thr)))
         det_hz = float(self.dcfg.get("detections_hz", 0))
         snap_every = float(self.dcfg.get("snapshot_minutes", 10)) * 60 if self.dcfg.get("snapshots") else None
         pw, ph = self.mapper.pond_size
@@ -742,6 +744,8 @@ class CameraWorker(threading.Thread):
         kpi, last_kpi = [], time.monotonic()
         # (the projected picture called a TV every frame, and now and then a cat: see fixtures.py)
         fixtures = Fixtures(wanted, keep=BODY) if use_ai and self.cfg.get("ignore_fixtures", True) else None
+        # (someone the camera was sure of stays at a lower score: see keep.py)
+        keeper = Keep(keep_thr, 0.15 * ph, people=(0, KID, ADULT)) if use_ai and keep_thr < thr else None
         while not self._halt.is_set():
             now = time.monotonic()
             got = check.take_homography(seen_h)
@@ -844,18 +848,26 @@ class CameraWorker(threading.Thread):
                     log.info("Ignoring visitors on something that stays put: %s", f.summary())
                     if self.dlog:
                         self.dlog.record("camera", "fixture", **f.summary())
+            used = []
             for i, (cx, cy, r, cls, score, size, bw, bh) in enumerate(raw):
                 x, y, tall = self.locator.measure(cx, cy, bw, bh, cls)
-                use = (usable(cls, score, thr, wanted) and i not in fixed
-                       and -0.15 * pw < x < 1.15 * pw and -0.15 * ph < y < 1.15 * ph)
+                inside = -0.15 * pw < x < 1.15 * pw and -0.15 * ph < y < 1.15 * ph
+                use = usable(cls, score, thr, wanted) and i not in fixed and inside
+                kept = (not use and keeper is not None and inside and usable(cls, score, keep_thr, wanted)
+                        and keeper.holds(x, y, cls, now)
+                        and not (fixtures and fixtures.covers((cx, cy, bw, bh), now)))
                 k = self.mapper.scale_at(cx, cy)
                 sz = round(size * k / ph, 4)  # apparent size as a fraction of the picture height
-                if use:
+                if use or kept:
                     rr = min(160.0, max(25.0, r * k * 0.6))
                     pts.append((x, y, rr, cls, sz, tall))
+                    used.append((x, y, cls, bool(use)))
                 logged.append({"c": cls, "s": round(score, 3), "cam": [round(cx), round(cy)], "r": round(r),
-                               "sz": sz, "pond": [round(x), round(y)], "use": bool(use),
-                               **({"m": tall} if tall else {}), **({"fx": 1} if i in fixed else {})})
+                               "sz": sz, "pond": [round(x), round(y)], "use": bool(use or kept),
+                               **({"m": tall} if tall else {}), **({"fx": 1} if i in fixed else {}),
+                               **({"keep": 1} if kept else {})})
+            if keeper:
+                keeper.update(used, now)
             counters["points"] += len(pts)
             self.shared.confidence = max((d["s"] for d in logged if d["use"]), default=None) if use_ai else None
             self.shared.publish(pts, kind, captured)

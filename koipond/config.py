@@ -77,6 +77,7 @@ DEFAULTS = {
         "labels": "",          # its labels.txt ("" = labels.txt next to the model)
         "classes": ["person", "cat", "dog", "sports ball", "frisbee", "teddy bear"],
         "threshold": 0.40,
+        "keep_threshold": 0.25,  # someone already seen stays while scoring this much, close to where they were
         "fps": 15,
         "process": False,      # run the camera in its own process (another CPU core; crash-proof)
         "motion_threshold": 22,
@@ -248,7 +249,7 @@ RANGES = {
     ("display", "width"): (160, 3840), ("display", "height"): (90, 2160), ("display", "fps"): (5, 60),
     ("pond", "fish"): (0, 40), ("pond", "fish_size"): (0.3, 3.0), ("pond", "lily_pads"): (0, 20),
     ("pond", "background_brightness"): (0.0, 2.0), ("pond", "fish_brightness"): (0.3, 2.0),
-    ("camera", "threshold"): (0.05, 0.99), ("camera", "motion_hold_seconds"): (0.0, 600.0), ("camera", "fps"): (1, 30),
+    ("camera", "threshold"): (0.05, 0.99), ("camera", "keep_threshold"): (0.05, 0.99), ("camera", "motion_hold_seconds"): (0.0, 600.0), ("camera", "fps"): (1, 30),
     ("behaviour", "curiosity"): (0.0, 1.0), ("behaviour", "calm_seconds"): (0.0, 60.0),
     ("behaviour", "flock_seconds"): (0.0, 120.0),
     ("datalog", "metrics_seconds"): (2, 3600), ("datalog", "detections_hz"): (0.0, 30.0),

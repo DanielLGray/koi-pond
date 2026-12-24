@@ -135,6 +135,10 @@ class Fixtures:
             del self.items[MOST:]
         return hide
 
+    def covers(self, box, now):
+        """Is a (cx, cy, w, h) box on something learned to stay put?"""
+        return any(self.settled(f, now) and same_thing(box, f.box) for f in self.items)
+
     def take_new(self):
         out, self.new = self.new, []
         return out

@@ -333,3 +333,81 @@ def test_fixtures_can_be_turned_off(monkeypatch):
     w.stop()
     w.join(2)
     assert sorted(p[3] for p in pts) == [0, 16]
+
+
+class ScriptIMX500(FakeIMX500):
+    """Detections from a script: script(seconds since the first frame) -> [(box yxyx, score, class)]."""
+    script = staticmethod(lambda t: [])
+    t0 = None
+
+    def get_outputs(self, md, add_batch=False):
+        now = time.monotonic()
+        if ScriptIMX500.t0 is None:
+            ScriptIMX500.t0 = now
+        dets = self.script(now - ScriptIMX500.t0) or [([0, 0, 0.01, 0.01], 0.01, 61)]
+        boxes = np.array([d[0] for d in dets], np.float32)
+        scores = np.array([d[1] for d in dets], np.float32)
+        classes = np.array([d[2] for d in dets], np.float32)
+        return [boxes[None], scores[None], classes[None]]
+
+
+def run_script(monkeypatch, script, seconds, cfg_change=None):
+    install_fakes(monkeypatch)
+    ScriptIMX500.t0 = None
+    monkeypatch.setattr(ScriptIMX500, "script", staticmethod(script))
+    sys.modules["picamera2.devices"].IMX500 = ScriptIMX500
+    from koipond import config, fixtures
+    from koipond.camera import CameraWorker
+    from koipond.geometry import Mapper
+    from koipond.tracker import SharedDetections
+
+    monkeypatch.setattr(fixtures, "TAU", 0.2)
+    monkeypatch.setattr(fixtures, "SETTLE", 0.3)
+    cfg = config.load("/nonexistent")
+    if cfg_change:
+        cfg_change(cfg)
+    shared = SharedDetections()
+    w = CameraWorker(cfg["camera"], Mapper((640, 480), (960, 540)), shared)
+    w.start()
+    seen = []
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        seen.append(sorted(p[3] for p in shared.snapshot()[0]))
+        time.sleep(0.02)
+    w.stop()
+    w.join(2)
+    return seen
+
+
+PERSON = [0.4, 0.45, 0.6, 0.55]
+
+
+def test_someone_seen_clearly_stays_at_a_lower_score(monkeypatch):
+    seen = run_script(monkeypatch, lambda t: [(PERSON, 0.5 if t < 0.3 else 0.3, 0)], 1.2)
+    assert seen[-1] == [0] and seen[-5:] == [[0]] * 5
+
+
+def test_a_lower_score_alone_starts_nobody(monkeypatch):
+    seen = run_script(monkeypatch, lambda t: [(PERSON, 0.3, 0)], 1.0)
+    assert all(s == [] for s in seen)
+
+
+def test_the_lower_score_can_be_turned_off(monkeypatch):
+    def same(cfg):
+        cfg["camera"]["keep_threshold"] = cfg["camera"]["threshold"]
+    seen = run_script(monkeypatch, lambda t: [(PERSON, 0.5 if t < 0.3 else 0.3, 0)], 1.2, same)
+    assert seen[-1] == []
+
+
+def test_nobody_is_kept_on_something_that_stays_put(monkeypatch):
+    # a bag that reads as 0.3 of a person; someone stood there clearly for a moment, then left
+    bag = [0.1, 0.3, 0.4, 0.5]
+
+    def script(t):
+        d = [(bag, 0.5, 30)]
+        if t > 0.8:
+            d.append((bag, 0.45 if t < 1.0 else 0.3, 0))
+        return d
+    seen = run_script(monkeypatch, script, 1.8)
+    assert [0] in seen                 # the person who stood there counted
+    assert seen[-1] == []              # the bag doesn't keep their place

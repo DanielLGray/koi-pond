@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.11.6: one person sitting still is one visitor
+
+* **Someone sitting still kept "arriving".** Seen from above, the stock detector is rarely sure of
+  people: someone sitting at the edge of the picture scored 0.2 to 0.38 for minutes and crossed
+  the 0.4 threshold every couple of minutes. Each crossing made a new visitor for under a second,
+  with a study picture of "someone arriving" each time. Now a detection still needs
+  `camera.threshold` to start someone, but a weaker one (`camera.keep_threshold`, 0.25) of the
+  same kind, close to where they were a moment ago, keeps them. In a replay of that sitting
+  person's scores, ten minutes went from about 30 visitors to 1 or 2.
+* A weak score never starts anyone, never keeps someone's place on something that stays put (a
+  bag that reads as a bit of a person), and after 5 minutes without a clear sighting they must be
+  seen clearly again. Detections that kept someone are logged with `keep: 1`. Set
+  `keep_threshold` to the threshold to turn it off.
+
 ## 2.11.5: the picture isn't a cat
 
 * **Phantom pets in the middle of the picture.** Looking down, the stock detector calls the bright

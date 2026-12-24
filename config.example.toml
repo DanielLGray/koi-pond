@@ -58,6 +58,8 @@ yolo = false         # true for a model trained on your floor with tools/gpu (tr
 labels = ""          # that model's labels.txt ("" = the labels.txt next to the model)
 classes = ["person", "cat", "dog", "sports ball", "frisbee", "teddy bear"]   # what the scenes react to ("any" = everything)
 threshold = 0.40     # lower = more sensitive (0.25 helps for top-down views), higher = fewer false alarms
+keep_threshold = 0.25  # someone already seen stays while scoring at least this, close to where they were
+                       # (a weak score never starts anyone; set it to the threshold to turn this off)
 # fps = 30           # camera frames per second (profile default: 30 on a Pi 4, 15 on a Pi 3)
 # process = true     # camera in its own process (profile default: on for a Pi 4)
 motion_threshold = 22   # motion mode: brightness change that counts as movement
