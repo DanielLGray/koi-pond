@@ -132,11 +132,39 @@ poll();setInterval(poll,2500);
 </script></html>"""
 
 
+class _Server(ThreadingHTTPServer):
+    """At most MAX requests at once: each is a thread in the pond's own process, so a flood of
+    connections (or ones left open, sending nothing) mustn't be able to pile them up."""
+    daemon_threads = True
+    MAX = 16
+
+    def server_activate(self):
+        self._slots = threading.BoundedSemaphore(self.MAX)
+        super().server_activate()
+
+    def process_request(self, request, client_address):
+        if not self._slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
+
+
 class PhoneServer:
     """The page and its two calls (status, do). The pond reads `requests` and sets `status`."""
 
     MAX_BODY = 512
     RATE = 8              # actions a second, at most
+    TIMEOUT = 10.0        # s: a connection that sends nothing is closed
 
     def __init__(self, state, port, scenes, titles, host="0.0.0.0"):
         self.state = state
@@ -147,7 +175,7 @@ class PhoneServer:
         self.titles = dict(titles)
         self.requests = queue.Queue()
         self.status = {}
-        self.bad = 0
+        self.bad = []          # when wrong links were tried (the last minute's slow the next one down)
         self._key_seen = None
         self.recent = []
         self.httpd = None
@@ -172,6 +200,7 @@ class PhoneServer:
         class Handler(BaseHTTPRequestHandler):
             server_version = "koi-pond"
             sys_version = ""
+            timeout = server.TIMEOUT
 
             def log_message(self, *a):
                 pass
@@ -185,8 +214,9 @@ class PhoneServer:
                     if hmac.compare_digest(path, (k + suffix).encode()):
                         found = suffix
                 if found is None:
-                    server.bad += 1
-                    time.sleep(min(2.0, 0.05 * server.bad))
+                    now = time.monotonic()
+                    server.bad = [t for t in server.bad if now - t < 60.0][-100:] + [now]
+                    time.sleep(min(2.0, 0.05 * len(server.bad)))
                 return found
 
             def _send(self, code, body, ctype, extra=None):
@@ -236,11 +266,10 @@ class PhoneServer:
                 self._send(202, json.dumps(msg).encode(), "application/json")
 
         try:
-            self.httpd = ThreadingHTTPServer((self.host, self.port), Handler)
+            self.httpd = _Server((self.host, self.port), Handler)
         except OSError as e:
             log.warning("Phone page: couldn't listen on port %d (%s)", self.port, e)
             return None
-        self.httpd.daemon_threads = True
         threading.Thread(target=self.httpd.serve_forever, name="phone", daemon=True).start()
         log.info("Phone page on port %d (koi-pond phone shows the link)", self.port)
         return self

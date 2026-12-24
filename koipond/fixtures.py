@@ -50,7 +50,7 @@ def same_thing(a, f):
 
 
 class Fixture:
-    __slots__ = ("box", "born", "seen", "vis", "non", "cls", "told")
+    __slots__ = ("box", "born", "seen", "vis", "non", "cls", "told", "ready")
 
     def __init__(self, box, now, cls):
         self.box = list(box)
@@ -60,6 +60,7 @@ class Fixture:
         self.non = 0.0     # its best other-class score
         self.cls = cls     # what it was first called (for the log)
         self.told = False
+        self.ready = False  # learned (see Fixtures.settled)
 
     def summary(self):
         return {"box": [round(v) for v in self.box], "cls": self.cls, "seen": round(self.seen, 2),
@@ -79,7 +80,17 @@ class Fixtures:
         self.new: list[Fixture] = []   # settled since the last take_new()
 
     def settled(self, f, now):
-        return now - f.born >= self.settle and f.seen >= 0.5 and f.non > f.vis
+        return f.ready
+
+    def _learn(self, f, now):
+        """Learned once it's been there half the time for SETTLE seconds; forgotten only once it's
+        there less than 30% (about 25 s away: the alignment check's black screen is shorter)."""
+        if f.non <= f.vis:
+            f.ready = False
+        elif f.ready:
+            f.ready = f.seen >= 0.3
+        else:
+            f.ready = now - f.born >= self.settle and f.seen >= 0.5
 
     def update(self, dets, now):
         """dets: [(cx, cy, w, h, cls, score)] from one inference, in camera pixels. Returns the
@@ -120,18 +131,25 @@ class Fixtures:
             others = [d for d in got if d[4] not in self.wanted]
             non = max((d[5] for d in others), default=0.0)
             f.seen += a * ((1.0 if got else 0.0) - f.seen)
-            f.vis += a * (vis - f.vis)
-            f.non += a * (non - f.non)
+            if got:     # (what it's called while it's there: a dark spell mustn't wear that down)
+                f.vis += a * (vis - f.vis)
+                f.non += a * (non - f.non)
             if others:
                 top = max(others, key=lambda d: d[5])
                 for n in range(4):
                     f.box[n] += a * (top[n] - f.box[n])
+            self._learn(f, now)
             if not f.told and self.settled(f, now):
                 f.told = True
                 self.new.append(f)
         self.items = [f for f in self.items if f.seen >= 0.05 or now - f.born < self.tau]
         if len(self.items) > MOST:
-            self.items.sort(key=lambda f: -f.seen)
+            # (by how much of its life each has been there: ranked by `seen` alone, a new one -
+            # the picture after a scene change - would lose to every old bit of clutter each frame,
+            # and never be learned)
+            def share(f):
+                return f.seen / max(a, 1.0 - math.exp(-(now - f.born) / self.tau), 1e-9)
+            self.items.sort(key=lambda f: -share(f))
             del self.items[MOST:]
         return hide
 

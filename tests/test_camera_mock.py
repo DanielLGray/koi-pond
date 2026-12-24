@@ -411,3 +411,9 @@ def test_nobody_is_kept_on_something_that_stays_put(monkeypatch):
     seen = run_script(monkeypatch, script, 1.8)
     assert [0] in seen                 # the person who stood there counted
     assert seen[-1] == []              # the bag doesn't keep their place
+
+
+def test_a_weak_second_box_round_someone_is_not_published(monkeypatch):
+    beside = [0.42, 0.47, 0.62, 0.58]               # overlapping the person's box, a little off
+    seen = run_script(monkeypatch, lambda t: [(PERSON, 0.5, 0), (beside, 0.3, 0)], 1.0)
+    assert seen[-1] == [0] and all(len(s) <= 1 for s in seen)

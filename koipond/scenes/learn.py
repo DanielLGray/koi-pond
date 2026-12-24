@@ -155,7 +155,7 @@ class Learn(Scene):
             self.answer = None
             self.next_round = now + self.ROUND_GAP
         elif t.wiggle <= 0:
-            t.wiggle = 0.6
+            t.wiggle = 0.75
             self.count("other")
             self.sounds.play("boing", 0.5, gap=0.4)
             self.speak(f"That's {name_of(self.topic, t.item)}. "
@@ -256,7 +256,9 @@ class Learn(Scene):
             k = 1.0 + 0.04 * math.sin(now * 1.6 + t.phase)          # breathing gently
             if t.pop > 0:
                 k *= 1.0 + 0.6 * (1.0 - t.pop)
-            dx = math.sin(t.wiggle * 30) * t.r * 0.12 if t.wiggle > 0 else 0.0
+            # (a slow head-shake, 2 a second: faster, a red one's edge crossing back and forth counts
+            # as a flashing red - photosensitive seizures, tools/flashcheck.py)
+            dx = math.sin(t.wiggle * 4 * math.pi) * t.r * 0.1 if t.wiggle > 0 else 0.0
             x, y, r = t.x + dx, t.y, t.r * k
             if hint and i == self.answer:
                 # a soft halo, slowly: 0.5 Hz (well clear of anything that could flash)

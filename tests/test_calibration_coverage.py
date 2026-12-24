@@ -73,8 +73,10 @@ def test_wall_light_inside_the_view_is_left_out_too(tmp_path, quick):
     rms, n = calibrate.run(display, rig, out)
     display.close()
     assert n == 12 and rms < 3.0
-    dots = json.loads(out.read_text())["dots"]
+    saved = json.loads(out.read_text())
+    dots = saved["dots"]
     assert [k + 1 for k, d in enumerate(dots) if d.get("used") is False] == [4, 8, 12]
+    assert saved["dots_seen"] == 12 and saved["dots_used"] == 9
     m = geometry.Mapper.load(out, (640, 480), (960, 540))
     assert np.allclose(m.to_pond(320, 240), geometry.apply(H, 320, 240), atol=4)
 

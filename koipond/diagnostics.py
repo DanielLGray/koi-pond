@@ -202,7 +202,7 @@ def calibration(path):
     except (OSError, ValueError, RecursionError):
         return {"state": "unreadable"}
     result = {"state": "file_present"}
-    for key, maximum in (("rms_error_px", 5000), ("dots_seen", 12), ("contrast", 100)):
+    for key, maximum in (("rms_error_px", 5000), ("dots_seen", 12), ("dots_used", 12), ("contrast", 100)):
         if number(data.get(key), maximum):
             result[key] = round(data[key], 1)
     if data.get("adjusted_why") in ("alignment check", "camera moved"):     # (fixed words only)

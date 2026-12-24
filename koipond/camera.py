@@ -849,13 +849,20 @@ class CameraWorker(threading.Thread):
                     if self.dlog:
                         self.dlog.record("camera", "fixture", **f.summary())
             used = []
+            where = [self.locator.measure(d[0], d[1], d[6], d[7], d[3]) for d in raw]
+            inside = [-0.15 * pw < x < 1.15 * pw and -0.15 * ph < y < 1.15 * ph for x, y, _ in where]
+            sure = [usable(d[3], d[4], thr, wanted) and i not in fixed and inside[i] for i, d in enumerate(raw)]
+            keeping = set()
+            if keeper is not None:
+                weak = [(i, where[i][0], where[i][1], d[3], d[4]) for i, d in enumerate(raw)
+                        if not sure[i] and inside[i] and usable(d[3], d[4], keep_thr, wanted)
+                        and not (fixtures and fixtures.covers((d[0], d[1], d[6], d[7]), now))]
+                if weak:
+                    keeping = keeper.pick(weak, [(where[i][0], where[i][1], d[3])
+                                                 for i, d in enumerate(raw) if sure[i]], now)
             for i, (cx, cy, r, cls, score, size, bw, bh) in enumerate(raw):
-                x, y, tall = self.locator.measure(cx, cy, bw, bh, cls)
-                inside = -0.15 * pw < x < 1.15 * pw and -0.15 * ph < y < 1.15 * ph
-                use = usable(cls, score, thr, wanted) and i not in fixed and inside
-                kept = (not use and keeper is not None and inside and usable(cls, score, keep_thr, wanted)
-                        and keeper.holds(x, y, cls, now)
-                        and not (fixtures and fixtures.covers((cx, cy, bw, bh), now)))
+                x, y, tall = where[i]
+                use, kept = sure[i], i in keeping
                 k = self.mapper.scale_at(cx, cy)
                 sz = round(size * k / ph, 4)  # apparent size as a fraction of the picture height
                 if use or kept:

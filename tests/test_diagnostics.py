@@ -28,7 +28,7 @@ def test_export_is_closed_schema(tmp_path, monkeypatch):
         print('{"bad":', file=f)
     (logs / f"events-{day}.jsonl").write_text("\n".join(json.dumps(dict(type=kind, msg=secret))
                                                        for kind in ("camera_stall", "visitor", secret)))
-    (tmp_path / "calibration.json").write_text(json.dumps(dict(dots_seen=9, homography=secret)))
+    (tmp_path / "calibration.json").write_text(json.dumps(dict(dots_seen=9, dots_used=8, homography=secret)))
     (tmp_path / "gpu-health.log").write_text(f"pull ok 2\ntraining failed 84\n{secret}\n")
     monkeypatch.setattr(subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=b"65,92,6400,8192"))
     output = diag.export(logs, 7, tmp_path)
@@ -45,7 +45,7 @@ def test_export_is_closed_schema(tmp_path, monkeypatch):
     assert pi["full_speed_windows"] == 1 and pi["metric_windows"] == 2
     assert result["linux"]["last_outcome"]["training"] == "failed"
     assert result["linux"]["gpu0_now"]["busy_percent"] == 92
-    assert result["calibration"]["dots_seen"] == 9
+    assert result["calibration"]["dots_seen"] == 9 and result["calibration"]["dots_used"] == 8
 
 
 def test_bad_types_and_missing_gpu(tmp_path, monkeypatch):

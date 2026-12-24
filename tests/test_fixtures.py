@@ -135,3 +135,38 @@ def test_overlap_helpers():
     assert abs(iou((0, 0, 10, 10), (5, 0, 10, 10)) - 50 / 150) < 1e-9
     assert same_thing((348, 160, 560, 340), PICTURE)          # most of it inside, more than half its size
     assert not same_thing((250, 300, 110, 170), PICTURE)      # a person on the picture
+
+
+def test_a_new_fixture_is_learned_among_lots_of_clutter():
+    import random
+    rnd = random.Random(3)
+    fx = Fixtures(WANTED)
+    # thirty places the detector keeps calling a chair, a book, a vase... (more than it keeps)
+    spots = [(rnd.uniform(0, 640), rnd.uniform(0, 480), rnd.uniform(30, 120), rnd.uniform(30, 120))
+             for _ in range(30)]
+    t = 0.0
+    for k in range(int(60 * HZ)):
+        t = k / HZ
+        fx.update([(*s, rnd.choice([61, 62, 75, 83, 85, 86]), 0.2) for s in spots if rnd.random() < 0.7], t)
+    for k in range(int(40 * HZ)):          # then the picture comes on
+        t = 60 + k / HZ
+        fx.update([(*s, 75, 0.2) for s in spots if rnd.random() < 0.7] + [(*PICTURE, 71, 0.45)], t)
+    assert any(f.cls == 71 and fx.settled(f, t) for f in fx.items)
+    assert fx.update([(*PICTURE, 16, 0.5)], t + 0.07) == {0}
+
+
+def test_the_alignment_checks_black_screen_does_not_forget_the_picture():
+    for dark in (14, 20):                            # the check takes about 15 s
+        fx = Fixtures(WANTED)
+        frames(fx, 60)
+        frames(fx, dark, start=60.0, picture=False)
+        got = frames(fx, 1, start=60.0 + dark, extra=lambda t: [(*PICTURE, 16, 0.45)])
+        assert got and all(v == {0} for v in got.values()), dark
+
+
+def test_something_gone_for_good_is_forgotten():
+    fx = Fixtures(WANTED)
+    frames(fx, 60)
+    frames(fx, 40, start=60.0, picture=False)        # the picture's off (night) for a while
+    got = frames(fx, 1, start=100.0, picture=False, extra=lambda t: [(*PICTURE, 16, 0.45)])
+    assert got and all(v == set() for v in got.values())

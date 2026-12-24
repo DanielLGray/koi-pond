@@ -51,6 +51,22 @@ class Keep:
         return any(s.group == g and self._live(s, now) and now - s.sure <= self.longest
                    and math.hypot(s.x - x, s.y - y) <= self.near_px for s in self.spots)
 
+    def pick(self, candidates, taken, now):
+        """Which weak detections keep someone: candidates [(index, x, y, cls, score)]; taken: the
+        points already counting this frame [(x, y, cls)]. Each must be close to someone who was
+        there a moment ago, and not close to anything already counting - the detector often puts
+        two boxes round one person, and a weak second one must not become a second person."""
+        out, taken = set(), list(taken)
+        for i, x, y, cls, _s in sorted(candidates, key=lambda c: -c[4]):
+            g = self.group(cls)
+            if not self.holds(x, y, cls, now):
+                continue
+            if any(self.group(c) == g and math.hypot(tx - x, ty - y) <= self.near_px for tx, ty, c in taken):
+                continue
+            out.add(i)
+            taken.append((x, y, cls))
+        return out
+
     def update(self, used, now):
         """used: this frame's detections that counted, as (x, y, cls, sure) - sure when they
         scored the full threshold. Only sure ones start a spot."""

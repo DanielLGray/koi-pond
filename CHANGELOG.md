@@ -1,5 +1,32 @@
 # Changelog
 
+## 2.11.7: fixes from a review
+
+* **The learning game's "not that one" shake flashed red.** A wrong answer shook the target side to
+  side about 5 times a second; on a saturated red target, its edge crossing back and forth counts
+  as a red flash (photosensitive seizures). It now shakes twice a second.
+* **The flash check counted a red flash that wasn't there.** A patch whose colour hardly changed,
+  but whose share of red wavered around the "saturated" line, looked like a flash (the lava scene
+  failed now and then). A red change now has to be big itself, with either end saturated, as the
+  rule says. The test runs every scene with fixed visitors, so a failure happens every time.
+* **One person, two boxes, two visitors.** The detector often puts two overlapping boxes round one
+  person. Since 2.11.6 the weaker one could keep "someone" too, right beside them, and become a
+  second visitor. Now a weak box only keeps someone when nothing else already counts there.
+* **The picture is remembered through the alignment check.** Its black screen lasts about 15 s, and
+  2.11.5 forgot what stays put after about 14: for a moment after each check, the picture could be
+  a cat again. Now something learned is only forgotten after about 25 s away, and its usual label
+  doesn't wear down while it's out of sight.
+* **A new picture is learned even in a cluttered room.** With more places the detector keeps
+  labelling than it remembers, a new one (the picture after a scene change) was dropped every frame
+  and never learned. They're now ranked by how much of their life they've been there.
+* **The phone page can't be flooded.** At most 16 requests at once, connections that send nothing
+  are closed after 10 s, and the slow-down for wrong links only counts the last minute (a browser
+  asking for a favicon no longer slows things down for ever).
+* **Calibration says which dots it used.** The result screen showed dots it left out as green, and
+  "12/12 dots" when some were left out; now they're red and it says "9 of 12 dots used". The
+  calibration (and `koi-pond diagnostics`) keeps `dots_used`. The outline of the camera's view is
+  kept on screen even when an edge of the view is near the horizon.
+
 ## 2.11.6: one person sitting still is one visitor
 
 * **Someone sitting still kept "arriving".** Seen from above, the stock detector is rarely sure of

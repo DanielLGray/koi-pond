@@ -38,17 +38,19 @@ _LUT = _linear_lut()
 
 
 def patches(rgb, grid=GRID):
-    """Per-patch (relative luminance, red measure) of an (W, H, 3) uint8 frame, each (grid, grid).
-    Relative luminance as WCAG defines it; red measure = (R - G - B) * 320 where the patch is
-    saturated red (R / (R + G + B) >= 0.8), else 0."""
+    """Per-patch (relative luminance, red measure, saturated red) of an (W, H, 3) uint8 frame, each
+    (grid, grid). Relative luminance as WCAG defines it; red measure = (R - G - B) * 320 (at least
+    0); saturated: R / (R + G + B) >= 0.8. A red change counts when either end is saturated - the
+    measure itself is kept either side of 0.8, or a patch whose colour hardly changes but whose
+    share of red wavers around 0.8 would look like a flash."""
     w, h = rgb.shape[0] // grid * grid, rgb.shape[1] // grid * grid
     lin = _LUT[rgb[:w, :h]]
     lum = (0.2126 * lin[..., 0] + 0.7152 * lin[..., 1] + 0.0722 * lin[..., 2])
     lum = lum.reshape(grid, w // grid, grid, h // grid).mean(axis=(1, 3))
     r, g, b = (lin[..., i].reshape(grid, w // grid, grid, h // grid).mean(axis=(1, 3)) for i in range(3))
     total = r + g + b
-    red = np.where((total > 1e-6) & (r / np.maximum(total, 1e-6) >= 0.8), (r - g - b) * 320.0, 0.0)
-    return lum, red
+    sat = (total > 1e-6) & (r / np.maximum(total, 1e-6) >= 0.8)
+    return lum, np.maximum(0.0, (r - g - b) * 320.0), sat
 
 
 class FlashCounter:
@@ -60,32 +62,36 @@ class FlashCounter:
         self.dir = None              # +1 rising / -1 falling / 0 not yet known
         self.red_ext = None
         self.red_dir = None
+        self.red_sat = None          # whether the red's last extreme was saturated
         self.times = [[[] for _ in range(grid)] for _ in range(grid)]
         self.frame = 0
         self.worst = 0               # most flashes in any one second, any patch
         self.worst_at = None
 
     @staticmethod
-    def _track(v, ext, d, step, dark):
+    def _track(v, ext, d, step, gate):
         """One frame of transition counting, on arrays: (transitions, new extremes, new directions).
         A transition is a change of at least `step` from the last extreme, the opposite way to the
-        last one (or the first change at all); while it keeps going the same way the extreme follows."""
+        last one (or the first change at all), where `gate` allows; while it keeps going the same way
+        the extreme follows."""
         rise = v - ext >= step
         fall = ext - v >= step
-        darker = (np.minimum(v, ext) < dark) if dark is not None else np.ones_like(rise)
-        trans = (((d <= 0) & rise) | ((d >= 0) & fall)) & darker
+        trans = (((d <= 0) & rise) | ((d >= 0) & fall)) & gate
         new_d = np.where(trans, np.where(rise, 1, -1), d).astype(np.int8)
         follow = ((d > 0) & (v > ext)) | ((d < 0) & (v < ext))
         return trans, np.where(trans | follow, v, ext), new_d
 
-    def add(self, lum, red):
+    def add(self, lum, red, sat=None):
+        sat = red > 0 if sat is None else sat
         if self.ext is None:
             self.ext, self.dir = lum.copy(), np.zeros_like(lum, dtype=np.int8)
-            self.red_ext, self.red_dir = red.copy(), np.zeros_like(red, dtype=np.int8)
+            self.red_ext, self.red_dir, self.red_sat = red.copy(), np.zeros_like(red, dtype=np.int8), sat.copy()
             self.frame += 1
             return
-        t1, self.ext, self.dir = self._track(lum, self.ext, self.dir, STEP, DARK)
-        t2, self.red_ext, self.red_dir = self._track(red, self.red_ext, self.red_dir, 20.0, None)
+        t1, self.ext, self.dir = self._track(lum, self.ext, self.dir, STEP, np.minimum(lum, self.ext) < DARK)
+        old_ext = self.red_ext
+        t2, self.red_ext, self.red_dir = self._track(red, self.red_ext, self.red_dir, 20.0, sat | self.red_sat)
+        self.red_sat = np.where(self.red_ext != old_ext, sat, self.red_sat)
         now = self.frame / self.fps
         for i, j in zip(*np.nonzero(t1 | t2)):
             ts = self.times[i][j]
@@ -132,7 +138,8 @@ def check_scene(name, seconds=20.0, fps=30, size=(480, 270), mash=True, seed=1):
         return out
     conf = Path(tempfile.mkdtemp()) / "config.toml"
     conf.write_text(f'[display]\nwidth = {size[0]}\nheight = {size[1]}\nflip_x = false\nflip_y = false\n'
-                    '[rest]\nnight = ""\nafter_minutes = 0\n[weather]\nenabled = false\n')
+                    '[rest]\nnight = ""\nafter_minutes = 0\n[weather]\nenabled = false\n'
+                    f'[pond]\nseed = {int(seed)}\n')    # (the same visitors each time: a failure can be re-run)
     os.environ["STATE_DIRECTORY"] = str(conf.parent)
     Display.present, pygame.event.get = present, get
     try:

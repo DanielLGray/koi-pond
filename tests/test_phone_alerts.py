@@ -105,6 +105,44 @@ def test_a_busy_port_doesnt_stop_the_pond(tmp_path):
 
 
 # ----------------------------------------------------------------------------- alerts
+def test_connections_that_send_nothing_cant_pile_up(tmp_path, monkeypatch):
+    monkeypatch.setattr(phone._Server, "MAX", 3)
+    monkeypatch.setattr(phone.PhoneServer, "TIMEOUT", 0.6)
+    s = phone.PhoneServer(tmp_path, free_port(), SCENES, TITLES, host="127.0.0.1").start()
+    try:
+        idle = [socket.create_connection(("127.0.0.1", s.port)) for _ in range(3)]
+        time.sleep(0.2)
+        extra = socket.create_connection(("127.0.0.1", s.port))
+        extra.settimeout(2)
+        assert extra.recv(10) == b""                   # turned away at once, not queued
+        extra.close()
+        time.sleep(0.8)                                # the idle ones time out and free their places
+        url = f"http://127.0.0.1:{s.port}/{s.key}/status"
+        assert urllib.request.urlopen(url, timeout=3).status == 200
+        for c in idle:
+            c.close()
+    finally:
+        s.stop()
+
+
+def test_wrong_links_slow_down_only_for_a_while(tmp_path, monkeypatch):
+    s = phone.PhoneServer(tmp_path, free_port(), SCENES, TITLES, host="127.0.0.1")
+    clock = [1000.0]
+    monkeypatch.setattr(phone.time, "monotonic", lambda: clock[0])
+    slept = []
+    monkeypatch.setattr(phone.time, "sleep", slept.append)
+    s.bad = [999.0] * 50                               # a favicon or a mistyped link, many times
+    clock[0] = 1100.0                                  # ... over a minute ago
+    s.start()
+    try:
+        monkeypatch.setattr(phone.time, "sleep", slept.append)
+        with pytest.raises(urllib.error.HTTPError):
+            urllib.request.urlopen(f"http://127.0.0.1:{s.port}/favicon.ico", timeout=3)
+        assert slept and slept[-1] == pytest.approx(0.05)
+    finally:
+        s.stop()
+
+
 def test_alerts_are_sent_once_in_a_while(tmp_path):
     sent = []
     a = alerts.Alerts({"ntfy": "koi-test-123", "server": "https://ntfy.example", "every_minutes": 60}, tmp_path,

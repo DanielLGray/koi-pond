@@ -17,13 +17,16 @@ THR, KEEP, HZ = 0.4, 0.25, 15.0
 
 def camera(keeper, dets, now):
     """The camera loop's rule: (x, y, cls, score) -> the points it publishes."""
+    sure = [s >= THR for _, _, _, s in dets]
+    keeping = set()
+    if keeper is not None:
+        weak = [(i, x, y, c, s) for i, (x, y, c, s) in enumerate(dets) if not sure[i] and s >= keeper.threshold]
+        keeping = keeper.pick(weak, [(x, y, c) for i, (x, y, c, _) in enumerate(dets) if sure[i]], now)
     pts, used = [], []
-    for x, y, cls, s in dets:
-        use = s >= THR
-        kept = not use and keeper is not None and s >= keeper.threshold and keeper.holds(x, y, cls, now)
-        if use or kept:
+    for i, (x, y, cls, s) in enumerate(dets):
+        if sure[i] or i in keeping:
             pts.append((x, y, 40.0, cls, 0.3, 0.0))
-            used.append((x, y, cls, use))
+            used.append((x, y, cls, sure[i]))
     if keeper:
         keeper.update(used, now)
     return pts
@@ -90,3 +93,22 @@ def test_a_kept_person_can_move_slowly():
     camera(k, [(100, 300, 0, 0.5)], 0.0)
     for n in range(1, 60):
         assert camera(k, [(100 + 10 * n, 300, 0, 0.3)], n * 0.2)
+
+
+def test_a_weak_second_box_round_someone_is_not_a_second_person():
+    k = Keep(KEEP, 108, people=(0, 101, 102))
+    tracker = PeopleTracker()
+    ids = set()
+    for n in range(150):
+        t = n / HZ
+        sure = 0.32 if n % 10 == 5 else 0.5            # now and then even the main box is weak
+        pts = camera(k, [(500, 300, 0, sure), (560, 330, 0, 0.32), (470, 340, 0, 0.27)], t)
+        assert len(pts) == 1
+        ids |= {p.pid for p in tracker.update(pts, t)}
+    assert len(ids) == 1
+
+
+def test_two_people_side_by_side_are_both_kept():
+    k = Keep(KEEP, 108)
+    assert len(camera(k, [(300, 300, 0, 0.5), (600, 300, 0, 0.5)], 0.0)) == 2
+    assert len(camera(k, [(305, 300, 0, 0.3), (600, 305, 0, 0.3)], 0.1)) == 2

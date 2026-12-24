@@ -501,6 +501,10 @@ def run(display, rig, out_path, text=None, color=False):
                      ", ".join(str(dots.index(d) + 1) for d, ok in zip(seen, keep) if not ok),
                      describe_dots([tuple(d["target"]) for d, ok in zip(seen, keep) if not ok], (W, H)))
     cam, pond = cam[keep], pond[keep]
+    used = int(keep.sum())
+    if not keep.all():   # (on the result screen, the dots left out are red too)
+        out = {tuple(d["target"]) for d, ok in zip(seen, keep) if not ok}
+        results = [((px, py), ok and (round(px), round(py)) not in out) for (px, py), ok in results]
     try:
         Hm = find_homography(cam, pond)
     except ValueError as e:
@@ -528,9 +532,9 @@ def run(display, rig, out_path, text=None, color=False):
     from .alignment import regional_gain
     grid = regional_gain(grey, ref, mapper) if color else None
     mapper.save(out_path, {"flip": list(getattr(display, "flip", (False, False))), "grid": grid,
-                           "rgb_gain": gain, "rms_error_px": round(rms, 2), "dots_seen": len(found), "dots": dots,
+                           "rgb_gain": gain, "rms_error_px": round(rms, 2), "dots_seen": len(found), "dots_used": used, "dots": dots,
                            "contrast": round(contrast, 1) if contrast else None})
-    log.info("Saved %s (%d dots, rms error %.1f px)", out_path, len(found), rms)
+    log.info("Saved %s (%d dots seen, %d used, rms error %.1f px)", out_path, len(found), used, rms)
     save_view(view, grey, dots, rig.size)
     unseen = [k + 1 for k, d in enumerate(dots) if d["camera"] is None or d.get("used") is False]
     if unseen:
@@ -543,13 +547,15 @@ def run(display, rig, out_path, text=None, color=False):
     cw, ch = rig.size
     edge = [(x, 0) for x in np.linspace(0, cw, 20)] + [(cw, y) for y in np.linspace(0, ch, 15)] + \
            [(x, ch) for x in np.linspace(cw, 0, 20)] + [(0, y) for y in np.linspace(ch, 0, 15)]
-    outline = [mapper.to_pond(x, y) for x, y in edge]
+    # (clamped: an edge of the camera's view close to the horizon maps very far out on the floor)
+    outline = [tuple(min(10.0 * W, max(-10.0 * W, v)) for v in mapper.to_pond(x, y)) for x, y in edge]
 
     def draw_result():
         pg.draw.lines(canvas, (0, 220, 255), True, outline, 3)
         for (px, py), ok in results:
             pg.draw.circle(canvas, (0, 200, 90) if ok else (200, 40, 40), (px, py), 9)
-        say(canvas, f"Calibrated: {len(found)}/12 dots, error {rms:.1f}px", (W // 2, H // 2 - 20), 34)
+        dots_text = f"{len(found)}/12 dots" if used == len(found) else f"{used} of {len(found)} dots used"
+        say(canvas, f"Calibrated: {dots_text}, error {rms:.1f}px", (W // 2, H // 2 - 20), 34)
         say(canvas, "Cyan line = what the camera can see", (W // 2, H // 2 + 20), 24)
         say(canvas, f"Contrast on this floor: {f'{contrast:.0f}:1' if contrast else '?'} - {contrast_verdict(contrast)}",
             (W // 2, H // 2 + 54), 24)
