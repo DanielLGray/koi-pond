@@ -298,6 +298,7 @@ when recovery succeeds. OS packages and settings are outside this rollback.
 | `koi-pond teach adult\|kid` | Measure how big a grown-up and a kid look from your ceiling (20 s each). |
 | `koi-pond pair-mouse` | Pair a Bluetooth mouse. |
 | `koi-pond speaker [pair NAME\|test\|off]` | A [Bluetooth speaker](docs/ROOM.md#a-bluetooth-speaker-a-google-home) (a Google Home...) for the background sounds and the voice; splashes and piano notes stay on the wired speaker. |
+| `koi-pond speaker mode [KIND WHERE]` | Where background, voice and touch sounds play: `wired`, `speaker` or `both` (also on the phone page). |
 | `koi-pond weather [place]` | Check the badge's weather, and where it thinks you are. |
 | `koi-pond status` / `logs` | Is it running? Follow the log. |
 | `koi-pond calibrate` | Line up the camera with the projection. |
@@ -312,6 +313,7 @@ when recovery succeeds. OS packages and settings are outside this rollback.
 | `koi-pond controls` | [Private dashboard over SSH](docs/ROOM.md#adult-controls-and-play). |
 | `koi-pond volume 50` | Set playback volume to 50% during play. |
 | `koi-pond sensitivity 80` | Set microphone sensitivity to 80% if enabled. |
+| `koi-pond microphone [on\|off\|test]` | A [USB microphone](docs/ROOM.md#a-usb-microphone): claps, shouts and singing make the scenes react, and a voice wakes the pond. Nothing is recorded. |
 | `koi-pond calm [on\|off\|auto]` | [Calm mode](docs/ROOM.md#calm-mode): slower, dimmer, quieter, only the gentle scenes. `auto` follows `calm.enabled` and `calm.hours`. |
 | `koi-pond phone [on\|off\|link\|new-link]` | [Pond controls on a phone](docs/ROOM.md#the-phone-page) on your home Wi-Fi. `on` shows the link and a QR code. |
 | `koi-pond alerts [topic\|off\|test]` | [Notes to your phone](docs/ROOM.md#alerts-on-your-phone) (ntfy app) when the pond needs a grown-up. |

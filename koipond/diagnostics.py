@@ -41,6 +41,7 @@ def summarize(records):
     flags = Counter()
     stall_days = Counter()      # (are the camera's stalls every day, or one bad night?)
     totals = Counter()          # (the low camera and the AI Camera together, summed over the windows)
+    heard = Counter()           # (the microphone: claps, shouts, singing - how many, nothing else)
     fusion_settings = {}        # (and the settings they were using last)
     camera_thresholds = {}      # (the NoIR's tuned thresholds for people, last)
     low_camera_maps = Counter()       # (the low cameras' own maps, last)
@@ -134,6 +135,13 @@ def summarize(records):
                 sample("room_lux", info.get("lux"), 200000)
             elif device == "plug":
                 sample("projector_watts", info.get("watts"), 5000)
+        hearing = table(row.get("hearing"))
+        if hearing:             # (the microphone: whether it listened, and how many of each - nothing it heard)
+            if hearing.get("state") != "listening":
+                flags["microphone_not_listening"] += 1
+            for k in ("clap", "shout", "voice"):
+                if number(hearing.get(k), 10**6):
+                    heard[k] += hearing[k]
         if table(row.get("radar")):
             flags["radar_windows_someone_there"] += table(row.get("radar")).get("present") is True
 
@@ -289,6 +297,9 @@ def summarize(records):
         checks.append("Alignment checks keep missing the dots. Recalibrate with the floor clear and the room dim.")
     if flags["align_realigned"] + flags["camera_moved"] >= 3:
         checks.append("The camera or projector keeps moving. Check both mounts are tight.")
+    if flags["microphone_not_listening"]:
+        checks.append("The microphone wasn't listening for a while: check it's plugged in (arecord -l lists it; "
+                      "koi-pond microphone).")
     if flags["microphone_clipping_seen"]:
         checks.append("Check microphone gain and speaker feedback.")
     if flags["log_dropped"] or flags["log_write_errors"]:
@@ -299,6 +310,7 @@ def summarize(records):
                 camera_stalls_by_day=dict(sorted(stall_days.items())),
                 camera_exits_by_code=dict(sorted(exit_codes.items())),
                 fusion=dict(sorted(totals.items())),
+                heard=dict(sorted(heard.items())),
                 fusion_settings=fusion_settings,
                 camera_thresholds=camera_thresholds,
                 low_camera_maps=dict(sorted(low_camera_maps.items())),

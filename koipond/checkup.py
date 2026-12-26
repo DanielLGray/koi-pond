@@ -81,7 +81,7 @@ class Day:
                 del lst[::2]
 
     def window(self, *, span, awake, camera_expected, camera_ok, cam_fps, inference_hz, render_fps, temp_c,
-               power_bad, floor_expected, floor_heard, floor_problems, fusion, lens):
+               power_bad, floor_expected, floor_heard, floor_problems, fusion, lens, mic=None):
         """One metrics window (span seconds). fusion: fusion.Fusion.health() (or None)."""
         self.count("windows")
         if awake:
@@ -116,6 +116,10 @@ class Day:
         for cam, verdict in (lens or {}).items():
             if cam in ("ai", "floor") and verdict in ("clean", "smudged", "blocked"):
                 self.lens[cam] = verdict
+        if mic is not None:            # (the microphone: listening, or not)
+            self.count("mic_expected")
+            if not mic:
+                self.count("mic_down")
 
     def aligned(self, res, lux):
         """An alignment check's result (aligncheck.AlignCheck), and the room's light then."""
@@ -168,6 +172,8 @@ class Day:
         m = _median(a["peak"] for a in checks if a.get("peak") is not None and a.get("dim"))
         if m is not None:
             n["projector"] = round(m, 1)      # (how bright the dots looked, in a dim room)
+        if c.get("mic_expected", 0) >= 20:
+            n["mic_down_share"] = round(c.get("mic_down", 0) / c["mic_expected"], 3)
         n["starts"] = int(c.get("starts", 0))
         n["camera_restarts"] = int(c.get("camera_restarts", 0))
         n["mistakes"] = int(c.get("mistakes", 0))
@@ -214,6 +220,8 @@ def problems(n):
         out.append(f"The AI Camera got stuck {n['camera_restarts']} times (the pond restarted it each time).")
     if (n.get("camera_down_share") or 0) > 0.2:
         out.append("The AI Camera wasn't working for part of the day.")
+    if (n.get("mic_down_share") or 0) > 0.5:
+        out.append("The microphone wasn't working for much of the day (unplugged? koi-pond microphone).")
     return out
 
 

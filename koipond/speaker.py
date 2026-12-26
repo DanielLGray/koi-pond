@@ -77,6 +77,8 @@ class Speaker:
         self.music = None               # [samples, position, gain, target]
         self.fading = []                # earlier background sounds fading out
         self.voice = None               # [samples, position]
+        self.shots = []                 # one-off sounds (a splash, a note): [samples, position, volume]
+        self.latency = 0.25             # s later than the wired speaker (measured: hearing.py), for "both"
         self.awake = False
         self.proc = None
         self.up = False                 # playing to it now: the pond's wired speaker leaves these sounds to it
@@ -118,6 +120,12 @@ class Speaker:
             self.last_sound = time.monotonic()
         return True
 
+    def play(self, samples, volume=1.0):
+        """A one-off sound (with touch sounds sent here: [audio] touch)."""
+        with self.lock:
+            self.shots = (self.shots + [[stereo(samples), 0, float(volume)]])[-12:]
+            self.last_sound = time.monotonic()
+
     def speaking(self):
         return self.voice is not None
 
@@ -146,6 +154,11 @@ class Speaker:
                 out += samples[idx] * np.linspace(g0, m[2], n, dtype=np.float32)[:, None]
                 m[1] = (m[1] + n) % len(samples)
             self.fading = [m for m in self.fading if m[2] > 0.0]
+            for shot in self.shots:
+                part = shot[0][shot[1]:shot[1] + n]
+                out[:len(part)] += part * shot[2]
+                shot[1] += n
+            self.shots = [s for s in self.shots if s[1] < len(s[0])]
             if self.voice is not None:
                 samples, pos = self.voice
                 part = samples[pos:pos + n]
@@ -159,7 +172,7 @@ class Speaker:
 
     def wanted(self, now):
         """Play to it now: awake, or something to say, or finishing a fade."""
-        return self.awake or self.voice is not None or now - self.last_sound < IDLE_S
+        return self.awake or self.voice is not None or bool(self.shots) or now - self.last_sound < IDLE_S
 
     # -- the stream --------------------------------------------------------------------------
     def _connect(self):

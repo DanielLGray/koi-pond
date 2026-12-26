@@ -210,6 +210,14 @@ class Bubbles(Scene):
         if len(self.bubbles) < self.target * 2.5:
             self._spawn(x, y, size=self.rng.randrange(1, 3))
 
+    def hear(self, kind, value):
+        """Singing blows bubbles in from the edge, more when it's louder."""
+        if kind != "voice":
+            return super().hear(kind, value)
+        if len(self.bubbles) < self.target * 2 and self.rng.random() < 0.3 + 0.6 * value[1]:
+            self._spawn_from_edge()
+            self.count("sung")
+
     def mash(self):
         """A bubble fountain."""
         rng = self.rng

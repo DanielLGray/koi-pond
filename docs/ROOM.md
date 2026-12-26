@@ -392,7 +392,7 @@ click plays (pops, bonks, paints...). With `play`, left click plays everywhere a
 
 Hold the mouse wheel for 1.2 seconds, or left click, to change scenes (in the piano, the toddler scenes and "Find it!", right click plays; in the floor test, left click marks the spot instead). The shrinking bar shows the 15-second lock. Earlier requests are ignored, and `koi-pond scene` says so. Try `koi-pond scene space` and `koi-pond scene piano`. For toy spotlights add `"frisbee"`, `"sports ball"` and `"teddy bear"` to existing `camera.classes`. Recognition depends on the loaded model. Non-person detections show a label or class number.
 
-For microphone response install the Python sounddevice package and PortAudio for the service interpreter, choose the default capture device, set `microphone = true` in `[audio]` and restart. Keep speakers away from the mic to avoid feedback. The app measures level and clipping without saving samples. Missing audio devices leave the pictures running.
+For a microphone, see [A USB microphone](#a-usb-microphone).
 
 ## Optional sensors: three cameras at once
 
@@ -719,6 +719,65 @@ speaker.
 Keep it within a few metres of the Pi. The Pi 4's Bluetooth shares its radio with 2.4 GHz Wi-Fi (and
 a Bluetooth mouse): Ethernet or 5 GHz Wi-Fi on the pond Pi keeps the sound and the floor camera's
 messages smooth.
+
+**Where each kind of sound plays.** Three kinds, each on the wired speaker, the Bluetooth one or both:
+the phone page's Sound buttons, `koi-pond speaker mode KIND WHERE`, or `[audio]` background / voice /
+touch in the config (the phone's choice wins, kept in `audio-routes.json`).
+
+| Kind | What | Usually |
+|---|---|---|
+| background | each scene's background sound (water, crickets, the space chord, the lava's rumble) | Bluetooth |
+| voice | "Find the red one!", the setup walk, `koi-pond speaker test` | Bluetooth |
+| touch | splashes, stomps, pops, chimes, piano notes | wired |
+
+Touch sounds on the Bluetooth speaker come a quarter of a second or so after the foot. With "both",
+the background plays on both at once (a slight offset just sounds roomy), and the wired voice waits
+for the Bluetooth one, so they speak together: by 0.25 s, or by what `koi-pond speaker test`
+measured with the microphone (see below). Whatever is set, everything plays on the wired speaker
+while the Bluetooth one isn't connected.
+
+## A USB microphone
+
+```
+koi-pond microphone on     # finds a USB microphone, turns listening on, restarts
+koi-pond microphone test   # 15 seconds of what it hears: loudness, claps, shouts, singing
+koi-pond microphone off
+```
+
+What it listens for (koipond/hearing.py), 16 ms at a time, against the room's own background noise
+(it follows a quieter room at once and a louder one slowly, so a fan or the pond's own background
+sound fade into it):
+
+* **A clap, a stomp or a bang**: a sudden, sharp jump with plenty of high frequencies, over again
+  within a tenth of a second (a fan or a vacuum cleaner starting isn't). It does what mashing the
+  keyboard does: a rain shower on the koi pond, a bubble fountain, every mole up, every firefly
+  flashing, the trains hooting and coming along. At most every 1.2 seconds, and not in calm mode.
+* **A shout**: a loud voice for a third of a second (a vacuum cleaner is loud, but not a voice):
+  the same.
+* **Singing or humming**: the note. On the koi pond it makes coloured ripples (the note picks the
+  colour and where), in Bubbles it blows bubbles in from the edge, it lights up fireflies (low notes
+  on the left, high on the right), sends shooting stars in Space (high notes high), and on the piano
+  the key of the note you sang lights up (silently: the piano listens, it doesn't answer back). A
+  note that never wavers is a machine (a fridge, mains hum, the space chord) and is ignored.
+* **Loudness**, for the scenes that already liked it (more bubbles, planets and shooting stars, the
+  sparkles round children).
+* **Someone's there**: any of these wakes a resting pond (`mic_wakes`; at night only with
+  `night_wakes`).
+
+**Nothing is recorded.** No sound is kept or sent anywhere, and it doesn't listen for words: only
+loudness, claps, shouts and the pitch of a note leave the microphone's thread, in memory; the logs
+count them (`hearing` in the metrics). While the pond makes a sound itself (a splash, the voice; on
+the Bluetooth speaker allowing for its delay) it ignores what it hears, so it never hears itself.
+
+It reads the microphone with `arecord` (alsa-utils), from the first USB microphone `arecord -l`
+lists; `[audio] microphone_device` picks another by part of its name. Unplugged, it looks again every
+30 seconds; the nightly checkup says so if it wasn't working much of the day. `[audio] sensitivity`
+(10 to 300%) makes it keener or deafer: 200% hears a clap half as loud.
+
+**It times the Bluetooth speaker.** With the microphone on, `koi-pond speaker test` first beeps on
+the wired speaker and then on the Bluetooth one, three times, and the microphone hears when each
+arrives: the difference is how much later the Bluetooth speaker plays. It's kept (`speaker.json`),
+and the voice on both speakers lines up by it.
 
 ## Optional audio example
 

@@ -103,6 +103,20 @@ class Fireflies(Scene):
             near.boost = 1.0
             near.phase = -self.now % 0.5
 
+    def hear(self, kind, value):
+        """Singing lights fireflies up: low notes on the left, high on the right."""
+        if kind != "voice":
+            return super().hear(kind, value)
+        from .common import pitch_place
+        x = self.w * (0.1 + 0.8 * pitch_place(value[0]))
+        near = sorted(self.flies, key=lambda f: abs(f.x - x))[:2 + int(3 * value[1])]
+        for f in near:
+            if f.boost <= 0:
+                f.boost = 0.8
+                f.phase = -self.now % 0.5
+        if near:
+            self.count("sung")
+
     def mash(self):
         """Every firefly flashes at once."""
         for f in self.flies:

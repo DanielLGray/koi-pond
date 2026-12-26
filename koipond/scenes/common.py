@@ -96,6 +96,13 @@ class Scene:
             self.poke(self.rng.uniform(0.15, 0.85) * self.w, self.rng.uniform(0.15, 0.85) * self.h)
         self.count("mashes")
 
+    def hear(self, kind, value):
+        """A sound from the room (hearing.py): "clap" or "shout" (strength 0..1), or "voice"
+        ((pitch Hz, loudness 0..1)) while someone sings or hums. A clap or a shout is like mashing
+        the keys (something bigger); what singing does is each scene's own (nothing, here)."""
+        if kind in ("clap", "shout"):
+            self.mash()
+
     def say(self, msg, seconds=1.5):
         self.toast = (msg, seconds)
 
@@ -110,6 +117,13 @@ class Scene:
     def state(self):
         """A dump of the simulation for snapshots."""
         return {}
+
+
+def pitch_place(hz, lo=150.0, hi=800.0):
+    """A sung note's place, 0 (low) to 1 (high), on a musical (log) scale: a child's range."""
+    if not hz or hz <= 0:
+        return 0.5
+    return min(1.0, max(0.0, math.log(hz / lo) / math.log(hi / lo)))
 
 
 # ---------------------------------------------------------------------------- paths

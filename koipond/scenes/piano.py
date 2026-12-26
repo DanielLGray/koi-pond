@@ -3,7 +3,7 @@ import pygame
 
 from .common import Scene
 from ..camera import BODY
-from ..sound import waveform
+from ..sound import play_note, waveform
 from ..ui import text
 
 
@@ -16,6 +16,7 @@ class Piano(Scene):
         self.seen = {}          # key -> when something was last on it
         self.lit = [-1.] * 8
         self.notes = []
+        self.raw = []           # (each note's samples, for a Bluetooth speaker: [audio] touch)
         self.set_volume(cfg["audio"].get("volume", 100)/100 if cfg["audio"]["enabled"] else 0)
 
     def set_volume(self, volume):
@@ -23,7 +24,8 @@ class Piano(Scene):
             t = np.arange(22050)/22050
             for step in (0, 2, 4, 5, 7, 9, 11, 12):
                 phase = 2*np.pi*261.63*2**(step/12)*t
-                self.notes.append(waveform(.18*(np.sin(phase)+.3*np.sin(2*phase))*np.exp(-5*t)))
+                self.raw.append(.18*(np.sin(phase)+.3*np.sin(2*phase))*np.exp(-5*t))
+                self.notes.append(waveform(self.raw[-1]))
 
         for note in self.notes:
             note.set_volume(volume)
@@ -32,8 +34,22 @@ class Piano(Scene):
         i = min(7, max(0, int(8*x/self.w)))
         self.lit[i] = self.now + .25
         if self.notes:
-            self.notes[i].play()
+            play_note(self.notes[i], self.raw[i])
         self.count("notes")
+
+    def hear(self, kind, value):
+        """Sing a note and its key lights up (no sound: the piano listens, it doesn't answer)."""
+        if kind != "voice":
+            return super().hear(kind, value)
+        import math
+        semis = 12 * math.log2(value[0] / 261.63)
+        pc = round(semis) % 12
+        steps = (0, 2, 4, 5, 7, 9, 11)
+        i = min(range(7), key=lambda j: min(abs(steps[j] - pc), 12 - abs(steps[j] - pc)))
+        if pc == 0 and semis > 6:
+            i = 7                    # (a high C: the last key)
+        self.lit[i] = self.now + 0.35
+        self.count("sung")
 
     def update(self, dt, people, now):
         self.now = now

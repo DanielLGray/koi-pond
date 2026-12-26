@@ -70,7 +70,7 @@ main() {
   # Re-runs (and `koi-pond update`) skip apt when everything is already there: it's slow.
   local missing="" p st
   for p in git ca-certificates python3 python3-numpy python3-pygame python3-picamera2 imx500-all bluez rsync \
-           python3-serial espeak-ng qrencode; do
+           python3-serial espeak-ng qrencode alsa-utils; do
     # shellcheck disable=SC2016  # ${Status} is dpkg-query's field, not a shell variable
     st=$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null || true)
     [ "$st" = "install ok installed" ] || missing="$missing $p"
@@ -94,8 +94,9 @@ main() {
   local p
   # python3-serial: the radar or lidar on a USB serial adapter. espeak-ng: the learning game's voice.
   # qrencode: `koi-pond phone` shows the link as a QR code.
+  # alsa-utils: aplay and arecord (a Bluetooth speaker, a USB microphone)
   for p in libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri libgbm1 fonts-freefont-ttf bluez rsync python3-serial \
-           espeak-ng qrencode; do
+           espeak-ng qrencode alsa-utils; do
     $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends "$p" >/dev/null 2>&1 \
       || warn "optional package $p not available (usually fine)"
   done

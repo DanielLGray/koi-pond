@@ -1,4 +1,5 @@
-"""Generated sound and optional level-only microphone input."""
+"""Generated sound: each scene's background sound, the effects, where each plays. (The microphone
+is hearing.py's: it sets the level here, for the scenes.)"""
 import logging
 import time
 
@@ -8,6 +9,11 @@ import pygame
 
 RATE = 22050
 _active = None   # the running Sound, so scenes can play their own effects (play() below)
+# Where each kind of sound plays, with a Bluetooth speaker set up ([audio] background / voice /
+# touch, or the phone page): "wired", "speaker" or "both". Without one, or while it isn't
+# connected, everything is wired.
+KINDS = ("background", "voice", "touch")
+WHERE = ("wired", "speaker", "both")
 
 
 def waveform(samples):
@@ -19,6 +25,38 @@ def play(name, volume=1.0):
     """A scene's sound effect (pop, snap, squeak...): nothing if sound is off or unavailable."""
     if _active is not None:
         _active.effect(name, volume)
+
+
+ROUTES_FILE = "audio-routes.json"     # in the state folder: the phone page's (and the CLI's) choices
+
+
+def read_routes(state):
+    """{kind: where} chosen on the phone page or with koi-pond speaker mode (over the config's)."""
+    import json
+    try:
+        data = json.loads((state / ROUTES_FILE).read_text())
+        return {k: v for k, v in data.items() if k in KINDS and v in WHERE}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def write_routes(state, routes):
+    import json
+    import os
+    try:
+        tmp = state / (ROUTES_FILE + ".tmp")
+        tmp.write_text(json.dumps({k: v for k, v in routes.items() if k in KINDS and v in WHERE}))
+        os.replace(tmp, state / ROUTES_FILE)
+    except OSError as e:
+        logging.warning("Couldn't keep where the sounds play (%s)", e)
+
+
+def play_note(snd, samples):
+    """A scene's own sound (a piano note: the pygame Sound and its samples), where touch sounds go."""
+    if _active is not None:
+        _active.touch(snd, samples)
+    elif snd is not None:
+        snd.play()
 
 
 def _toy_effects(rng):
@@ -84,15 +122,14 @@ class Sound:
         self.raw = {}           # each background sound's samples, for a Bluetooth speaker (speaker.py)
         self.effects = {}
         self.speaker = None     # speaker.Speaker: background sounds (and the voice) go there when it's up
-        self.on_speaker = False
+        self.routes = {"background": "speaker", "voice": "speaker", "touch": "wired"}
+        self.playing = (None, False, False)     # (scene, on the wired speaker, on the Bluetooth one)
+        self.raw_effects = {}
+        for kind in KINDS:
+            if config.get(kind) in WHERE:
+                self.routes[kind] = config[kind]
         self.configure(config)
-        if config["microphone"]:
-            try:
-                import sounddevice
-                self.mic = sounddevice.InputStream(channels=1, blocksize=1024, callback=self.measure)
-                self.mic.start()
-            except Exception as exc:
-                logging.warning("Microphone unavailable: %s", exc)
+        self.on_play = None     # (seconds, outputs): the pond made a sound (hearing.py doesn't listen then)
 
     def configure(self, config):
         self.volume = config.get("volume", 100)/100 if config["enabled"] else 0
@@ -113,8 +150,9 @@ class Sound:
                     self.music[name] = waveform(samples)
                 short = np.arange(22050 // 8) / 22050
                 for name, freq in (("click", 520), ("splash", 180), ("scene", 330), ("bubble", 740), ("horn", 110)):
-                    self.effects[name] = waveform(.16 * np.sin(2*np.pi*freq*short) * np.exp(-8*short))
-                for name, samples in _toy_effects(rng).items():
+                    self.raw_effects[name] = .16 * np.sin(2*np.pi*freq*short) * np.exp(-8*short)
+                self.raw_effects.update(_toy_effects(rng))
+                for name, samples in self.raw_effects.items():
                     self.effects[name] = waveform(samples)
                 pygame.mixer.set_num_channels(16)    # (a stomp on bubble wrap pops several at once)
                 global _active
@@ -129,23 +167,37 @@ class Sound:
         self.level = min(1., float(np.sqrt(np.mean(data**2)))*12*self.sensitivity)
         self.last = time.monotonic()
 
+    def outputs(self, kind):
+        """Where a kind of sound plays now: {"wired"}, {"speaker"} or both."""
+        sp = self.speaker
+        where = self.routes.get(kind, "wired")
+        if sp is None or not sp.up or where == "wired":
+            return {"wired"}
+        return {"speaker"} if where == "speaker" else {"wired", "speaker"}
+
+    def set_route(self, kind, where):
+        if kind in KINDS and where in WHERE:
+            self.routes[kind] = where
+
     def update(self, name):
-        """Every frame: the scene showing (None while resting: the background sound fades out).
-        With a Bluetooth speaker up, the background sound plays there instead (speaker.py)."""
+        """Every frame: the scene showing (None while resting: the background sound fades out),
+        on the wired speaker, the Bluetooth one or both ([audio] background; speaker.py)."""
         sp = self.speaker
         if sp is not None:
             sp.set_awake(name is not None)
-        on = sp is not None and sp.up
-        if name != self.scene or on != self.on_speaker:
-            self.scene, self.on_speaker = name, on
-            if self.track:
-                self.track.fadeout(350)
-            self.track = None
-            if sp is not None:
-                sp.set_music(self.raw.get(name) if on and name in self.raw else None)
-            if not on and self.music.get(name):
-                self.track = self.music[name]
-                self.track.play(-1, fade_ms=450)
+        outs = self.outputs("background")
+        now = (name, "wired" in outs, "speaker" in outs)
+        if now != self.playing:
+            was, self.playing = self.playing, now
+            if was[0] != name or was[1] != now[1]:
+                if self.track:
+                    self.track.fadeout(350)
+                self.track = None
+                if now[1] and self.music.get(name):
+                    self.track = self.music[name]
+                    self.track.play(-1, fade_ms=450)
+            if sp is not None and (was[0] != name or was[2] != now[2]):
+                sp.set_music(self.raw.get(name) if now[2] and name in self.raw else None)
         return self.level if time.monotonic()-self.last < .5 else 0
 
     def set_damp(self, v):
@@ -160,12 +212,34 @@ class Sound:
     def playing_volume(self):
         return self.volume * self.damp
 
+    def heard(self, level):
+        """The room's loudness now, 0..1 (hearing.Ears)."""
+        self.level = float(level)
+        self.last = time.monotonic()
+
+    def _played(self, samples, outs):
+        if self.on_play is not None and samples is not None:
+            self.on_play(len(samples) / RATE, outs)
+
     def effect(self, name, volume=1.0):
+        outs = self.outputs("touch")
+        self._played(self.raw_effects.get(name), outs)
+        if "speaker" in outs and name in self.raw_effects:
+            self.speaker.play(self.raw_effects[name], volume)
         sound = self.effects.get(name)
-        if sound:
+        if sound and "wired" in outs:
             channel = sound.play()
             if channel is not None and volume < 1.0:
                 channel.set_volume(max(0.0, float(volume)))
+
+    def touch(self, snd, samples):
+        """A scene's own touch sound (a piano note), where touch sounds go."""
+        outs = self.outputs("touch")
+        self._played(samples, outs)
+        if "speaker" in outs and samples is not None:
+            self.speaker.play(samples)
+        if "wired" in outs and snd is not None:
+            snd.play()
 
     def close(self):
         global _active

@@ -25,7 +25,13 @@ DEFAULTS = {
               # A Bluetooth speaker (a Google Home...) for what can come a moment late: each scene's
               # background sound and the voice. Its address, set by `koi-pond speaker pair`. Splashes,
               # stomps and piano notes stay on the wired speaker (speaker.py)
-              "speaker": "", "speaker_volume": 1.0},
+              "speaker": "", "speaker_volume": 1.0,
+              # where each kind of sound plays with that speaker: wired, speaker or both (the phone
+              # page changes them too)
+              "background": "speaker", "voice": "speaker", "touch": "wired",
+              # The USB microphone ([audio] microphone = true): "" finds a USB one by itself, or part
+              # of its name (arecord -l lists them). What it hears can wake the pond (hearing.py)
+              "microphone_device": "", "mic_wakes": True},
     "sensors": {"enabled": False, "smoothing": 0.55, "lead_ms": 25,
                 "fuse": True,    # a low camera's legs and the AI Camera's people together (koipond/fusion.py)
                 "tune": True},   # ...with its settings learned for the room as it plays
@@ -260,7 +266,9 @@ CHOICES = {("pond", "style"): ("water", "dark"), ("camera", "detector"): ("ai", 
            ("people", "mode"): ("auto", "kid", "adult"), ("weather", "show"): ("adults", "always"),
            ("weather", "units"): ("auto", "imperial", "metric"),
            ("light", "sensor"): ("auto", "bh1750", "tsl2591"), ("camera", "mount"): ("auto", "wall"),
-           ("lidar", "model"): ("auto", "rplidar", "ld06"), ("care", "morning"): ("always", "problems", "off")}
+           ("lidar", "model"): ("auto", "rplidar", "ld06"), ("care", "morning"): ("always", "problems", "off"),
+           ("audio", "background"): ("wired", "speaker", "both"), ("audio", "voice"): ("wired", "speaker", "both"),
+           ("audio", "touch"): ("wired", "speaker", "both")}
 RANGES = {
     ("display", "verify_idle_minutes"): (0, 1440),
     ("audio", "volume"): (0, 100), ("audio", "sensitivity"): (10, 300), ("audio", "speaker_volume"): (0.0, 2.0),

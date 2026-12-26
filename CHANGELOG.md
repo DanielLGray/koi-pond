@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.17.0: sound where you want it, and a microphone
+
+* **Where each kind of sound plays**: background, voice and touch sounds each on the wired speaker,
+  the Bluetooth one or both - the phone page's Sound buttons, `koi-pond speaker mode`, or `[audio]`
+  background / voice / touch. With "both" the wired voice waits for the Bluetooth one.
+* **A USB microphone** (hearing.py, `koi-pond microphone on|off|test`): read with arecord, no extra
+  Python packages. It hears claps, stomps and shouts (like mashing the keys: rain, fountains, every
+  mole up) and singing with its note (coloured ripples on the koi pond, bubbles blown in, fireflies
+  lit, shooting stars, the piano's key of the note you sang), and a voice or clap wakes a resting
+  pond. A steady hum is a machine and ignored; the pond's own sounds aren't heard. Nothing is
+  recorded and it doesn't listen for words: only loudness, claps, shouts and a note's pitch, counted
+  in the logs. Unplugged, it looks again every 30 s; the checkup notices.
+* **The Bluetooth speaker timed by ear**: `koi-pond speaker test` beeps on each speaker and the
+  microphone hears how much later the Bluetooth one plays (kept in speaker.json, used by "both").
+* The old sounddevice microphone code is gone (the sound module no longer opens a microphone).
+* The installer adds alsa-utils (aplay, arecord).
+
 ## 2.16.0: a Bluetooth speaker
 
 * **`koi-pond speaker pair NAME`** (speaker.py): a Bluetooth speaker such as a Google Home for what

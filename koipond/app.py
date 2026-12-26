@@ -543,7 +543,7 @@ def run(args):
     sound = sensors = fusion = drift = None
     walk = walk_lesson = None
     radar = light = plug = lidar = None
-    phone = voc = None
+    phone = voc = ears = None
     started = False
     from .alerts import Alerts, count_start
     alerts = Alerts(cfg["alerts"], state)
@@ -655,6 +655,26 @@ def run(args):
             voc = Voice(state / "voice", cfg["learn"]["voice_name"],
                         enabled=bool(cfg["learn"]["voice"] and sound.effects)).start()
             voc.speaker = sound.speaker
+            voc.outputs = lambda: sound.outputs("voice")
+            from .sound import read_routes
+            sound.routes.update(read_routes(state))     # (the phone page's choices, over the config's)
+            if sound.speaker is not None:
+                try:                                    # (how much later it plays, as measured: hearing.py)
+                    sound.speaker.latency = max(0.0, min(1.0, json.loads(
+                        (state / "speaker.json").read_text())["latency_ms"] / 1000.0))
+                except (OSError, ValueError, KeyError, TypeError):
+                    pass
+            if cfg["audio"]["microphone"] and not args.demo:
+                # A USB microphone: claps, shouts and singing - never words, nothing kept (hearing.py)
+                from .hearing import Ears
+                ears = Ears(cfg["audio"]["microphone_device"],
+                            sensitivity=float(cfg["audio"]["sensitivity"]) / 100.0).start()
+
+                def quiet_for(seconds, outs):
+                    # (the pond's own sound: not something it heard, on the Bluetooth speaker later)
+                    late = sound.speaker.latency if sound.speaker is not None and "speaker" in outs else 0.0
+                    ears.pond_sound(seconds + late + 0.15)
+                sound.on_play = voc.on_play = quiet_for
             if cfg["sensors"]["enabled"]:
                 from .sensors import Sensors
                 try:
@@ -715,6 +735,8 @@ def run(args):
         rest_entered = None         # when the pond last went awake / resting / dark (the rest clock)
         care_lines, care_lines_at = {}, -1e9
         speaker_test = None         # `koi-pond speaker test`: say hello once the speaker is connected
+        speaker_timer = None        # ...after timing it with the microphone (hearing.SpeakerTimer)
+        last_mash_heard = -1e9
         speaker_state = None
         unit = min(size) / 540.0      # the tuning below was done on a 960x540 picture
         tracker = PeopleTracker(match_dist=170.0 * unit, still_speed=40.0 * unit,
@@ -1076,7 +1098,8 @@ def run(args):
                 power_bad=bool(sysh.get("undervolt")) or (type(bits) is int and bool(bits & 0x5)),
                 floor_expected=bool(floor_care and floor_care.expected()),
                 floor_heard=bool(sensors and any(wall - t < 30 for t in sensors.heard.values())),
-                floor_problems=floor_care.current() if floor_care else [], fusion=fusion_window, lens=verdicts)
+                floor_problems=floor_care.current() if floor_care else [], fusion=fusion_window, lens=verdicts,
+                mic=None if ears is None else ears.state == "listening")
             checkup.save(wall)
             due = checkup.tick(wall)
             if due == "align" and align and mapper.calibrated:
@@ -1305,6 +1328,9 @@ def run(args):
                     lesson = Lesson(what, kinds.detector)
                     log.info("Learning how big a %s looks", what)
                 try:                    # koi-pond checkup now / relearn; update --overnight's quick check
+                    if sound is not None:          # koi-pond speaker mode
+                        from .sound import read_routes
+                        sound.routes.update(read_routes(state))
                     for req in ("checkup-request", "care-relearn", "quickcheck-request", "speaker-test"):
                         path_ = state / req
                         if not path_.exists():
@@ -1326,6 +1352,8 @@ def run(args):
                             log.info("Forgot what the cameras and the checkups usually look like: learning it again")
                         elif req == "speaker-test":
                             speaker_test = time.monotonic() + 20.0      # (once it's connected: below)
+                            if sound is not None and sound.speaker is not None:
+                                sound.speaker.timed = False
                         elif req == "quickcheck-request":
                             quick = {"until": time.monotonic() + QUICK_S, "t0": time.monotonic(),
                                      "frames": shared.counters["frames"], "inferences": shared.counters["inferences"]}
@@ -1515,6 +1543,13 @@ def run(args):
             # (a lesson, or the test pattern while someone up a ladder focuses the projector: stay on)
             # The resume key or command is not a request to wake the floor for another ten minutes.
             wake = (touched and not resumed_night) or lesson is not None or scene.name == "test"
+            # What the microphone heard: someone's there (it can wake the pond), and the scene's reactions below
+            heard = ears.take() if ears is not None else []
+            if ears is not None:
+                if sound:
+                    sound.heard(ears.level)
+                if heard and cfg["audio"]["mic_wakes"]:
+                    seen = True
             change = rest.update(dt, mono, seen, wake)
             if rest.woken_at_night != woken:
                 rest.remember_wake(state / NIGHT_WOKEN, mono)
@@ -1628,7 +1663,32 @@ def run(args):
             if sp is not None and sp.state != speaker_state:
                 speaker_state = sp.state
                 dlog.event("speaker", state=sp.state)
-            if speaker_test is not None and ((sp is not None and sp.up) or time.monotonic() > speaker_test):
+            if speaker_timer is not None:
+                done = speaker_timer.step(time.monotonic())
+                if done is not None:
+                    speaker_timer = None
+                    dlog.event("speaker_timed", **done)
+                    if done["latency_ms"] is not None:
+                        sp.latency = done["latency_ms"] / 1000.0
+                        log.info("The Bluetooth speaker plays %d ms after the wired one", done["latency_ms"])
+                    else:
+                        log.warning("Couldn't time the Bluetooth speaker (the microphone heard the wired one: %s, "
+                                    "the Bluetooth one: %s)", done["wired_heard"], done["speaker_heard"])
+                    try:
+                        tmp = state / "speaker.json.tmp"
+                        tmp.write_text(json.dumps({**done, "t": round(time.time())}))
+                        os.replace(tmp, state / "speaker.json")
+                    except OSError as e:
+                        log.warning("Couldn't keep the speaker's timing (%s)", e)
+            elif (speaker_test is not None and ears is not None and ears.state == "listening" and sp is not None
+                  and sp.up and not getattr(sp, "timed", False)):
+                # First how much later it plays than the wired speaker, with a beep on each
+                from .hearing import SpeakerTimer
+                from .sound import waveform
+                sp.timed = True
+                speaker_timer = SpeakerTimer(ears.analyzer, lambda s: waveform(s).play(), sp.play)
+            if (speaker_test is not None and speaker_timer is None
+                    and ((sp is not None and sp.up) or time.monotonic() > speaker_test)):
                 where = "Bluetooth" if sp is not None and sp.up else "wired"
                 if voc and voc.enabled:
                     voc.say(f"Hello! This is the koi pond, on the {where} speaker.")
@@ -1675,6 +1735,14 @@ def run(args):
                             stop_walk("phone")
                         else:
                             start_walk("phone")
+                    elif what == "route" and sound is not None:
+                        kind_, where = arg.split(":")
+                        sound.set_route(kind_, where)
+                        from .sound import write_routes
+                        write_routes(state, sound.routes)
+                        inter.toast.show(f"{kind_.capitalize()} sounds: "
+                                         + {"wired": "wired speaker", "speaker": "Bluetooth speaker",
+                                            "both": "both speakers"}[where], 3.0)
                 if mono - last_phone_status >= 1.0:
                     last_phone_status = mono
                     lastcheck = align.last if align else None
@@ -1687,6 +1755,9 @@ def run(args):
                         "alignment": None if not lastcheck else ("ok" if lastcheck.get("ok") else "failed"),
                         "keystone_editing": ks_edit is not None, "night_skipped": rest.skipping(),
                         "speaker": sound.speaker.state if sound and sound.speaker else None,
+                        "routes": dict(sound.routes) if sound and sound.speaker else None,
+                        "mic": None if ears is None else (ears.state if ears.state != "listening" or not ears.last_event
+                                                          else f"listening (last heard: {ears.last_event})"),
                         **care_summary(time.time()),
                     }
             scene.calm = calm_on
@@ -1715,6 +1786,13 @@ def run(args):
                     if ch:
                         dlog.event("game_level", scene=scene.name, ease=ch[1], was=ch[0])
                 play_counts, play_total = dict(scene.counters), total_
+                for kind_, value in heard:
+                    if kind_ in ("clap", "shout"):
+                        # (like mashing the keys: something big - not in calm mode, at most every 1.2 s)
+                        if calm_on or mono - last_mash_heard < 1.2:
+                            continue
+                        last_mash_heard = mono
+                    scene.hear(kind_, value)
                 if scene.toast:
                     inter.toast.show(*scene.toast)
                     scene.toast = None
@@ -1856,7 +1934,7 @@ def run(args):
                 dashboard.report(scenes=scenes, rest=rest, status=status, check=check, shared=shared,
                                  hz=(count-last_inferences)/max(.1, t_now-status_start), fps=clock.get_fps(),
                                  cfg=cfg, light=light, plug=plug, sound=sound, sensors=sensors,
-                                 study=bool(study), now=t_now, stamp=last_stamp, mode=kinds.mode)
+                                 study=bool(study), now=t_now, stamp=last_stamp, mode=kinds.mode, ears=ears)
                 last_inferences, status_start = count, t_now
             if t_now - last_poll >= 1.0:
                 health.poll()
@@ -1930,6 +2008,7 @@ def run(args):
                     **({"light": light.health(mono)} if light else {}),
                     **({"plug": plug.health(mono)} if plug else {}),
                     **({"speaker": sound.speaker.status()} if sound and sound.speaker else {}),
+                    **({"hearing": ears.health()} if ears is not None else {}),
                 )
                 sysh = health_sample
                 if (sysh.get("undervolt") or int(sysh.get("throttled", 0) or 0) & 0x5
@@ -1995,6 +2074,8 @@ def run(args):
                 device.stop()
         if voc:
             voc.close()
+        if ears is not None:
+            ears.close()
         if sound and sound.speaker:
             sound.speaker.close()
         if sound:

@@ -45,7 +45,7 @@ def read(path, ttl):
 
 
 def report(*, scenes, rest, status, check, shared, hz, fps, cfg, light, plug, sound,
-           sensors, study, now, stamp, mode):
+           sensors, study, now, stamp, mode, ears=None):
     from .datalog import _read
     temp = _read("/sys/class/thermal/thermal_zone0/temp") or ""
     recent = stamp and now - stamp < 1
@@ -73,10 +73,12 @@ def report(*, scenes, rest, status, check, shared, hz, fps, cfg, light, plug, so
         confidence=getattr(shared, "confidence", None) if recent else None,
         calibrated=check.mapper.calibrated, alignment=check.result, helpers=helpers,
         audio=cfg["audio"]["enabled"], volume=cfg["audio"]["volume"], sensitivity=cfg["audio"]["sensitivity"],
-        mic=bool(sound and sound.mic and now-sound.last < 1), click_next=cfg["input"]["click_next"],
+        mic=bool(sound and now - sound.last < 1), click_next=cfg["input"]["click_next"],
         pictures=bool(cfg["datalog"].get("enabled") and cfg["datalog"]["snapshots"]),
         study=study, watts=None if power.get("error") else power.get("watts"),
         speaker=getattr(getattr(sound, "speaker", None), "state", None),
+        hearing=None if ears is None else {"state": ears.state, "level": round(ears.level, 2),
+                                           "last": ears.last_event, **ears.total},
         lux=None if lighting.get("error") else lighting.get("lux")))
 
 

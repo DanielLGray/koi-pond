@@ -27,7 +27,7 @@ log = logging.getLogger("koipond.phone")
 
 KEY_FILE = "phone-key"
 
-ACTIONS = {"scene", "next", "calm", "mode", "night", "quiet", "wake", "align", "keystone", "walk"}
+ACTIONS = {"scene", "next", "calm", "mode", "night", "quiet", "wake", "align", "keystone", "walk", "route"}
 ARGS = {
     "calm": {"on", "off", "auto"},
     "mode": {"auto", "kid", "adult"},
@@ -35,6 +35,7 @@ ARGS = {
     "quiet": {"on", "off"},
     "keystone": {"start", "1", "2", "3", "4", "up", "down", "left", "right", "reset", "done", "cancel"},
     "walk": {"start", "stop"},
+    "route": {f"{k}:{w}" for k in ("background", "voice", "touch") for w in ("wired", "speaker", "both")},
 }
 
 
@@ -91,6 +92,14 @@ button.on{{background:#ffd76a}}button:active{{background:#fff}}
 <button data-a=wake>Wake up</button><button data-a=night data-v=skip>No night hours tonight</button>
 <button data-a=night data-v=resume>Night hours back on</button>
 <button data-a=quiet data-v=on>Quiet</button><button data-a=quiet data-v=off>Sound on</button></div>
+<div id=snd hidden><h2>Sound</h2><p><small>Where each kind of sound plays. The Bluetooth speaker is a
+moment late: fine for the background and the voice, late for splashes and notes.</small></p>
+<p>Background</p><div class=g><button data-a=route data-v=background:wired>Wired</button>
+<button data-a=route data-v=background:speaker>Bluetooth</button><button data-a=route data-v=background:both>Both</button></div>
+<p>Voice</p><div class=g><button data-a=route data-v=voice:wired>Wired</button>
+<button data-a=route data-v=voice:speaker>Bluetooth</button><button data-a=route data-v=voice:both>Both</button></div>
+<p>Splashes and notes</p><div class=g><button data-a=route data-v=touch:wired>Wired</button>
+<button data-a=route data-v=touch:speaker>Bluetooth</button><button data-a=route data-v=touch:both>Both</button></div></div>
 <h2>Picture</h2><div class=g>
 <button data-a=walk data-v=start>Set up the cameras (a 2-minute walk)</button><button data-a=align>Check the alignment</button><button data-a=keystone data-v=start>Square up the picture</button></div>
 <div id=ks hidden><p><small>Stand where you can see the whole picture. Pick a corner, then move it
@@ -121,7 +130,8 @@ async function poll(){{
    '<br>'+esc(s.people)+' on the floor &middot; '+esc(s.mode)+' mode &middot; '+esc(s.fps)+' fps'+
    '<br><small>camera: '+esc(s.camera)+(s.lag_ms?' &middot; projector lag '+esc(s.lag_ms)+' ms':'')+
    (s.alignment?' &middot; alignment: '+esc(s.alignment):'')+
-   (s.speaker?' &middot; Bluetooth speaker: '+esc(s.speaker):'')+'</small>';
+   (s.speaker?' &middot; Bluetooth speaker: '+esc(s.speaker):'')+
+   (s.mic?' &middot; microphone: '+esc(s.mic):'')+'</small>';
   const sc=document.getElementById('scenes');
   if(!sc.children.length){{for(const n of s.scenes){{const b=document.createElement('button');
    b.dataset.a='scene';b.dataset.v=n;b.textContent=titles[n]||n;sc.appendChild(b)}}}}
@@ -130,6 +140,9 @@ async function poll(){{
   for(const b of document.querySelectorAll('button[data-a=calm],button[data-a=mode],button[data-a=quiet]'))
    b.classList.toggle('on',now[b.dataset.a]===b.dataset.v);
   document.getElementById('ks').hidden=!s.keystone_editing;
+  document.getElementById('snd').hidden=!s.routes;
+  for(const b of document.querySelectorAll('button[data-a=route]')){{const kw=b.dataset.v.split(':');
+   b.classList.toggle('on',!!s.routes&&s.routes[kw[0]]===kw[1])}}
   let h='';const c=s.checkup;
   if(c){{h+='<b>Last checkup</b> ('+esc(c.date)+'): '+(c.ok?'all good':esc(c.lines.length)+' to look at');
    for(const l of c.lines)h+='<br>&middot; '+esc(l);}}

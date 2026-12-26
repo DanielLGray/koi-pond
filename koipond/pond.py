@@ -345,6 +345,19 @@ class Pond(Scene):
         self.hue = (self.hue + 0.13) % 1.0
         self.add_ripple(x, y, strength * 0.9, ring=rainbow(self.hue))
 
+    def hear(self, kind, value):
+        """Singing makes coloured ripples across the water: the note picks the colour and where
+        across the pond, the loudness how big."""
+        if kind != "voice":
+            return super().hear(kind, value)
+        from .scenes.common import pitch_place
+        hz, loud = value
+        k = pitch_place(hz)
+        x = self.w * (0.15 + 0.7 * k) + self.rng.uniform(-40, 40) * self.unit
+        y = self.h * self.rng.uniform(0.25, 0.75)
+        self.add_ripple(x, y, 0.25 + 0.4 * loud, scare=False, ring=rainbow(0.85 * k), gulp=False)
+        self.counters["sung"] = self.counters.get("sung", 0) + 1
+
     def mash(self):
         self.rain = 2.5     # a rain shower
         self.counters["rain"] += 1

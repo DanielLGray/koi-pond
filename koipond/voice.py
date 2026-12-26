@@ -52,6 +52,9 @@ class Voice:
         self.sounds = {}
         self.samples = {}               # phrases as samples, for a Bluetooth speaker
         self.speaker = None             # speaker.Speaker: the voice goes there when it's up
+        self.outputs = None             # () -> {"wired", "speaker"}: where the voice plays now (sound.Sound)
+        self.later = None               # (text, when): the wired copy, waiting for the Bluetooth one
+        self.on_play = None             # (seconds, outputs): it's speaking (hearing.py doesn't listen then)
         self.channel = None
         self.made = self.failed = 0
         if enabled and not self.exe:
@@ -144,6 +147,9 @@ class Voice:
 
     def tick(self):
         """Call every frame: speaks a phrase that has just been made."""
+        if self.later is not None and time.monotonic() >= self.later[1]:
+            text, self.later = self.later[0], None
+            self._wired(text, True)
         if self.wanted is None:
             return
         text, asked, interrupt = self.wanted
@@ -154,13 +160,16 @@ class Voice:
             self._play(text, interrupt)
 
     def busy(self):
-        if self.speaker is not None and self.speaker.speaking():
+        if self.later is not None or (self.speaker is not None and self.speaker.speaking()):
             return True
         return self.channel is not None and self.channel.get_busy()
 
     def _play(self, text, interrupt):
         sp = self.speaker
-        if sp is not None and sp.up:
+        outs = self.outputs() if self.outputs is not None else {"speaker"}     # (the voice's usual place)
+        if sp is None or not sp.up:
+            outs = {"wired"}
+        if "speaker" in outs:
             # (on the Bluetooth speaker: a phrase can come a moment late, unlike a splash)
             try:
                 samples = self.samples.get(text)
@@ -170,9 +179,19 @@ class Voice:
                     if len(self.samples) > 80:
                         self.samples.clear()
                     self.samples[text] = samples
-                return sp.say(samples, interrupt)          # (at the speaker's volume: the pond's, there)
+                if not sp.say(samples, interrupt):         # (at the speaker's volume: the pond's, there)
+                    return False
+                if self.on_play is not None:
+                    self.on_play(len(samples) / 22050.0, outs)
+                if "wired" in outs:
+                    # Both: the wired copy waits for the Bluetooth one, so they speak together
+                    self.later = (text, time.monotonic() + max(0.0, float(sp.latency)))
+                return True
             except (OSError, ValueError, EOFError) as e:
                 log.debug("voice on the speaker failed (%s): the wired one", e)
+        return self._wired(text, interrupt)
+
+    def _wired(self, text, interrupt):
         try:
             import pygame
             if not pygame.mixer.get_init():
@@ -188,6 +207,8 @@ class Voice:
                 self.channel = pygame.mixer.Channel(0)
             if self.channel.get_busy() and not interrupt:
                 return False
+            if self.on_play is not None and self.later is None:
+                self.on_play(snd.get_length(), {"wired"})
             self.channel.play(snd)
             self.channel.set_volume(max(0.0, min(1.0, self.volume)))
             return True

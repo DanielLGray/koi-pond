@@ -192,12 +192,17 @@ max_mb = 0              # keep the whole log folder under this size; 0 = 2% of t
 [audio]
 enabled = true
 volume = 100           # playback percent. koi-pond volume 40
-microphone = false
+microphone = false     # a USB microphone: claps, shouts and singing (koi-pond microphone on). Nothing is recorded
 sensitivity = 100      # microphone percent, from 10 to 300
+microphone_device = "" # "" = the first USB microphone; or part of its name (arecord -l lists them)
+mic_wakes = true       # a voice or a clap in the room wakes a resting pond
 # A Bluetooth speaker (a Google Home, say) for what can come a moment late: each scene's background
 # sound and the voice. Splashes, stomps and piano notes stay on the wired speaker.
 speaker = ""           # its address: koi-pond speaker pair sets it (koi-pond speaker off clears it)
 speaker_volume = 1.0   # on top of volume, for the Bluetooth speaker (0 to 2)
+background = "speaker" # where each kind of sound plays with it: "wired", "speaker" or "both"
+voice = "speaker"      # (the phone page's Sound buttons change these too)
+touch = "wired"        # splashes and piano notes: on the Bluetooth speaker they come a moment late
 
 [sensors]
 smoothing = 0.55       # higher gives new observations more weight, up to 1

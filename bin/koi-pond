@@ -31,6 +31,8 @@ Usage: koi-pond <command>
   pair-mouse    pair a Bluetooth mouse (put it in pairing mode first)
   speaker [pair [NAME]|test|off]   a Bluetooth speaker (a Google Home...) for the background
                 sounds and the voice; splashes and piano notes stay on the wired speaker
+  speaker mode [background|voice|touch wired|speaker|both]   where each kind of sound plays
+  microphone [on|off|test]   a USB microphone: claps, shouts and singing (nothing is recorded)
   weather [place]   check the weather badge's internet weather (and where it thinks you are)
   status        is it running?
   logs          follow the log (Ctrl+C to stop)
@@ -392,9 +394,60 @@ speaker_cmd() {
     pair) shift; pair_speaker "$*" ;;
     test)
       systemctl is-active --quiet "$SERVICE" || { echo "The pond isn't running."; exit 1; }
+      local before now _i
+      before=$(stat -c %Y "$STATE/speaker.json" 2>/dev/null || echo 0)
       write_state speaker-test "1"
       nudge
-      echo "The pond says hello once the speaker is connected (within 20 seconds), else on the wired one." ;;
+      echo "The pond says hello once the speaker is connected (within 20 seconds), else on the wired one."
+      local mic
+      mic=$(cd "$APP" && KOI_CONFIG="$CONFIG" python3 -c 'from koipond.config import load; print(load()["audio"]["microphone"])' 2>/dev/null || true)
+      [ "$mic" = True ] || exit 0
+      echo "First it beeps on each speaker, and the microphone times the Bluetooth one..."
+      for _i in $(seq 1 30); do
+        sleep 1
+        now=$(stat -c %Y "$STATE/speaker.json" 2>/dev/null || echo 0)
+        if [ "$now" -gt "$before" ]; then
+          python3 -c '
+import json, sys
+r = json.load(open(sys.argv[1]))
+if r.get("latency_ms") is not None:
+    print("The Bluetooth speaker plays %d ms after the wired one (both speakers line the voice up by that)."
+          % r["latency_ms"])
+else:
+    print("Couldn'\''t time it: the microphone heard the wired speaker: %s, the Bluetooth one: %s." %
+          ("yes" if r.get("wired_heard") else "no", "yes" if r.get("speaker_heard") else "no"))' "$STATE/speaker.json"
+          break
+        fi
+      done ;;
+    mode)
+      shift
+      if [ $# -eq 0 ]; then
+        python3 -c '
+import json, sys
+try:
+    r = json.load(open(sys.argv[1]))
+except (OSError, ValueError):
+    r = {}
+print("\n".join("  %s: %s" % (k, r.get(k, "(as in the config)")) for k in ("background", "voice", "touch")))' "$STATE/audio-routes.json"
+        exit 0
+      fi
+      case "${1:-}:${2:-}" in
+        background:wired | background:speaker | background:both | voice:wired | voice:speaker | voice:both | \
+        touch:wired | touch:speaker | touch:both) ;;
+        *) echo "Usage: koi-pond speaker mode background|voice|touch wired|speaker|both"; exit 1 ;;
+      esac
+      local routes
+      routes=$(python3 -c '
+import json, sys
+try:
+    r = json.load(open(sys.argv[1]))
+except (OSError, ValueError):
+    r = {}
+r[sys.argv[2]] = sys.argv[3]
+print(json.dumps(r))' "$STATE/audio-routes.json" "$1" "$2")
+      write_state audio-routes.json "$routes"
+      nudge || true
+      echo "$1 sounds: $2" ;;
     off)
       set_speaker "" || exit 1
       [ -n "$mac" ] && bluetoothctl disconnect "$mac" >/dev/null 2>&1 || true
@@ -408,7 +461,70 @@ speaker_cmd() {
       state=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("speaker") or "")' "$RUN/live.json" 2>/dev/null || true)
       echo "Bluetooth speaker: ${name:-$mac} ($mac), connected: ${connected:-unknown}, the pond: ${state:-not running}"
       echo "(it plays there while the pond is awake; koi-pond speaker test says hello on it)" ;;
-    *) echo "Usage: koi-pond speaker [pair [NAME] | test | off]"; exit 1 ;;
+    *) echo "Usage: koi-pond speaker [pair [NAME] | test | off | mode KIND WHERE]"; exit 1 ;;
+  esac
+}
+
+set_audio() {
+  (cd "$APP" && sudo python3 - "$CONFIG" "$1" "$2" <<'PY'
+import sys
+from koipond.config import set_value
+value = {"true": True, "false": False}.get(sys.argv[3], sys.argv[3])
+set_value(sys.argv[1], "audio", sys.argv[2], value)
+PY
+  )
+}
+
+# A USB microphone (koipond/hearing.py): read with arecord; claps, shouts and singing, never words
+microphone_cmd() {
+  case "${1:-}" in
+    on)
+      if ! command -v arecord >/dev/null; then
+        echo "Installing alsa-utils (arecord)..."
+        sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends alsa-utils >/dev/null \
+          || { echo "Couldn't install alsa-utils."; exit 1; }
+      fi
+      local found
+      found=$(arecord -l 2>/dev/null | grep -i "^card .*usb" | head -1 || true)
+      if [ -z "$found" ]; then
+        echo "No USB microphone found (arecord -l lists what there is). Plug it in and try again;"
+        echo "a microphone without USB in its name: set [audio] microphone_device to part of its name."
+        exit 1
+      fi
+      echo "Found: $found"
+      set_audio microphone true || exit 1
+      sudo systemctl try-restart "$SERVICE"
+      echo "Listening: claps and shouts make each scene do something big, singing makes ripples, bubbles,"
+      echo "fireflies, shooting stars or the piano's keys light up, and a voice in the room wakes the pond."
+      echo "Nothing is recorded. koi-pond microphone test shows what it hears." ;;
+    off)
+      set_audio microphone false || exit 1
+      sudo systemctl try-restart "$SERVICE"
+      echo "Microphone off." ;;
+    test)
+      systemctl is-active --quiet "$SERVICE" || { echo "The pond isn't running."; exit 1; }
+      echo "Clap, shout or sing near the microphone (15 seconds):"
+      local _i
+      for _i in $(seq 1 15); do
+        sleep 1
+        python3 -c '
+import json, sys
+try:
+    h = json.load(open(sys.argv[1])).get("hearing")
+except (OSError, ValueError):
+    h = None
+if not h:
+    print("  (the microphone is off: koi-pond microphone on)"); sys.exit()
+bar = "#" * int(30 * (h.get("level") or 0))
+print("  %s: loudness %-30s claps %d, shouts %d, singing %d  last: %s" % (h.get("state"), bar, h.get("clap", 0),
+      h.get("shout", 0), h.get("voice", 0), h.get("last") or "-"))' "$RUN/live.json" 2>/dev/null || true
+      done ;;
+    "")
+      local on
+      on=$(cd "$APP" && KOI_CONFIG="$CONFIG" python3 -c 'from koipond.config import load; print(load()["audio"]["microphone"])' 2>/dev/null || true)
+      echo "Microphone: $([ "$on" = True ] && echo on || echo off)"
+      arecord -l 2>/dev/null | grep -i "^card" | sed 's/^/  /' || true ;;
+    *) echo "Usage: koi-pond microphone [on | off | test]"; exit 1 ;;
   esac
 }
 
@@ -915,6 +1031,7 @@ PY
     ;;
   pair-mouse) pair_mouse ;;
   speaker) speaker_cmd "$@" ;;
+  microphone | mic) microphone_cmd "$@" ;;
   weather)
     if [ $# -gt 0 ]; then as_pond_user weather --place "$*"; else as_pond_user weather; fi ;;
   # (low priority: a study's weeks of logs take a while to read, and the pond mustn't stutter)

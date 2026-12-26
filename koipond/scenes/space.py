@@ -22,6 +22,14 @@ class Space(Scene):
         self.trails = self.trails[-40:]
         self.count("shooting_stars")
 
+    def hear(self, kind, value):
+        """Singing sends shooting stars: high notes high in the sky."""
+        if kind != "voice":
+            return super().hear(kind, value)
+        from .common import pitch_place
+        if self.rng.random() < 0.5:
+            self.poke(self.rng.random() * self.w, self.h * (0.75 - 0.6 * pitch_place(value[0])))
+
     def update(self, dt, people, now):
         self.now = now
         self.wait -= dt
