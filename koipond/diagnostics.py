@@ -12,7 +12,7 @@ from pathlib import Path
 from . import __version__, stats
 
 EVENTS = ("camera_stall", "camera_process_exit", "no_display", "previous_session_unclean", "camera_moved",
-          "keystone", "lidar_mapped", "calm_mode")
+          "keystone", "lidar_mapped", "calm_mode", "fusion_tuned")
 ALIGN = ("align_ok", "align_realigned", "align_failed", "align_stopped")   # aligncheck.py's checks
 SENSORS = ("touch", "hand", "foot", "shake", "noir")
 DISAGREE = 0.08   # the two cameras a twelfth of the floor apart on the same people, in a window
@@ -36,6 +36,7 @@ def summarize(records):
     flags = Counter()
     stall_days = Counter()      # (are the camera's stalls every day, or one bad night?)
     totals = Counter()          # (the low camera and the AI Camera together, summed over the windows)
+    fusion_settings = {}        # (and the settings they were using last)
     exit_codes = Counter()      # (how camera processes ended: -15 stopped, -9 killed, "not stopped"...)
     windows = active = 0
     mapping = None
@@ -151,13 +152,21 @@ def summarize(records):
         # the same people, as a share of the floor's short side
         fusion = table(row.get("fusion"))
         if number(fusion.get("pairs"), 10**6) and fusion["pairs"] >= 5:
-            sample("fusion_gap", fusion.get("side_med"), 1)
-            sample("fusion_gap_p90", fusion.get("side_p90"), 1)
+            for key, field in (("fusion_gap_pct", "side_med"), ("fusion_gap_p90_pct", "side_p90")):
+                if number(fusion.get(field), 1):
+                    sample(key, 100 * fusion[field], 100)
             if number(fusion.get("side_med"), 1) and fusion["side_med"] > DISAGREE and fusion["pairs"] >= 10:
                 flags["fusion_disagree"] += 1
         for field in ("pairs", "corrected", "held", "touches", "placed"):
             if number(fusion.get(field), 10**6):
                 totals["fusion_" + field] += fusion[field]
+        tuned = table(fusion.get("tuned"))
+        if tuned:       # (the settings the two cameras were using: the last window's win)
+            settings = {k: tuned[k] for k, top in (("side", 1), ("pair", 1), ("hold_s", 60))
+                        if number(tuned.get(k), top)}
+            if type(tuned.get("offset_ms")) is int and -1000 <= tuned["offset_ms"] <= 1000:
+                settings["offset_ms"] = tuned["offset_ms"]
+            fusion_settings = settings
         if not number(row.get("frames")) or not row["frames"]:
             continue
         active += 1
@@ -209,6 +218,10 @@ def summarize(records):
         checks.append("Check the camera helper, USB connection, SSH relay and clock sync.")
     if any(k.endswith("_throttled") for k in flags):
         checks.append("Check cooling and power on the camera Pi.")
+    if abs(fusion_settings.get("offset_ms", 0)) >= 150:
+        checks.append(f"The low floor camera's Pi seems about {abs(fusion_settings['offset_ms'])} ms "
+                      f"{'ahead of' if fusion_settings['offset_ms'] > 0 else 'behind'} the pond's clock: "
+                      "check both are synced (timedatectl).")
     if flags["fusion_disagree"] >= 3:
         checks.append("The AI Camera and the low floor camera put people in different places. Recalibrate "
                       "(koi-pond calibrate), then set the low camera's map up again (--setup).")
@@ -232,6 +245,7 @@ def summarize(records):
                 camera_stalls_by_day=dict(sorted(stall_days.items())),
                 camera_exits_by_code=dict(sorted(exit_codes.items())),
                 fusion=dict(sorted(totals.items())),
+                fusion_settings=fusion_settings,
                 suggested_checks=checks)
 
 

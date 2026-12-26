@@ -387,6 +387,22 @@ With `fuse = true` under `[sensors]` (the default), the pond uses the two camera
 * **A cross-check.** `koi-pond diagnostics` reports how far apart the two cameras put the same
   people (`fusion_gap`). If they keep disagreeing, it suggests calibrating both again.
 
+**It tunes itself.** With `tune = true` under `[sensors]` (the default), the pond learns four
+settings for your room while children play. Each moves only on plenty of evidence, part of the way
+at a time, inside fixed limits:
+
+| Setting | What it is | How it's learned |
+|---|---|---|
+| timing (`offset_ms`) | how far apart the two Pis' clocks and frames are | tries timings from -240 to +240 ms on children running about on their own, and keeps the one where their legs line up best with the AI Camera |
+| match width (`side`) | how far out sideways the AI Camera usually is | 3.5 times its usual (median) gap for one child on their own: wide enough to catch them, narrow enough not to grab the next child. Gaps that look like noise (a NoIR without its filter seeing the moving picture) never widen it |
+| leg spacing (`pair`) | how far apart one child's two legs look | from the same children, so two side by side aren't taken for one |
+| hold time (`hold_s`) | how long to keep someone the AI Camera has lost | from how long it takes to find them again; longer when holds keep running out with the legs still there |
+
+It starts from the defaults (0 ms, 0.10, 0.07, 6 s), adjusts once a minute, and keeps what it
+learned in `fusion.json` through restarts. `koi-pond diagnostics` shows the settings in use
+(`fusion_settings`), and suggests checking the clocks if the timing comes out at 150 ms or more.
+`koi-pond fusion relearn` forgets them and starts again: do that after moving the NoIR.
+
 Since the AI Camera now works out how far along each line of sight someone is, the NoIR's touch line
 can sit further out and cover more of the floor: try `--line 0.7` instead of 0.9. The lower the
 number, the further out the line (stay below the far wall).

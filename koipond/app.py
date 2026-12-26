@@ -644,7 +644,8 @@ def run(args):
                     sensors.lead = cfg["sensors"]["lead_ms"]/1000
                     if cfg["sensors"]["fuse"]:
                         from .fusion import Fusion
-                        fusion = Fusion(size)    # (the low camera's legs and the AI Camera's people)
+                        # (the low camera's legs and the AI Camera's people; its settings learned)
+                        fusion = Fusion(size, state / "fusion.json", tune=cfg["sensors"]["tune"])
                 except OSError as exc:
                     log.warning("Optional sensors unavailable: %s", exc)
         # Radar and light sensor: each in its own thread, so a missing or slow one never
@@ -1064,12 +1065,17 @@ def run(args):
                         # The low camera's legs at the moment of the AI Camera's picture (both Pis'
                         # clocks agree): people moved sideways onto them, and anyone the AI Camera
                         # missed this time kept where the low camera still sees their legs
-                        rays = sensors.rays(time.time() - (mono_now - shared.captured))
-                        if rays:
-                            extra = fusion.support(tracker.people, pts, rays, now, tracker.match_dist)
-                            pts = fusion.correct(pts, rays) + extra
-                        else:
-                            fusion.support(tracker.people, pts, [], now, tracker.match_dist)
+                        wall = time.time()
+                        at = wall - (mono_now - shared.captured)
+                        rays = sensors.rays(at + fusion.offset)
+                        if fusion.tuner:
+                            fusion.tuner.observe(at, pts, tracker.people, sensors.history(), wall,
+                                                 tracker.match_dist)
+                        extra = fusion.support(tracker.people, pts, rays, now, tracker.match_dist)
+                        pts = fusion.correct(pts, rays) + extra
+                        if fusion.tuner and fusion.tuner.step(now):
+                            dlog.event("fusion_tuned", **fusion.settings())
+                            log.info("Two cameras: settings now %s", fusion.settings())
                     lag.camera_result(mono_now)
                     people = tracker.update(pts, now, lag=max(0.0, mono_now - shared.captured))
                     if lidar and worker is not None:

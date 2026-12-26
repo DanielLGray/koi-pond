@@ -13,7 +13,7 @@ import time
 
 KINDS = ("hand", "foot", "touch", "shake", "noir")
 FRESH = 0.25      # hands and feet older than this are gone
-SIGHT_HISTORY = 0.5   # s of a low camera's legs kept, to pair them with the AI Camera's older picture
+SIGHT_HISTORY = 1.0   # s of a low camera's legs kept, to pair them with the AI Camera's older picture
 
 
 class Touch(tuple):
@@ -76,7 +76,7 @@ class Sensors:
         self.recent = deque(maxlen=48)
         self.keystone = None
         self.maps = {}
-        self.legs = defaultdict(lambda: deque(maxlen=32))   # source -> (stamp, [ray, ...]) lately
+        self.legs = defaultdict(lambda: deque(maxlen=64))   # source -> (stamp, [ray, ...]) lately
 
     def set_keystone(self, keystone):
         self.keystone = keystone
@@ -146,6 +146,13 @@ class Sensors:
                     continue
             out += legs
         return out
+
+    def history(self):
+        """Each low camera's frames of the last second: {source: [(stamp, [ray, ...]), ...]}
+        (for koipond/fusion.py's Tuner, which tries other timings)."""
+        now = time.time()
+        return {src: [f for f in frames if now - f[0] <= SIGHT_HISTORY]
+                for src, frames in self.legs.items() if frames and now - frames[-1][0] <= SIGHT_HISTORY}
 
     def place(self, people, fusion):
         """Touches moved from the touch line to where the person who made them stands."""

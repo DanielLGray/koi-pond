@@ -20,15 +20,36 @@ Together: the AI Camera says who and how far away, the low camera which way and 
 * health(): how far apart the two cameras put the same people. Far apart for long means one of
   them needs calibrating again (koi-pond calibrate, or the helper's --setup).
 
+Tuner adapts four settings to the room as it plays, each from what the two cameras see (and keeps
+them in fusion.json; `koi-pond fusion relearn` starts again):
+
+* timing - how far apart the two Pis' clocks and frames are: the offset at which moving children's
+  legs line up best with the AI Camera's picture of them;
+* match width - how far out sideways the AI Camera usually is: wide enough to catch its people,
+  no wider, or a leg gets given to the wrong child (and never widened for gaps that look like
+  noise rather than legs);
+* leg spacing - how far apart one child's two legs look from the low camera, so two children
+  side by side aren't taken for one;
+* hold time - how long the AI Camera loses someone for before it finds them again.
+
+Each moves only on plenty of evidence, part of the way at a time, inside fixed limits.
+
 A line of sight ("ray") is two floor points in pond pixels: P on the low camera's touch line,
 and Q nearer the low camera on the same line. Whatever hides P from the low camera stands
 somewhere between the camera and P, on the line through Q and P.
 """
+from collections import deque
+import json
+import logging
 import math
+import os
 import statistics
+import time
 
 from .camera import BODY
 from .people import POINTER
+
+log = logging.getLogger("koipond")
 
 
 def offset(x, y, ray):
@@ -58,14 +79,19 @@ class Fusion:
     PAIR = 0.07         # a second ray this close to the first: their other leg
     PAST = 0.04         # how far past the touch line a leg can still hide it (a toe, a heel)
 
-    def __init__(self, size):
+    def __init__(self, size, path=None, tune=False):
         unit = min(size)
+        self.unit = unit
         self.side = self.SIDE * unit
         self.pair = self.PAIR * unit
         self.past = self.PAST * unit
-        self.unit = unit
+        self.hold = self.HOLD
+        self.offset = 0.0           # s added to the AI Camera's picture time to find the low camera's frame
         self.ai_seen = {}           # person -> when the AI Camera last had them (the scene's clock)
+        self.missing = {}           # person -> when the AI Camera lost them, while it hasn't found them again
+        self.cut_off = set()        # people whose hold ran out with their legs still seen
         self._reset()
+        self.tuner = Tuner(self, path) if tune else None
 
     def _reset(self):
         self.sides = []             # sideways gaps between the two cameras, for health()
@@ -120,18 +146,28 @@ class Fusion:
             self.ai_seen.setdefault(p.pid, p.seen)     # (new to us: the tracker made them from the AI Camera)
             if any(len(q) > 3 and q[3] in BODY and math.hypot(q[0] - p.fx, q[1] - p.fy) < near + p.r
                    for q in points):
+                lost = self.missing.pop(p.pid, None)
+                if lost is not None and self.tuner and now - lost >= 0.15:
+                    self.tuner.found_again(now - lost)     # (how long the AI Camera lost them for)
+                self.cut_off.discard(p.pid)
                 self.ai_seen[p.pid] = now
                 continue
-            if not rays or now - self.ai_seen[p.pid] > self.HOLD:
+            self.missing.setdefault(p.pid, self.ai_seen[p.pid])
+            legs = self._legs(p.fx, p.fy, rays) if rays else []
+            if not legs:
                 continue
-            legs = self._legs(p.fx, p.fy, rays)
-            if legs:
-                x, y = self._onto(p.fx, p.fy, legs)
-                extra.append((x, y, p.r, p.cls, 0.0, 0.0))     # (no size: it mustn't teach kid or adult)
-                self.held += 1
-        for pid in list(self.ai_seen):
-            if pid not in live:
-                del self.ai_seen[pid]
+            if now - self.ai_seen[p.pid] > self.hold:
+                if p.pid not in self.cut_off and self.tuner:
+                    self.tuner.cut_short()                 # (their legs were still there: too short?)
+                self.cut_off.add(p.pid)
+                continue
+            x, y = self._onto(p.fx, p.fy, legs)
+            extra.append((x, y, p.r, p.cls, 0.0, 0.0))     # (no size: it mustn't teach kid or adult)
+            self.held += 1
+        for table in (self.ai_seen, self.missing):
+            for pid in [pid for pid in table if pid not in live]:
+                del table[pid]
+        self.cut_off &= live
         return extra
 
     def place(self, point, ray, people):
@@ -152,14 +188,239 @@ class Fusion:
         self.placed += 1
         return along_ray(ray, max(0.0, best[1]))
 
+    def settings(self):
+        """The settings in use, as numbers that don't depend on the picture's size."""
+        return {"offset_ms": round(self.offset * 1000), "side": round(self.side / self.unit, 3),
+                "pair": round(self.pair / self.unit, 3), "hold_s": round(self.hold, 1)}
+
     def health(self):
         """Since the last call: how often the two cameras met, and how far apart they put people
-        (share of the floor's short side)."""
+        (share of the floor's short side); and the settings in use."""
         h = {"pairs": len(self.sides), "corrected": self.corrected, "held": self.held,
-             "touches": self.touches, "placed": self.placed}
+             "touches": self.touches, "placed": self.placed, "tuned": self.settings()}
         if self.sides:
             ordered = sorted(self.sides)
             h["side_med"] = round(statistics.median(ordered) / self.unit, 3)
             h["side_p90"] = round(ordered[math.ceil(0.9 * len(ordered)) - 1] / self.unit, 3)
         self._reset()
         return h
+
+
+def frame_near(history, at, within):
+    """From each low camera's recent frames {source: [(stamp, rays), ...]}, the rays of its frame
+    nearest the moment `at` (wall clock), if one is within `within` seconds; None if a camera that
+    is sending has none that near."""
+    out = []
+    for frames in history.values():
+        if not frames:
+            continue
+        stamp, rays = min(frames, key=lambda f: abs(f[0] - at))
+        if abs(stamp - at) > within:
+            return None
+        out += rays
+    return out
+
+
+def p90(values):
+    ordered = sorted(values)
+    return ordered[math.ceil(0.9 * len(ordered)) - 1]
+
+
+class Tuner:
+    """Finds the best settings for this room from what the two cameras see, as it plays."""
+    GRID = [i * 0.03 for i in range(-8, 9)]     # timing offsets tried: -240 ms to +240 ms
+    EVERY = 60.0            # s between adjustments (the scene's clock)
+    SETTLE = 0.35           # s to wait before judging a picture's timing: the low camera's later frames
+    GATE = 0.30             # share of the short side: how far off the AI Camera can be and still count
+    MOVING = 0.15           # share of the short side per second: moving enough to show the timing
+    MIN_TIMING = 300        # moving people's pictures needed to move the timing
+    MIN_GAPS = 200          # clear matches needed to move the match width or the leg spacing
+    MIN_LOST = 20           # times the AI Camera lost someone, needed to move the hold time
+    STEP = 0.5              # how far towards the best value each adjustment goes
+    LIMITS = {"offset": (-0.25, 0.25), "side": (0.04, 0.20), "pair": (0.03, 0.12), "hold": (1.5, 12.0)}
+
+    def __init__(self, fusion, path=None):
+        self.f = fusion
+        self.path = path
+        self.sums = [0.0] * len(self.GRID)
+        self.counts = [0] * len(self.GRID)
+        self.pending = deque(maxlen=300)     # (picture time, [(x, y)]) waiting for SETTLE
+        self.last_sample = -math.inf
+        self.gaps = deque(maxlen=2000)       # how far off sideways, in clear matches (share of the short side)
+        self.spreads = deque(maxlen=2000)    # how far apart one person's two legs looked
+        self.lost = deque(maxlen=500)        # how long the AI Camera lost someone before finding them again
+        self.cut = 0.0                       # holds that ran out with the legs still there (decaying)
+        self.ended = 0.0                     # all the AI Camera's losses that ended (decaying)
+        self.next_step = None
+        self.load()
+
+    # -- evidence ----------------------------------------------------------------------------
+    def found_again(self, seconds):
+        self.lost.append(seconds)
+        self.ended += 1
+
+    def cut_short(self):
+        self.cut += 1
+        self.ended += 1
+
+    def observe(self, at, points, people, history, wall, near):
+        """One AI Camera picture (taken at `at`, wall clock): its people, the tracker's people
+        before it (for their speeds), and the low cameras' recent frames."""
+        f, u = self.f, self.f.unit
+        gate = self.GATE * u
+        body = [p for p in points if len(p) > 3 and p[3] in BODY]
+        if body and history:
+            rays = frame_near(history, at + f.offset, 0.1) or []
+            for i, p in enumerate(body):
+                alone = all(math.dist(q[:2], p[:2]) >= gate for j, q in enumerate(body) if j != i)
+                if rays and alone:
+                    self._clear_match(p, rays, gate)
+                if at - self.last_sample < 0.1 or not rays or not alone:
+                    continue
+                # (timing: someone moving, with nobody beside them - another child's legs, moving with
+                # theirs, would line up best at the wrong timing)
+                speed = max((math.hypot(t.vx, t.vy) for t in people
+                             if math.hypot(t.fx - p[0], t.fy - p[1]) < near + t.r), default=0.0)
+                if speed >= self.MOVING * u and self._side_gap(p, rays, gate) < gate:
+                    self.pending.append((at, (p[0], p[1])))
+                    self.last_sample = at
+        while self.pending and wall - self.pending[0][0] >= self.SETTLE:
+            t, (x, y) = self.pending.popleft()
+            gaps = []
+            for d in self.GRID:
+                g = self._gap_between(history, t + d, (x, y), gate)
+                if g is None:
+                    break
+                gaps.append(g)
+            if len(gaps) == len(self.GRID):
+                for i, g in enumerate(gaps):
+                    self.sums[i] += g
+                    self.counts[i] += 1
+
+    def _gap_between(self, history, t, p, gate):
+        """The sideways gap at the moment t, between each low camera's frames either side of it
+        (in proportion: the frames come every 30-70 ms, too coarse on their own to time by).
+        None when a camera has no frames both sides of t."""
+        best = None
+        for frames in history.values():
+            before = max((f for f in frames if f[0] <= t), key=lambda f: f[0], default=None)
+            after = min((f for f in frames if f[0] > t), key=lambda f: f[0], default=None)
+            if before is None or after is None or after[0] - before[0] > 0.15:
+                return None
+            w = (t - before[0]) / (after[0] - before[0])
+            g = (1 - w) * self._side_gap(p, before[1], gate) + w * self._side_gap(p, after[1], gate)
+            best = g if best is None else min(best, g)
+        return best
+
+    def _side_gap(self, p, rays, gate):
+        """How far sideways the middle of the nearest person's legs is (at most the gate). The
+        middle, not the nearest leg: the AI Camera gives a person's middle, and a timing that
+        slides one leg onto it would look best otherwise."""
+        reach = min(gate, self.f.side) + self.f.pair       # (another child's legs further out don't count)
+        sides = [o[0] for o in (offset(p[0], p[1], r) for r in rays)
+                 if o and o[1] >= -self.f.past and abs(o[0]) < reach]
+        if not sides:
+            return gate
+        first = min(sides, key=abs)
+        legs = [s for s in sides if abs(s - first) <= self.f.pair]
+        return min(gate, abs(sum(legs) / len(legs)))
+
+    def _clear_match(self, p, rays, gate):
+        """One person on their own, and only their own legs nearby: how far off sideways the AI
+        Camera was, and how far apart their legs looked."""
+        sides = sorted(o[0] for o in (offset(p[0], p[1], r) for r in rays)
+                       if o and o[1] >= -self.f.past and abs(o[0]) < gate)
+        if not sides:
+            return
+        if sides[-1] - sides[0] > self.LIMITS["pair"][1] * self.f.unit:
+            return          # (legs of two people, or a leg and something else: not clear)
+        self.gaps.append(abs(sides[0] + sides[-1]) / 2 / self.f.unit)
+        if len(sides) >= 2:
+            self.spreads.append((sides[-1] - sides[0]) / self.f.unit)
+
+    # -- adjusting ---------------------------------------------------------------------------
+    def step(self, now):
+        """Every EVERY seconds: move each setting part of the way towards its best value, when
+        there's enough evidence. Returns what changed (or {})."""
+        if self.next_step is None:
+            self.next_step = now + self.EVERY
+        if now < self.next_step:
+            return {}
+        self.next_step = now + self.EVERY
+        f, u = self.f, self.f.unit
+        before = f.settings()
+        lo, hi = self.LIMITS["offset"]
+        if min(self.counts) >= self.MIN_TIMING:
+            cost = [s / c for s, c in zip(self.sums, self.counts)]
+            i = min(range(len(cost)), key=cost.__getitem__)
+            best = self.GRID[i]
+            if 0 < i < len(cost) - 1:         # (between grid points: the bottom of a parabola through three)
+                a, b, c = cost[i - 1], cost[i], cost[i + 1]
+                if a + c - 2 * b > 1e-9:
+                    best += 0.5 * (a - c) / (a + c - 2 * b) * (self.GRID[1] - self.GRID[0])
+            here = min(range(len(cost)), key=lambda j: abs(self.GRID[j] - f.offset))
+            if cost[i] < 0.95 * cost[here]:
+                f.offset = min(hi, max(lo, f.offset + self.STEP * (best - f.offset)))
+            self.sums = [s / 2 for s in self.sums]      # (newer evidence counts more)
+            self.counts = [c // 2 for c in self.counts]
+        if len(self.gaps) >= self.MIN_GAPS:
+            # 3.5 times the usual gap: nine in ten of a child's own legs, with room to spare (for an
+            # AI Camera that's off by a bell curve), and the median isn't pulled about by the odd
+            # wrong leg. Gaps spread evenly over the gate look like noise, not matches (a NoIR seeing
+            # the moving picture, say): then the width isn't widened to take more of it in.
+            usual = statistics.median(self.gaps)
+            if usual < 0.35 * self.GATE:
+                lo, hi = self.LIMITS["side"]
+                target = min(hi, max(lo, 3.5 * usual)) * u
+                f.side += self.STEP * (target - f.side)
+        if len(self.spreads) >= self.MIN_GAPS:
+            lo, hi = self.LIMITS["pair"]
+            target = min(hi, max(lo, 1.3 * p90(self.spreads))) * u
+            f.pair += self.STEP * (target - f.pair)
+        if self.ended >= self.MIN_LOST:
+            lo, hi = self.LIMITS["hold"]
+            if self.cut > 0.1 * self.ended:          # holds running out while their legs are still there
+                target = min(hi, f.hold * 1.25)
+            elif len(self.lost) >= self.MIN_LOST:
+                target = min(hi, max(lo, 1.25 * p90(self.lost)))
+            else:
+                target = f.hold
+            f.hold += self.STEP * (target - f.hold)
+            self.cut, self.ended = self.cut / 2, self.ended / 2
+        after = f.settings()
+        changed = {k: v for k, v in after.items() if v != before[k]}
+        if changed:
+            self.save()
+        return changed
+
+    # -- keeping what it learned -------------------------------------------------------------
+    def save(self):
+        if self.path is None:
+            return
+        data = dict(self.f.settings(), saved=round(time.time()))
+        tmp = self.path.with_suffix(".tmp")
+        try:
+            tmp.write_text(json.dumps(data))
+            os.replace(tmp, self.path)
+        except OSError as e:
+            log.warning("Couldn't save the two cameras' settings (%s)", e)
+
+    def load(self):
+        if self.path is None:
+            return
+        try:
+            data = json.loads(self.path.read_text())
+            values = {"offset": float(data["offset_ms"]) / 1000, "side": float(data["side"]),
+                      "pair": float(data["pair"]), "hold": float(data["hold_s"])}
+            for key, v in values.items():
+                lo, hi = self.LIMITS[key]
+                if not lo <= v <= hi:
+                    raise ValueError(f"{key} {v} outside {lo}..{hi}")
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+            log.warning("Two cameras: couldn't use %s (%s) - learning the settings again", self.path, e)
+            return
+        f, u = self.f, self.f.unit
+        f.offset, f.side, f.pair, f.hold = values["offset"], values["side"] * u, values["pair"] * u, values["hold"]
+        log.info("Two cameras: using the settings learned before: %s", f.settings())

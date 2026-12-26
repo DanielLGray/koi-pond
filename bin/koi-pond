@@ -43,6 +43,7 @@ Usage: koi-pond <command>
   live          current local dashboard readings
   devices [--watch]   what the radar, lidar, light sensor and smart plug say now
   lidar relearn   forget where the lidar thinks the picture is, and learn it again
+  fusion relearn  forget the AI Camera and NoIR settings learned for this room, and learn them again
   plug [status|on|off]   the projector's Shelly smart plug
   controls      local adult controls on port 8765
   calibrate     line up the camera with the projection (floor clear, projector on)
@@ -639,6 +640,13 @@ PY
       relearn) sudo rm -f "$STATE/lidar.json"; sudo systemctl try-restart "$SERVICE"
         echo "Forgotten. It learns again while one person walks about alone (the camera has to see them)." ;;
       *) echo "Usage: koi-pond lidar relearn   (and: koi-pond devices --watch)"; exit 1 ;;
+    esac
+    ;;
+  fusion)
+    case "${1:-}" in
+      relearn) sudo rm -f "$STATE/fusion.json"; sudo systemctl try-restart "$SERVICE"
+        echo "Forgotten. It starts again from the defaults and learns while children play." ;;
+      *) echo "Usage: koi-pond fusion relearn   (koi-pond diagnostics shows the settings in use)"; exit 1 ;;
     esac
     ;;
   pair-mouse) pair_mouse ;;

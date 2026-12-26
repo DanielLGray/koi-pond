@@ -1,5 +1,25 @@
 # Changelog
 
+## 2.13.0: the two cameras tune themselves
+
+* **Self-tuning.** With `[sensors] tune = true` (the default) the AI Camera and NoIR learn four
+  settings for the room while children play (koipond/fusion.py's Tuner), each from what the two
+  cameras see, moved part of the way once a minute on enough evidence, inside fixed limits, and
+  kept in `fusion.json`:
+  * timing: how far the NoIR's frames are from the AI Camera's pictures (its pipeline, or the two
+    Pis' clocks). Timings from -240 to +240 ms are tried on children moving on their own, the
+    sideways gap to the middle of their legs measured between frames, and the best kept. In a
+    simulated room it lands within 5 ms of the truth, from 80 ms early to 200 ms late;
+  * match width: 3.5 times the AI Camera's usual (median) sideways gap, and never widened when the
+    gaps look like noise rather than legs;
+  * leg spacing: from how far apart one child's legs look;
+  * hold time: from how long the AI Camera takes to find someone again, and longer when holds run
+    out with the legs still seen.
+* Metrics `fusion.tuned`, the `fusion_tuned` event, and `koi-pond diagnostics` (`fusion_settings`,
+  `fusion_gap_pct`, and a clock check when the timing is 150 ms or more) show the settings in use.
+* `koi-pond fusion relearn` forgets them (after moving the NoIR).
+* The low camera's frames are kept for a second (was half), so other timings can be tried.
+
 ## 2.12.0: the AI Camera and the NoIR together
 
 * **Two cameras, one floor.** The low NoIR (or a low Brio) sees exactly which way each leg is from

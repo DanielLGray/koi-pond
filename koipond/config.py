@@ -23,7 +23,8 @@ PRIVATE_SETTINGS = {"plug": ("password", "host"), "alerts": ("ntfy", "server")}
 DEFAULTS = {
     "audio": {"enabled": True, "microphone": False, "volume": 100, "sensitivity": 100},
     "sensors": {"enabled": False, "smoothing": 0.55, "lead_ms": 25,
-                "fuse": True},   # a low camera's legs and the AI Camera's people together (koipond/fusion.py)
+                "fuse": True,    # a low camera's legs and the AI Camera's people together (koipond/fusion.py)
+                "tune": True},   # ...with its settings learned for the room as it plays
     # HLK-LD2450 radar on a USB serial adapter: someone's in the room even when the camera can't tell
     "radar": {"enabled": False, "port": "auto", "max_range_m": 6.0, "hold_seconds": 60.0,
               "floor": []},      # the radar's [x, y] (mm) of the floor test's corners 1-4: positions on the floor

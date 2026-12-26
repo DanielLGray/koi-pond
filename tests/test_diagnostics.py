@@ -128,3 +128,22 @@ def test_camera_process_exits_are_counted_by_how_they_ended():
     assert result["measurements"]["camera_process_lived_s"]["median"] == 112.5
     assert any("sudo reboot" in c for c in result["suggested_checks"])
     assert diag.summarize([])["camera_exits_by_code"] == {}
+
+
+def test_the_two_cameras_settings_and_a_clock_that_is_off():
+    window = {"type": "metrics", "fusion": {"pairs": 40, "side_med": 0.03, "side_p90": 0.06, "corrected": 40,
+                                            "held": 3, "touches": 5, "placed": 4,
+                                            "tuned": {"offset_ms": 60, "side": 0.07, "pair": 0.05, "hold_s": 4.5}}}
+    result = diag.summarize([("metrics", window)])
+    assert result["fusion_settings"] == {"offset_ms": 60, "side": 0.07, "pair": 0.05, "hold_s": 4.5}
+    assert result["fusion"]["fusion_placed"] == 4
+    assert result["measurements"]["fusion_gap_pct"]["median"] == 3.0
+    assert not any("timedatectl" in c for c in result["suggested_checks"])
+    late = dict(window, fusion=dict(window["fusion"], tuned={"offset_ms": -210, "side": 0.07}))
+    result = diag.summarize([("metrics", window), ("metrics", late)])
+    assert result["fusion_settings"] == {"offset_ms": -210, "side": 0.07}
+    assert any("210 ms behind" in c for c in result["suggested_checks"])
+    odd = dict(window, fusion=dict(window["fusion"], tuned={"offset_ms": "x", "side": 9, "hold_s": True}))
+    assert diag.summarize([("metrics", odd)])["fusion_settings"] == {}
+    tuned_events = diag.summarize([("events", {"type": "fusion_tuned", "offset_ms": 40})])
+    assert tuned_events["events"] == {"fusion_tuned": 1}

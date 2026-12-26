@@ -304,10 +304,10 @@ def test_the_body_classes_are_the_ones_fusion_moves():
 
 
 # ------------------------------------------------------------------ in the running pond
-def test_the_running_pond_uses_both_cameras(tmp_path, monkeypatch):
-    """The whole loop: the AI Camera puts a walking child 30 px off sideways, the low camera sends
-    their legs and a stomp. People reach the tracker on their legs' lines of sight, the stomp
-    ripples under the foot, and the metrics say how far apart the two cameras were."""
+def _run_pond(tmp_path, monkeypatch, *, seconds=5.0, late=0.0, pace=1.0, sway=0.05, conf=""):
+    """The whole loop for `seconds`: the AI Camera puts a walking child 30 px off sideways, the
+    low camera sends their legs (showing the floor `late` seconds before each frame's stamp) and a
+    stomp now and then. Returns (what reached the tracker, the stomps, metrics rows, events)."""
     import os
     import threading
     import time as real_time
@@ -319,19 +319,19 @@ def test_the_running_pond_uses_both_cameras(tmp_path, monkeypatch):
     from koipond.pond import Pond
     os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
     monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
-    conf = tmp_path / "config.toml"
-    conf.write_text('[rest]\nnight = ""\n[camera]\nprocess = false\n[sensors]\nenabled = true\n'
+    path = tmp_path / "config.toml"
+    path.write_text('[rest]\nnight = ""\n[camera]\nprocess = false\n[sensors]\nenabled = true\n'
                     '[datalog]\nmetrics_seconds = 2\n[weather]\nenabled = false\n[learn]\nvoice = false\n'
-                    '[align]\nenabled = false\n')
-    dc = config.load(str(conf))["display"]
+                    '[align]\nenabled = false\n' + conf)
+    dc = config.load(str(path))["display"]
     W, H = int(dc["width"]), int(dc["height"])
     Mapper((640, 480), (W, H), [[W / 640, 0, 0], [0, H / 480, 0], [0, 0, 1]]).save(tmp_path / "calibration.json")
     cam = (W / 2, H + 0.1 * H)                    # the low camera, just off the floor's bottom edge
     t0 = real_time.monotonic()
 
-    def truth():
-        t = real_time.monotonic() - t0
-        return W * (0.35 + 0.05 * math.sin(t)), H * 0.62
+    def truth(at=None):
+        t = (real_time.monotonic() if at is None else at) - t0
+        return W * (0.35 + sway * math.sin(pace * t)), H * 0.62
 
     def los(x, y, line=0.75 * H):
         dx, dy = x - cam[0], y - cam[1]
@@ -349,11 +349,11 @@ def test_the_running_pond_uses_both_cameras(tmp_path, monkeypatch):
 
         def run(self):
             while not self.halt.wait(1 / 30):
-                x, y = truth()
+                taken = real_time.monotonic() - 0.03
+                x, y = truth(taken)
                 dx, dy = x - cam[0], y - cam[1]
                 n = math.hypot(dx, dy)
-                self.shared.publish([(x - dy / n * 30, y + dx / n * 30, 20.0, 0, 0.3, 1.1)], "ai",
-                                    real_time.monotonic() - 0.03)
+                self.shared.publish([(x - dy / n * 30, y + dx / n * 30, 20.0, 0, 0.3, 1.1)], "ai", taken)
 
         def start(self):
             threading.Thread(target=self.run, daemon=True).start()
@@ -381,7 +381,7 @@ def test_the_running_pond_uses_both_cameras(tmp_path, monkeypatch):
             if now - sent["last"] < 1 / 25:
                 raise BlockingIOError
             sent["last"] = now
-            x, y = truth()
+            x, y = truth(real_time.monotonic() - late)
             legs = [los(x - 6, y), los(x + 6, y)]
             msg = dict(kind="touch", src="noir", time=now, map_id="", points=[], light=60,
                        legs=[[list(p), list(q)] for p, q in legs])
@@ -394,7 +394,6 @@ def test_the_running_pond_uses_both_cameras(tmp_path, monkeypatch):
     monkeypatch.setattr(camera, "CameraWorker", FakeWorker)
     monkeypatch.setattr(sensors.socket, "socket", lambda *a: FakeSock())
     to_tracker, pokes = [], []
-    from koipond.tracker import PeopleTracker
     real_update = PeopleTracker.update
 
     def update(self, points, now, lag=0.0):
@@ -405,18 +404,28 @@ def test_the_running_pond_uses_both_cameras(tmp_path, monkeypatch):
     monkeypatch.setattr(Pond, "poke", lambda self, x, y: pokes.append(((x, y), truth())))
     monkeypatch.setattr(app, "setup", lambda *a, **k: pytest.fail("setup ran"))
     real_get = pygame.event.get
-    n = [0]
 
     def get(*a, **k):
-        n[0] += 1
         out = list(real_get(*a, **k))
-        if real_time.monotonic() - t0 > 5.0:
+        if real_time.monotonic() - t0 > seconds:
             out.append(pygame.event.Event(pygame.QUIT))
         return out
     monkeypatch.setattr(pygame.event, "get", get)
-    args = types.SimpleNamespace(config=str(conf), windowed=True, no_camera=False, demo=False, debug=False,
+    args = types.SimpleNamespace(config=str(path), windowed=True, no_camera=False, demo=False, debug=False,
                                  no_log=False, fps=30, frames=0, screenshot=None, scene="koi")
     assert app.run(args) == 0
+    rows, events = [], []
+    for f in sorted((tmp_path / "logs").glob("metrics-*.jsonl")):
+        rows += [json.loads(line) for line in open(f)]
+    for f in sorted((tmp_path / "logs").glob("events-*.jsonl")):
+        events += [json.loads(line) for line in open(f)]
+    return to_tracker, pokes, rows, events, cam
+
+
+def test_the_running_pond_uses_both_cameras(tmp_path, monkeypatch):
+    """People reach the tracker on their legs' lines of sight, the stomps ripple under the foot,
+    and the metrics say how far apart the two cameras were."""
+    to_tracker, pokes, rows, _, cam = _run_pond(tmp_path, monkeypatch)
 
     def sideways(true_xy, xy):
         dx, dy = true_xy[0] - cam[0], true_xy[1] - cam[1]
@@ -430,8 +439,164 @@ def test_the_running_pond_uses_both_cameras(tmp_path, monkeypatch):
     assert pokes, "no stomp reached the pond"
     for (x, y), (tx, ty) in pokes:
         assert math.dist((x, y), (tx, ty)) < 45                     # under the child, not out on the touch line
-    rows = []
-    for f in sorted((tmp_path / "logs").glob("metrics-*.jsonl")):
-        rows += [json.loads(line) for line in open(f)]
     fused = [r["fusion"] for r in rows if r.get("fusion", {}).get("pairs")]
     assert fused and 0.02 < fused[-1]["side_med"] < 0.1
+    assert fused[-1]["tuned"] == {"offset_ms": 0, "side": 0.1, "pair": 0.07, "hold_s": 6.0}
+
+
+def test_the_running_pond_tunes_itself_and_remembers(tmp_path, monkeypatch):
+    """The NoIR's frames show the floor 80 ms before their stamps: the running pond works that
+    out from a child running about, says so in the log, and keeps it for next time."""
+    monkeypatch.setattr(fu.Tuner, "EVERY", 1.0)
+    monkeypatch.setattr(fu.Tuner, "MIN_TIMING", 25)
+    monkeypatch.setattr(fu.Tuner, "MIN_GAPS", 30)
+    _, _, rows, events, _ = _run_pond(tmp_path, monkeypatch, seconds=9.0, late=0.08, pace=3.0, sway=0.12)
+    saved = json.loads((tmp_path / "fusion.json").read_text())
+    assert 25 <= saved["offset_ms"] <= 110, saved          # (on its way to 80: it moves part way a minute)
+    tuned = [e for e in events if e["type"] == "fusion_tuned"]
+    assert tuned and tuned[-1]["offset_ms"] == saved["offset_ms"]
+    assert rows[-1]["fusion"]["tuned"]["offset_ms"] == saved["offset_ms"]
+    f = fu.Fusion(SIZE, tmp_path / "fusion.json", tune=True)      # next start: carries on from there
+    assert f.settings()["offset_ms"] == saved["offset_ms"]
+
+
+# ------------------------------------------------------------------ the tuner
+def _room(f, seconds, *, late=0.0, ai_side=12.0, apart=14.0, kids=2, lost=None, seed=1, speed=2.0):
+    """A simulated room, the pond's way round: kids walking sideways in front of the low camera,
+    whose frames (20 a second) show the floor `late` seconds before their stamp; the AI Camera
+    (30 a second, its pictures reaching the pond 0.1 s later) off sideways by ai_side px (sd).
+    lost: (seen_s, missing_s): the AI Camera sees each kid for seen_s, then loses them."""
+    from collections import deque
+    rng = random.Random(seed)
+    tracker = PeopleTracker()
+    history = {"noir": deque(maxlen=64)}
+    errors = []
+    lanes = [(300 + 180 * k, 330 + 30 * k, 0.7 * k) for k in range(kids)]     # (kids a little apart)
+
+    def kid(k, t):
+        cx, y, phase = lanes[k]
+        return cx + 70 * math.sin(speed * (1 + 0.37 * k) * t + phase), y      # (each at their own pace)
+
+    queue = []                                   # AI pictures on their way to the pond
+    t, noir_next, ai_next = 0.0, 0.0, 0.0
+    while t < seconds:
+        t = round(t + 1 / 500, 6)
+        if t >= noir_next:                       # a low camera frame: the floor at t, stamped t + late
+            noir_next += 1 / 19.3 + rng.uniform(-0.004, 0.004)     # (not locked to the AI Camera's)
+            rays = [r for k in range(kids) for r in legs_of(*kid(k, t), apart=apart)]
+            history["noir"].append((t + late + 0.0, rays))
+        if t >= ai_next:
+            ai_next += 1 / 29.7
+            pts = []
+            for k in range(kids):
+                if lost and (t + 1.7 * k) % sum(lost) > lost[0]:
+                    continue
+                x, y = kid(k, t)
+                dx, dy = x - CAM[0], y - CAM[1]
+                n = math.hypot(dx, dy)
+                e = rng.gauss(0, ai_side)
+                pts.append((x - dy / n * e, y + dx / n * e, 20.0, 0, 0.3, 1.1))
+            queue.append((t, pts, [kid(k, t) for k in range(kids)]))
+        while queue and t - queue[0][0] >= 0.1:
+            at, pts, truth = queue.pop(0)
+            seen = {"noir": [fr for fr in history["noir"] if fr[0] <= t + late and t - fr[0] <= 1.0]}
+            if f.tuner:
+                f.tuner.observe(at, pts, tracker.people, seen, t, tracker.match_dist)
+            rays = fu.frame_near(seen, at + f.offset, 0.1) or []
+            extra = f.support(tracker.people, pts, rays, t, tracker.match_dist)
+            fixed = f.correct(pts, rays)
+            for p in fixed:
+                errors.append(min(math.dist(p[:2], tr) for tr in truth))
+            tracker.update(fixed + extra, t)
+            if f.tuner:
+                f.tuner.step(t)
+    return sorted(errors)[len(errors) // 2] if errors else None
+
+
+@pytest.fixture
+def quick(monkeypatch):
+    """The tuner on a shorter clock, so a few simulated minutes are enough."""
+    monkeypatch.setattr(fu.Tuner, "EVERY", 10.0)
+    monkeypatch.setattr(fu.Tuner, "MIN_TIMING", 120)
+
+
+def test_the_tuner_finds_how_late_the_low_cameras_frames_are(tmp_path, quick):
+    """The NoIR's frames stamped 120 ms after the moment they show (its pipeline, or its clock):
+    the tuner finds it, and the kids end up nearer where they really are."""
+    f = fu.Fusion(SIZE, tmp_path / "fusion.json", tune=True)
+    before = _room(fu.Fusion(SIZE), 40, late=0.12)
+    after = _room(f, 240, late=0.12)
+    assert abs(f.offset - 0.12) < 0.03, f.settings()
+    assert after < 0.7 * before
+    saved = json.loads((tmp_path / "fusion.json").read_text())
+    assert abs(saved["offset_ms"] - 120) < 30
+
+
+def test_with_no_delay_the_timing_stays_put(tmp_path, quick):
+    f = fu.Fusion(SIZE, tune=True)
+    _room(f, 200, late=0.0)
+    assert abs(f.offset) < 0.02
+
+
+@pytest.mark.parametrize("ai_side, lo, hi", [(8.0, 0.04, 0.06), (45.0, 0.17, 0.20)])
+def test_the_match_width_follows_how_far_off_the_ai_camera_is(quick, ai_side, lo, hi):
+    f = fu.Fusion(SIZE, tune=True)
+    _room(f, 150, ai_side=ai_side, kids=1)
+    assert lo <= f.side / f.unit <= hi, f.settings()
+
+
+@pytest.mark.parametrize("apart, lo, hi", [(14.0, 0.03, 0.045), (44.0, 0.09, 0.12)])
+def test_the_leg_spacing_follows_how_far_apart_legs_look(quick, apart, lo, hi):
+    f = fu.Fusion(SIZE, tune=True)
+    _room(f, 150, apart=apart, kids=1, ai_side=6.0)
+    assert lo <= f.pair / f.unit <= hi, f.settings()
+
+
+def test_the_hold_time_follows_how_long_the_ai_camera_loses_kids(quick, monkeypatch):
+    monkeypatch.setattr(fu.Tuner, "MIN_LOST", 6)
+    short = fu.Fusion(SIZE, tune=True)
+    _room(short, 240, lost=(2.0, 2.5), kids=1)           # (lost for 2.5 s at a time)
+    assert 2.8 <= short.hold <= 4.5, short.settings()
+    long_ = fu.Fusion(SIZE, tune=True)
+    _room(long_, 300, lost=(2.0, 9.0), kids=1)           # (lost for longer than the 6 s it starts with)
+    assert long_.hold >= 9.0, long_.settings()
+    assert long_.hold <= fu.Tuner.LIMITS["hold"][1]
+
+
+def test_learned_settings_come_back_and_bad_ones_are_not_used(tmp_path, caplog):
+    path = tmp_path / "fusion.json"
+    path.write_text(json.dumps({"offset_ms": 80, "side": 0.06, "pair": 0.05, "hold_s": 4.0}))
+    f = fu.Fusion(SIZE, path, tune=True)
+    assert f.settings() == {"offset_ms": 80, "side": 0.06, "pair": 0.05, "hold_s": 4.0}
+    for bad in ('{"offset_ms": 900, "side": 0.06, "pair": 0.05, "hold_s": 4}', '[1, 2]', 'not json',
+                '{"offset_ms": 80, "side": "wide", "pair": 0.05, "hold_s": 4}', '{"side": 0.06}'):
+        path.write_text(bad)
+        f = fu.Fusion(SIZE, path, tune=True)
+        assert f.settings() == {"offset_ms": 0, "side": 0.1, "pair": 0.07, "hold_s": 6.0}, bad
+    assert "learning the settings again" in caplog.text
+    plain = fu.Fusion(SIZE, path)                           # tune = false: the defaults, nothing read
+    assert plain.tuner is None and plain.settings()["side"] == 0.1
+
+
+def test_the_tuner_never_leaves_its_limits(quick):
+    """Nonsense evidence: wild AI Camera errors, legs far apart, lost for ages."""
+    f = fu.Fusion(SIZE, tune=True)
+    _room(f, 200, ai_side=400.0, apart=200.0, lost=(0.3, 30.0), kids=3, late=0.0, speed=6.0)
+    for key, value in (("offset", f.offset), ("side", f.side / f.unit), ("pair", f.pair / f.unit),
+                       ("hold", f.hold)):
+        lo, hi = fu.Tuner.LIMITS[key]
+        assert lo <= value <= hi, (key, value)
+
+
+def test_a_noisy_low_camera_does_not_widen_the_match_width(quick):
+    """Legs that are really the moving picture (no infrared filter): scattered everywhere, they
+    must not teach the pond to grab legs from further away."""
+    f = fu.Fusion(SIZE, tune=True)
+    rng = random.Random(3)
+    for k in range(3000):
+        x, y = 480 + rng.uniform(-100, 100), 330 + rng.uniform(-40, 40)
+        noise = [sight(x + rng.uniform(-160, 160), y) for _ in range(rng.randint(1, 2))]
+        f.tuner._clear_match((x, y, 20.0, 0), noise, fu.Tuner.GATE * f.unit)
+    f.tuner.step(0.0)
+    f.tuner.step(fu.Tuner.EVERY)
+    assert f.side / f.unit <= fu.Fusion.SIDE
