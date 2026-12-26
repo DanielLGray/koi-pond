@@ -22,10 +22,13 @@ class SharedDetections:
         self._lag_frames = []
         self._moved = None
         self.captured = 0.0     # when the camera took the picture behind the latest points (monotonic)
+        self.candidates = []    # the picture's people and pets at any score: (x, y, cls, score)
+        self.lux = None         # the camera's idea of the room's light (libcamera), when it has one
 
-    def publish(self, points, kind, captured=None):
+    def publish(self, points, kind, captured=None, candidates=None, lux=None):
         """captured: when the picture was taken (time.monotonic's clock: the camera's own timestamps
-        use the same one). Anything that doesn't look right is taken as now."""
+        use the same one). Anything that doesn't look right is taken as now. candidates: everyone
+        it saw at any score, counted or not (for referee.py, which tunes the threshold)."""
         with self._lock:
             now = time.monotonic()
             self._points = points
@@ -33,6 +36,8 @@ class SharedDetections:
             self.kind = kind
             ok = captured is not None and 0.0 <= now - captured < 1.0
             self.captured = captured if ok else now
+            self.candidates = candidates or []
+            self.lux = lux
 
     def set_status(self, status):
         with self._lock:
@@ -250,19 +255,28 @@ class PeopleTracker:
                     p.note_path(now)
         return self.expire(now)
 
-    def predict(self, now, ahead, limit=0.25):
+    def predict(self, now, ahead, limit=0.25, gain=1.0):
         """Show everyone where they'll be when the picture reaches the floor, not where the camera
         saw them. The camera's picture is already `lag` old when it arrives, the smoothing trails a
         little, and drawing plus the projector add `ahead` seconds more: a child running at 2 m/s
         is a hand's width further on by then. Only for people really moving (someone standing
-        still mustn't wobble), and never more than `limit` seconds ahead."""
+        still mustn't wobble), and never more than `limit` seconds ahead. gain: how much of that
+        to trust (learned from the NoIR, which sees where they really got to: fusion.Tuner) -
+        children turn on a sixpence, so straight-line guesses can overshoot."""
         for p in self.people:
-            speed = math.hypot(p.vx, p.vy)
-            k = min(1.0, max(0.0, speed / self.still_speed - 1.0))     # 0 when still, 1 at twice that
-            t = min(limit, max(0.0, (now - p.seen) + p.lag + ahead))
+            k = self.moving(p) * gain
+            t = self.horizon(p, now, ahead, limit)
             p.x = p.fx + p.vx * t * k
             p.y = p.fy + p.vy * t * k
         return self.people
+
+    def moving(self, p):
+        """0 when standing still, 1 at twice still_speed."""
+        return min(1.0, max(0.0, math.hypot(p.vx, p.vy) / self.still_speed - 1.0))
+
+    @staticmethod
+    def horizon(p, now, ahead, limit):
+        return min(limit, max(0.0, (now - p.seen) + p.lag + ahead))
 
     def smoothing_lag(self, interval):
         """How far behind the smoothing leaves a steadily moving person, in seconds, for camera

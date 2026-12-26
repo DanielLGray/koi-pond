@@ -345,6 +345,7 @@ def _run_pond(tmp_path, monkeypatch, *, seconds=5.0, late=0.0, pace=1.0, sway=0.
             self.shared = shared
             self.snapshot_request = types.SimpleNamespace(set=lambda *a: None, is_set=lambda: False)
             self.halt = threading.Event()
+            self.check = camera.CheckLink()
             shared.set_status("ai")
 
         def run(self):
@@ -441,27 +442,28 @@ def test_the_running_pond_uses_both_cameras(tmp_path, monkeypatch):
         assert math.dist((x, y), (tx, ty)) < 45                     # under the child, not out on the touch line
     fused = [r["fusion"] for r in rows if r.get("fusion", {}).get("pairs")]
     assert fused and 0.02 < fused[-1]["side_med"] < 0.1
-    assert fused[-1]["tuned"] == {"offset_ms": 0, "side": 0.1, "pair": 0.07, "hold_s": 6.0}
+    assert fused[-1]["tuned"] == {"offset_ms": 0, "side": 0.1, "pair": 0.07, "hold_s": 6.0, "gain": 1.0}
 
 
 def test_the_running_pond_tunes_itself_and_remembers(tmp_path, monkeypatch):
     """The NoIR's frames show the floor 80 ms before their stamps: the running pond works that
     out from a child running about, says so in the log, and keeps it for next time."""
     monkeypatch.setattr(fu.Tuner, "EVERY", 1.0)
-    monkeypatch.setattr(fu.Tuner, "MIN_TIMING", 25)
+    monkeypatch.setattr(fu.Tuner, "MIN_TIMING", 20)
     monkeypatch.setattr(fu.Tuner, "MIN_GAPS", 30)
-    _, _, rows, events, _ = _run_pond(tmp_path, monkeypatch, seconds=9.0, late=0.08, pace=3.0, sway=0.12)
+    _, _, rows, events, _ = _run_pond(tmp_path, monkeypatch, seconds=12.0, late=0.08, pace=3.0, sway=0.12)
     saved = json.loads((tmp_path / "fusion.json").read_text())
     assert 25 <= saved["offset_ms"] <= 110, saved          # (on its way to 80: it moves part way a minute)
     tuned = [e for e in events if e["type"] == "fusion_tuned"]
     assert tuned and tuned[-1]["offset_ms"] == saved["offset_ms"]
-    assert rows[-1]["fusion"]["tuned"]["offset_ms"] == saved["offset_ms"]
+    assert rows[-1]["fusion"]["tuned"]["offset_ms"] in {e["offset_ms"] for e in tuned}   # (as it was then)
     f = fu.Fusion(SIZE, tmp_path / "fusion.json", tune=True)      # next start: carries on from there
     assert f.settings()["offset_ms"] == saved["offset_ms"]
 
 
 # ------------------------------------------------------------------ the tuner
-def _room(f, seconds, *, late=0.0, ai_side=12.0, apart=14.0, kids=2, lost=None, seed=1, speed=2.0):
+def _room(f, seconds, *, late=0.0, ai_side=12.0, apart=14.0, kids=2, lost=None, seed=1, speed=2.0,
+          zigzag=None, ahead=0.15):
     """A simulated room, the pond's way round: kids walking sideways in front of the low camera,
     whose frames (20 a second) show the floor `late` seconds before their stamp; the AI Camera
     (30 a second, its pictures reaching the pond 0.1 s later) off sideways by ai_side px (sd).
@@ -475,6 +477,9 @@ def _room(f, seconds, *, late=0.0, ai_side=12.0, apart=14.0, kids=2, lost=None, 
 
     def kid(k, t):
         cx, y, phase = lanes[k]
+        if zigzag:                               # (back and forth every `zigzag` seconds, at 300 px/s)
+            u = (t + 0.13 * k) / zigzag
+            return cx + 90 * (2 * abs(u - math.floor(u + 0.5)) - 0.5), y
         return cx + 70 * math.sin(speed * (1 + 0.37 * k) * t + phase), y      # (each at their own pace)
 
     queue = []                                   # AI pictures on their way to the pond
@@ -509,6 +514,7 @@ def _room(f, seconds, *, late=0.0, ai_side=12.0, apart=14.0, kids=2, lost=None, 
                 errors.append(min(math.dist(p[:2], tr) for tr in truth))
             tracker.update(fixed + extra, t)
             if f.tuner:
+                f.tuner.predicted(at, tracker.people, ahead, 0.25, tracker.still_speed)
                 f.tuner.step(t)
     return sorted(errors)[len(errors) // 2] if errors else None
 
@@ -567,12 +573,12 @@ def test_learned_settings_come_back_and_bad_ones_are_not_used(tmp_path, caplog):
     path = tmp_path / "fusion.json"
     path.write_text(json.dumps({"offset_ms": 80, "side": 0.06, "pair": 0.05, "hold_s": 4.0}))
     f = fu.Fusion(SIZE, path, tune=True)
-    assert f.settings() == {"offset_ms": 80, "side": 0.06, "pair": 0.05, "hold_s": 4.0}
+    assert f.settings() == {"offset_ms": 80, "side": 0.06, "pair": 0.05, "hold_s": 4.0, "gain": 1.0}
     for bad in ('{"offset_ms": 900, "side": 0.06, "pair": 0.05, "hold_s": 4}', '[1, 2]', 'not json',
                 '{"offset_ms": 80, "side": "wide", "pair": 0.05, "hold_s": 4}', '{"side": 0.06}'):
         path.write_text(bad)
         f = fu.Fusion(SIZE, path, tune=True)
-        assert f.settings() == {"offset_ms": 0, "side": 0.1, "pair": 0.07, "hold_s": 6.0}, bad
+        assert f.settings() == {"offset_ms": 0, "side": 0.1, "pair": 0.07, "hold_s": 6.0, "gain": 1.0}, bad
     assert "learning the settings again" in caplog.text
     plain = fu.Fusion(SIZE, path)                           # tune = false: the defaults, nothing read
     assert plain.tuner is None and plain.settings()["side"] == 0.1
@@ -600,3 +606,53 @@ def test_a_noisy_low_camera_does_not_widen_the_match_width(quick):
     f.tuner.step(0.0)
     f.tuner.step(fu.Tuner.EVERY)
     assert f.side / f.unit <= fu.Fusion.SIDE
+
+
+
+def test_the_prediction_follows_how_children_move(quick):
+    """Walking steadily: a straight-line guess of where they'll be is about right. Toddlers
+    zig-zagging back and forth: less of it is better (it overshoots every turn)."""
+    steady = fu.Fusion(SIZE, tune=True)
+    _room(steady, 240, kids=1, ai_side=4.0, speed=2.5)
+    zig = fu.Fusion(SIZE, tune=True)
+    _room(zig, 240, kids=1, ai_side=4.0, zigzag=0.35)
+    assert steady.gain >= 0.8, steady.settings()
+    assert zig.gain <= steady.gain - 0.2, (zig.settings(), steady.settings())
+    lo, hi = fu.Tuner.LIMITS["gain"]
+    assert lo <= zig.gain <= hi
+
+
+# ------------------------------------------------------------------ drift
+def test_drift_checks_the_ai_camera_first_then_relearns_the_noir():
+    d = fu.Drift()
+    agree = {"pairs": 40, "side_med": 0.03, "lone": 50, "unmatched": 2}
+    apart = {"pairs": 40, "side_med": 0.12, "lone": 50, "unmatched": 5}
+    assert [d.window(apart, 10.0 * i) for i in range(2)] == [None, None]
+    assert d.window(agree, 20.0) is None                 # (agreeing again: start counting afresh)
+    assert [d.window(apart, 30.0 + i) for i in range(3)] == [None, None, "check"]
+    assert d.window(apart, 40.0) is None                 # (one check at a time)
+    assert d.checked({"ok": False, "aborted": "someone walked on"}, 50.0) is None
+    assert d.checked({"ok": True}, 60.0) == "relearn"    # the AI Camera's fine: the NoIR moved
+    assert [d.window(apart, 70.0 + i) for i in range(5)] == [None] * 5    # (rests half an hour)
+    assert d.window(apart, 2000.0) == "check"             # (still apart after the rest: straight away)
+    assert d.checked({"ok": True, "moved": True}, 2010.0) is None          # the AI Camera had moved
+
+
+def test_drift_notices_legs_that_line_up_with_nobody():
+    """The NoIR turned on its mount: its legs no longer pass near the one person on the floor."""
+    d = fu.Drift()
+    lost = {"pairs": 0, "lone": 60, "unmatched": 55}
+    assert [d.window(lost, i) for i in range(3)] == [None, None, "check"]
+    quiet = fu.Drift()                                     # (a quiet floor proves nothing either way)
+    assert [quiet.window({"pairs": 0, "lone": 3, "unmatched": 3}, i) for i in range(5)] == [None] * 5
+    assert fu.Drift().window({"pairs": "x", "lone": None}, 1.0) is None
+
+
+def test_fusion_counts_a_lone_person_the_legs_miss():
+    f = fu.Fusion(SIZE)
+    rays = legs_of(480, 330)
+    f.correct([(470.0, 330.0, 20.0, 0)], rays)            # on their legs
+    f.correct([(140.0, 300.0, 20.0, 0)], rays)            # nowhere near the only legs seen
+    f.correct([(470.0, 330.0, 20.0, 0), (140.0, 300.0, 20.0, 0)], rays)   # (two people: not counted)
+    h = f.health()
+    assert h["lone"] == 2 and h["unmatched"] == 1

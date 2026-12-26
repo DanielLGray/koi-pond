@@ -93,7 +93,12 @@ Older days end in `.jsonl.gz`.
 | `phone` | `action`, `arg`: something done from the phone page |
 | `keystone` | `what` (start / done / cancel), `corners` (fractions of the projector's frame, corners 1-4) |
 | `lidar_mapped` | `pairs`: the floor lidar learned (or improved) where the picture is |
-| `fusion_tuned` | `offset_ms`, `side`, `pair`, `hold_s`: the AI Camera and NoIR's learned settings changed (kept in `fusion.json`) |
+| `fusion_tuned` | `offset_ms`, `side`, `pair`, `hold_s`, `gain`: the AI Camera and NoIR's learned settings changed (kept in `fusion.json`) |
+| `fusion_drift` | `pairs`, `side_med`, `lone`, `unmatched`: the two cameras kept disagreeing; the AI Camera's alignment is checked next |
+| `low_camera_relearn` | `why`, `cameras`: the NoIR moved, so its own map is learned again |
+| `low_camera_mapped` | `cameras`, `how` (walk / people): a low camera's own map was made |
+| `camera_tuned` | `bright` and/or `dim`: the AI Camera's threshold for people, as the NoIR refereed it (kept in `referee.json`) |
+| `walk` | `what` start (`why`) or end (`result`, `stars`, `reached`, `ai_seen`, `noir_stars`, `advice`: how many): `koi-pond walk` |
 | `snapshot` | `kind` (camera/pond), `file`, `reason` (request; periodic = on the `snapshot_minutes` timer when someone is seen, or hourly; timer = a study's every-5-minutes picture, taken whether or not anyone is seen; visitor = someone arrived, in a study), plus `det` (camera) or `state` (pond: every fish, person, pad, and the `rest` state) |
 | `input_devices` | `added`, `removed`, `now`: keyboards and mice the kernel lists, checked every minute (a Bluetooth mouse drops off when it sleeps or loses its connection) |
 | `no_display` | `error`. The projector was off or unplugged at start-up (the pond waits for it), or the screen was lost mid-run |
@@ -131,9 +136,13 @@ Older days end in `.jsonl.gz`.
   `corrected` how many of those were moved onto it, `side_med`/`side_p90` how far sideways they
   were moved (share of the floor's short side: 0.05 is about 5 cm on a 1 m floor), `held` frames
   someone the AI Camera missed was kept by their legs, `touches` and `placed` (touches put under
-  someone the AI Camera saw, rather than on the touch line), and `tuned`: the settings in use
-  (`offset_ms`, `side`, `pair`, `hold_s`; see "The AI Camera and the NoIR together" in ROOM.md).
-  No positions.
+  someone the AI Camera saw, rather than on the touch line), `lone` and `unmatched` (pictures
+  with one person on the floor and legs seen, and of those, the ones where no legs lined up with
+  them: a moved NoIR), and `tuned`: the settings in use (`offset_ms`, `side`, `pair`, `hold_s`,
+  `gain`; see "The AI Camera and the NoIR together" in ROOM.md). With a NoIR map of the pond's
+  own, `maps`: per camera, `map` (pond / learning), `how` (walk / people), `pairs`, `instead`
+  (used in place of the helper's), `rms_px`. With the referee, `referee`: the people thresholds
+  `bright` and `dim`, and how much evidence (`legs`, `phantoms`). No positions.
 
 * `rest` is the seconds in the window spent in each state: `awake`, `resting` (dimmed, slower),
   `night` (dark during `rest.night`) and `projector_off`. Only full-speed frames count towards `fps`,

@@ -1,5 +1,31 @@
 # Changelog
 
+## 2.14.0: it sets itself up
+
+* **`koi-pond walk`** (or "Set up the cameras" on the phone page): nine stars on the floor, a voice
+  saying where next, about two minutes for a grown-up. The stars are exact spots, so the NoIR gets
+  its map from them, the two cameras' tuner gets a lot of one person moving alone (and adjusts at
+  the end), the pond learns how big a grown-up looks, and the report says how far off the AI
+  Camera was at each star, any it couldn't see, where the NoIR saw legs, and what to change
+  (which way to turn a camera, or to recalibrate). `koi-pond walk last` prints it again.
+* **The NoIR maps itself** (noirmap.py). The helper sends where it sees each leg in its own
+  picture (and the row where the foot meets the floor), with or without a map of its own; the pond
+  learns the NoIR's map from those and the AI Camera's lone people, or the walk's stars, reusing
+  the floor lidar's learning (RANSAC, keystone-aware, checked as it goes). `--setup` is optional.
+* **The NoIR referees the AI Camera's threshold for people** (referee.py): legs with nobody counted
+  on them push it down, people in its view without legs (moving, or a coat standing there unseen)
+  push it up; one 0.02 step a minute towards the best (F1), 0.30 to 0.60, for bright and dim light
+  separately. Pets and toys keep the config's. The camera takes it over a shared number, and sends
+  everyone it saw with their scores.
+* **Splashes timed to running feet**: the tracker's straight-line prediction gets a gain the tuner
+  learns from where the NoIR then sees legs - about 1 for steady walking, down to 0.3 for toddlers
+  who zig-zag.
+* **It fixes itself when something moves** (fusion.Drift): when the two cameras keep disagreeing, or
+  the NoIR's legs stop lining up with anyone, the AI Camera's alignment check runs when the floor is
+  clear; if that's fine, the NoIR's map is learned again, used in place of the helper's.
+* Diagnostics: `camera_thresholds`, `low_camera_maps`, the prediction `gain`, and the new events.
+* `koi-pond fusion relearn` also forgets the tuned thresholds and the NoIR's own map.
+
 ## 2.13.0: the two cameras tune themselves
 
 * **Self-tuning.** With `[sensors] tune = true` (the default) the AI Camera and NoIR learn four

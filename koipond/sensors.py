@@ -77,6 +77,8 @@ class Sensors:
         self.keystone = None
         self.maps = {}
         self.legs = defaultdict(lambda: deque(maxlen=64))   # source -> (stamp, [ray, ...]) lately
+        self.views = {}         # source -> the edges of what a low camera sees [(P, Q), (P, Q)]
+        self.noir_maps = None   # noirmap.NoirMaps: the pond's own maps for low cameras
 
     def set_keystone(self, keystone):
         self.keystone = keystone
@@ -87,6 +89,9 @@ class Sensors:
         self.actions.clear()
         self.pending.clear()
         self.legs.clear()
+        self.views.clear()
+        if self.noir_maps is not None:
+            self.noir_maps.keystone = keystone
 
     def _project(self, src, map_id, points):
         from .geometry import apply
@@ -115,6 +120,35 @@ class Sensors:
         except (ValueError, TypeError, KeyError, OverflowError, AttributeError, RecursionError):
             return [None] * len(points), None
         return sights, legs
+
+    def _raw(self, src, stamp, data, scene, points, sights, legs):
+        """A touch message's raw picture positions (noirmap.py): kept for learning the pond's own
+        map, and used through it instead of the helper's map when that's the one to use. Also the
+        edges of what the camera sees."""
+        maps = self.noir_maps
+        cam = None
+        if maps is not None and isinstance(data.get("cam"), dict):
+            try:
+                cam = maps.raw(src, stamp, data["cam"])
+            except (ValueError, TypeError, KeyError, IndexError, OverflowError):
+                cam = None
+        auto = data.get("map_id") == "auto"
+        H = maps.map_for(src, not auto) if cam is not None else None
+        if H is not None:
+            points, sights, legs = maps.rays(H, cam)
+            self.views[src] = maps.view(H, cam)
+        elif auto:
+            points, sights, legs = [], [], None          # (nothing to place them by yet: learning)
+        elif "view" in data:
+            try:
+                view = [_pair(r, scene) for r in data["view"][:2]]
+                if len(view) == 2:
+                    if self.keystone:
+                        view = [self._project_ray(src, r) for r in view]
+                    self.views[src] = view
+            except (ValueError, TypeError, KeyError, OverflowError, AttributeError, RecursionError):
+                pass
+        return points, sights, legs
 
     def _project_ray(self, src, ray):
         p, q = self._project_points(src, list(ray))
@@ -224,6 +258,8 @@ class Sensors:
                     sights = [r and self._project_ray(src, r) for r in sights]
                     if legs:
                         legs = [self._project_ray(src, r) for r in legs]
+                if kind == "touch":
+                    points, sights, legs = self._raw(src, stamp, data, scene, points, sights, legs)
                 # A wider picture can bring points outside the old canvas back into view.
                 kept = [i for i, (x, y) in enumerate(points) if 0 <= x <= scene.w and 0 <= y <= scene.h]
                 points, sights = [points[i] for i in kept], [sights[i] for i in kept]

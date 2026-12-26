@@ -234,7 +234,9 @@ def test_a_full_touch_message_fits_the_relay():
     legs = fi.sights(t, cols, 432, 1)
     message = dict(kind="touch", src="a-long-camera-name-24ch", map_id="0123456789abcdef", time=1767000000.123456,
                    points=[[0.123456789, 0.987654321]] * 6, light=123.456789, drift=False, throttled=False,
-                   near=[q for _, q in legs], legs=[[p, q] for p, q in legs])
+                   near=[q for _, q in legs], legs=[[p, q] for p, q in legs],
+                   view=[[p, q] for p, q in legs[:2]],
+                   cam={"row": 0.9, "to": -1, "legs": [[0.1234, 0.9876]] * 6, "touch": [0.1234] * 6})
     assert len(json.dumps(message).encode()) < 2048     # (the relay and the pond drop longer lines)
 
 
@@ -445,3 +447,34 @@ def test_noir_mode_reads_the_pi_camera(monkeypatch):
     cap = fi.open_noir(0)
     ok, frame = cap.read()
     assert ok and frame.shape == (480, 640, 3) and frames == [("opened", 0)]
+
+
+def test_where_a_leg_meets_the_floor():
+    mask = np.zeros((480, 640), bool)
+    mask[300:451, 100:120] = True                 # a leg from above the strip down to its foot at row 450
+    mask[200:480, 300:320] = True                 # one too near: it runs off the bottom of the picture
+    assert fi.contact_rows(mask, 432, [(100, 120), (300, 320)], 1) == [450, -1]
+    flipped = mask[::-1]                           # the same, from a camera mounted upside down
+    assert fi.contact_rows(flipped, 47, [(100, 120)], -1) == [29]
+    gap = mask.copy()
+    gap[440, 100:120] = False                      # (a one-row gap - a shoelace - doesn't end the leg)
+    assert fi.contact_rows(gap, 432, [(100, 120)], 1) == [450]
+
+
+@pytest.mark.parametrize("flag, to", [([], 1), (["--upside-down"], -1)])
+def test_without_a_map_it_sends_its_own_picture_positions(tmp_path, flag, to):
+    video = tmp_path / "floor.avi"
+    _video(video)
+    run = subprocess.run([sys.executable, str(REPO / "tools" / "floor_input.py"), "--camera", str(video),
+                          "--map", str(tmp_path / "none.npy"), "--pipe", "--name", "noir", *flag],
+                         capture_output=True, text=True, timeout=60)
+    assert "will learn where the floor is" in run.stderr
+    events = [json.loads(line) for line in run.stdout.splitlines()]
+    touches = [e for e in events if e["kind"] == "touch"]
+    assert touches and all(e["map_id"] == "auto" and e["points"] == [] and "legs" not in e for e in touches)
+    assert all(e["cam"]["to"] == to and e["cam"]["row"] == 0.9 for e in touches)
+    stepped = [e for e in touches if e["cam"]["touch"]]
+    assert stepped, run.stderr[-400:]
+    col = stepped[0]["cam"]["touch"][0]
+    assert 0.3 < col < 0.6                          # (the foot crossed at x 200-260 of 640)
+    assert any(e["cam"]["legs"] for e in touches)

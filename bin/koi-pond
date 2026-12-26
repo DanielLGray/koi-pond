@@ -43,7 +43,8 @@ Usage: koi-pond <command>
   live          current local dashboard readings
   devices [--watch]   what the radar, lidar, light sensor and smart plug say now
   lidar relearn   forget where the lidar thinks the picture is, and learn it again
-  fusion relearn  forget the AI Camera and NoIR settings learned for this room, and learn them again
+  fusion relearn  forget what the AI Camera and NoIR learned for this room, and learn it again
+  walk [stop|last] set the cameras up together: a grown-up walks to nine stars (about 2 minutes)
   plug [status|on|off]   the projector's Shelly smart plug
   controls      local adult controls on port 8765
   calibrate     line up the camera with the projection (floor clear, projector on)
@@ -644,8 +645,10 @@ PY
     ;;
   fusion)
     case "${1:-}" in
-      relearn) sudo rm -f "$STATE/fusion.json"; sudo systemctl try-restart "$SERVICE"
-        echo "Forgotten. It starts again from the defaults and learns while children play." ;;
+      relearn) sudo rm -f "$STATE/fusion.json" "$STATE/referee.json" "$STATE"/noir-*.json
+        sudo systemctl try-restart "$SERVICE"
+        echo "Forgotten: the two cameras' settings, the camera's tuned thresholds and the NoIR's own map."
+        echo "It learns them again while children play (or run: koi-pond walk)." ;;
       *) echo "Usage: koi-pond fusion relearn   (koi-pond diagnostics shows the settings in use)"; exit 1 ;;
     esac
     ;;
@@ -658,6 +661,26 @@ PY
   devices) cd "$APP"; exec env STATE_DIRECTORY="$STATE" python3 -m koipond.devicestatus "$@" ;;
   plug) cd "$APP"; exec env KOI_CONFIG="$CONFIG" python3 -m koipond.plug "$@" ;;
   report) KOI_NICE=1 as_pond_user report "$@" ;;
+  walk)
+    case "${1:-start}" in
+      last) as_pond_user_mod koipond.walk; exit $? ;;
+      stop) write_state walk-request "stop"; nudge; echo "Walk stopped."; exit 0 ;;
+      start) ;;
+      *) echo "Usage: koi-pond walk [stop | last]"; exit 1 ;;
+    esac
+    systemctl is-active --quiet "$SERVICE" || { echo "The pond isn't running."; exit 1; }
+    before=$(stat -c %Y "$STATE/walk.json" 2>/dev/null || echo 0)
+    write_state walk-request "start"
+    nudge
+    echo "A grown-up, please: walk to each star on the floor and stand on it until it turns green."
+    echo "(Nine stars, about two minutes. Ctrl-C stops waiting here; koi-pond walk stop ends the walk.)"
+    for _ in $(seq 1 360); do
+      sleep 1
+      now=$(stat -c %Y "$STATE/walk.json" 2>/dev/null || echo 0)
+      if [ "$now" -gt "$before" ]; then echo; as_pond_user_mod koipond.walk; exit $?; fi
+    done
+    echo "No report yet: koi-pond walk last shows it when it's done."
+    ;;
   align)
     systemctl is-active --quiet "$SERVICE" || { echo "The pond isn't running."; exit 1; }
     write_state align-request "1"

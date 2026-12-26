@@ -302,6 +302,8 @@ when recovery succeeds. OS packages and settings are outside this rollback.
 | `koi-pond calibrate` | Line up the camera with the projection. |
 | `koi-pond align` | Check 12 dots when the floor is clear and realign if needed. |
 | `koi-pond verify` | Measure drift at five points without replacing the map. |
+| `koi-pond walk [stop\|last]` | [Set the cameras up together](docs/ROOM.md#set-the-cameras-up-with-a-walk): a grown-up walks to nine stars on the floor (about 2 minutes), then it says what to change. |
+| `koi-pond fusion relearn` | Forget what the AI Camera and NoIR learned for this room, and learn it again. |
 | `koi-pond realign` | Restart into geometry and color calibration. Clear the floor first. |
 | `koi-pond profile undo` | Restore the previous automatic backup and restart a running pond. |
 | `koi-pond live` | Current local dashboard readings, including training when available. |

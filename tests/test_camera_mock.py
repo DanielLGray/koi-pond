@@ -5,6 +5,7 @@ import time
 import types
 
 import numpy as np
+import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -351,7 +352,7 @@ class ScriptIMX500(FakeIMX500):
         return [boxes[None], scores[None], classes[None]]
 
 
-def run_script(monkeypatch, script, seconds, cfg_change=None):
+def run_script(monkeypatch, script, seconds, cfg_change=None, during=None):
     install_fakes(monkeypatch)
     ScriptIMX500.t0 = None
     monkeypatch.setattr(ScriptIMX500, "script", staticmethod(script))
@@ -370,8 +371,11 @@ def run_script(monkeypatch, script, seconds, cfg_change=None):
     w = CameraWorker(cfg["camera"], Mapper((640, 480), (960, 540)), shared)
     w.start()
     seen = []
-    end = time.monotonic() + seconds
+    start = time.monotonic()
+    end = start + seconds
     while time.monotonic() < end:
+        if during:
+            during(w, shared, time.monotonic() - start)
         seen.append(sorted(p[3] for p in shared.snapshot()[0]))
         time.sleep(0.02)
     w.stop()
@@ -433,3 +437,22 @@ def test_test_camera_says_used_the_way_the_pond_does(monkeypatch, tmp_path, caps
     assert any("USED class=  0" in line for line in last), last
     assert any("PICT class= 16" in line for line in last), last
     assert not any("USED class= 16" in line for line in last), last
+
+
+
+def test_the_pond_can_tune_the_threshold_for_people_only(monkeypatch):
+    """A person at 0.379 and a cat at 0.379 (config threshold 0.40): neither counts. Once the pond
+    lowers the people threshold to 0.35 (the NoIR agreed they were people: referee.py) the person
+    counts and the cat still doesn't; and the camera sends everyone it saw, with their scores."""
+    CAT = [0.1, 0.1, 0.25, 0.25]
+    got = {}
+
+    def during(w, shared, t):
+        if t > 0.6:
+            w.check.set_person_threshold(0.35)
+        got["cands"] = list(shared.candidates)
+
+    seen = run_script(monkeypatch, lambda t: [(PERSON, 0.379, 0), (CAT, 0.379, 16)], 1.4, during=during)
+    assert seen[10] == []
+    assert seen[-1] == [0]
+    assert sorted(c[2] for c in got["cands"]) == [0, 16] and all(c[3] == pytest.approx(0.379) for c in got["cands"])

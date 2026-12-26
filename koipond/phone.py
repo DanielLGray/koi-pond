@@ -27,13 +27,14 @@ log = logging.getLogger("koipond.phone")
 
 KEY_FILE = "phone-key"
 
-ACTIONS = {"scene", "next", "calm", "mode", "night", "quiet", "wake", "align", "keystone"}
+ACTIONS = {"scene", "next", "calm", "mode", "night", "quiet", "wake", "align", "keystone", "walk"}
 ARGS = {
     "calm": {"on", "off", "auto"},
     "mode": {"auto", "kid", "adult"},
     "night": {"skip", "resume"},
     "quiet": {"on", "off"},
     "keystone": {"start", "1", "2", "3", "4", "up", "down", "left", "right", "reset", "done", "cancel"},
+    "walk": {"start", "stop"},
 }
 
 
@@ -91,7 +92,7 @@ button.on{{background:#ffd76a}}button:active{{background:#fff}}
 <button data-a=night data-v=resume>Night hours back on</button>
 <button data-a=quiet data-v=on>Quiet</button><button data-a=quiet data-v=off>Sound on</button></div>
 <h2>Picture</h2><div class=g>
-<button data-a=align>Check the alignment</button><button data-a=keystone data-v=start>Square up the picture</button></div>
+<button data-a=walk data-v=start>Set up the cameras (a 2-minute walk)</button><button data-a=align>Check the alignment</button><button data-a=keystone data-v=start>Square up the picture</button></div>
 <div id=ks hidden><p><small>Stand where you can see the whole picture. Pick a corner, then move it
 until the grid looks square on the floor.</small></p>
 <div class=g><button data-a=keystone data-v=1>Corner 1</button><button data-a=keystone data-v=2>Corner 2</button>

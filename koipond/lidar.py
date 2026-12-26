@@ -257,6 +257,10 @@ class FloorFit:
     NEED_PAIRS = 40        # a first mapping from this many pairs...
     NEED_CELLS = 10        # ...from this many parts of the floor
     MAX_PAIRS = 200        # then better and better ones, up to this many
+    TOL = 0.06             # (share of the short side) a pair this far off doesn't agree with a mapping
+    RMS = 0.05             # a mapping more than this far off on average isn't used
+    MOVED = 0.12           # new pairs this far off, on the whole: it moved
+    NAME = "Lidar"
 
     def __init__(self, size, path=None, corners=None):
         self.size = tuple(size)
@@ -286,12 +290,20 @@ class FloorFit:
                 raise ValueError("not for this picture")
             self.H, self.source = H, "learned"
             self.reference = data.get("corners")
-            log.info("Lidar: using the floor mapping learned %s (%d pairs, %.0f px)", data.get("made", "?"),
+            self._loaded(data)
+            log.info("%s: using the floor mapping learned %s (%d pairs, %.0f px)", self.NAME, data.get("made", "?"),
                      data.get("pairs", 0), data.get("rms_px", -1))
         except FileNotFoundError:
             pass
         except (OSError, ValueError, KeyError, TypeError) as e:
-            log.warning("Lidar: couldn't use %s (%s) - learning again", self.path, e)
+            log.warning("%s: couldn't use %s (%s) - learning again", self.NAME, self.path, e)
+
+    def _loaded(self, data):
+        """(more of the saved file, for a kind of fit that keeps more)"""
+
+    def extra(self):
+        """(more to save with the mapping)"""
+        return {}
 
     def use_keystone(self, ks):
         """Restore the difference between the saved fit and the picture at startup."""
@@ -322,8 +334,8 @@ class FloorFit:
             px, py = self.to_pond(*lidar_xy)
             self.checks.append(math.hypot(px - pond_xy[0], py - pond_xy[1]))
             del self.checks[:-60]
-            if len(self.checks) >= 60 and float(np.median(self.checks)) > 0.12 * min(W, Hh):
-                log.warning("Lidar: it no longer lines up with the camera (moved?) - learning again")
+            if len(self.checks) >= 60 and float(np.median(self.checks)) > self.MOVED * min(W, Hh):
+                log.warning("%s: it no longer lines up with the camera (moved?) - learning again", self.NAME)
                 self.H, self.source, self.pairs, self.checks = None, None, [], []
                 return False
             if len(self.pairs) >= self.MAX_PAIRS or not self.pairs:
@@ -346,7 +358,7 @@ class FloorFit:
         src = np.array([p[0] for p in self.pairs], dtype=np.float64)
         dst = np.array([p[1] for p in self.pairs], dtype=np.float64)
         W, Hh = self.size
-        tol = 0.06 * min(W, Hh)
+        tol = self.TOL * min(W, Hh)
         best = None
         for _ in range(300):
             idx = rng.choice(len(src), 4, replace=False)
@@ -364,20 +376,23 @@ class FloorFit:
         H = find_homography(src[best[1]], dst[best[1]])
         proj = np.array([apply(H, *s) for s in src[best[1]]])
         rms = float(np.sqrt(((proj - dst[best[1]]) ** 2).sum(1).mean()))
-        if rms > 0.05 * min(W, Hh):
+        if rms > self.RMS * min(W, Hh):
             return False
         self.H, self.source = H, "learned"
-        log.info("Lidar: learned where it is from %d pairs (%.0f px between lidar and camera)",
-                 int(best[1].sum()), rms)
+        self.reference = [list(c) for c in self.keystone.corners] if self.keystone else None
+        self.rms = rms
+        log.info("%s: learned where it is from %d pairs (%.0f px between it and the camera)",
+                 self.NAME, int(best[1].sum()), rms)
         if self.path is not None:
             try:
                 tmp = self.path.with_suffix(".tmp")
                 tmp.write_text(json.dumps({"H": H.tolist(), "size": list(self.size), "pairs": int(best[1].sum()),
-                                           "corners": self.keystone.corners if self.keystone else None,
-                                           "rms_px": round(rms, 1), "made": time.strftime("%Y-%m-%d %H:%M")}))
+                                           "corners": self.reference,
+                                           "rms_px": round(rms, 1), "made": time.strftime("%Y-%m-%d %H:%M"),
+                                           **self.extra()}))
                 tmp.replace(self.path)
             except OSError as e:
-                log.warning("Lidar: couldn't save the mapping (%s)", e)
+                log.warning("%s: couldn't save the mapping (%s)", self.NAME, e)
         return True
 
     def reshape(self, M):

@@ -30,9 +30,16 @@ them in fusion.json; `koi-pond fusion relearn` starts again):
   noise rather than legs);
 * leg spacing - how far apart one child's two legs look from the low camera, so two children
   side by side aren't taken for one;
-* hold time - how long the AI Camera loses someone for before it finds them again.
+* hold time - how long the AI Camera loses someone for before it finds them again;
+* prediction - how far to trust a straight-line guess of where a running child will be when the
+  picture reaches the floor (they turn suddenly): the share of it that lands nearest where the
+  NoIR then sees their legs.
 
 Each moves only on plenty of evidence, part of the way at a time, inside fixed limits.
+
+Drift watches the two cameras agreeing: when they keep putting the same people in different
+places, it asks for the AI Camera's alignment check; if that's fine, it's the NoIR that moved, and
+its map is learned again (noirmap.py).
 
 A line of sight ("ray") is two floor points in pond pixels: P on the low camera's touch line,
 and Q nearer the low camera on the same line. Whatever hides P from the low camera stands
@@ -87,6 +94,7 @@ class Fusion:
         self.past = self.PAST * unit
         self.hold = self.HOLD
         self.offset = 0.0           # s added to the AI Camera's picture time to find the low camera's frame
+        self.gain = 1.0             # share of the tracker's straight-line prediction to use
         self.ai_seen = {}           # person -> when the AI Camera last had them (the scene's clock)
         self.missing = {}           # person -> when the AI Camera lost them, while it hasn't found them again
         self.cut_off = set()        # people whose hold ran out with their legs still seen
@@ -96,6 +104,7 @@ class Fusion:
     def _reset(self):
         self.sides = []             # sideways gaps between the two cameras, for health()
         self.corrected = self.held = self.touches = self.placed = 0
+        self.lone = self.unmatched = 0   # one person on the floor and legs seen: and no legs near them
 
     # -- matching ----------------------------------------------------------------------------
     def _legs(self, x, y, rays):
@@ -122,6 +131,13 @@ class Fusion:
         lines of sight through them. Pets and toys stay put: the rays are for legs."""
         if not rays:
             return points
+        body = [p for p in points if len(p) > 3 and p[3] in BODY]
+        if len(body) == 1:              # (did the low camera's legs line up with anyone at all?)
+            self.lone += 1
+            gate = Tuner.GATE * self.unit
+            if not any(o and abs(o[0]) < gate and o[1] >= -self.past
+                       for o in (offset(body[0][0], body[0][1], r) for r in rays)):
+                self.unmatched += 1
         out = []
         for p in points:
             if len(p) > 3 and p[3] in BODY:
@@ -191,13 +207,15 @@ class Fusion:
     def settings(self):
         """The settings in use, as numbers that don't depend on the picture's size."""
         return {"offset_ms": round(self.offset * 1000), "side": round(self.side / self.unit, 3),
-                "pair": round(self.pair / self.unit, 3), "hold_s": round(self.hold, 1)}
+                "pair": round(self.pair / self.unit, 3), "hold_s": round(self.hold, 1),
+                "gain": round(self.gain, 2)}
 
     def health(self):
         """Since the last call: how often the two cameras met, and how far apart they put people
         (share of the floor's short side); and the settings in use."""
         h = {"pairs": len(self.sides), "corrected": self.corrected, "held": self.held,
-             "touches": self.touches, "placed": self.placed, "tuned": self.settings()}
+             "touches": self.touches, "placed": self.placed, "lone": self.lone,
+             "unmatched": self.unmatched, "tuned": self.settings()}
         if self.sides:
             ordered = sorted(self.sides)
             h["side_med"] = round(statistics.median(ordered) / self.unit, 3)
@@ -229,6 +247,7 @@ def p90(values):
 class Tuner:
     """Finds the best settings for this room from what the two cameras see, as it plays."""
     GRID = [i * 0.03 for i in range(-8, 9)]     # timing offsets tried: -240 ms to +240 ms
+    GAINS = [i * 0.1 for i in range(0, 15)]      # shares of the straight-line prediction tried: 0 to 1.4
     EVERY = 60.0            # s between adjustments (the scene's clock)
     SETTLE = 0.35           # s to wait before judging a picture's timing: the low camera's later frames
     GATE = 0.30             # share of the short side: how far off the AI Camera can be and still count
@@ -237,7 +256,8 @@ class Tuner:
     MIN_GAPS = 200          # clear matches needed to move the match width or the leg spacing
     MIN_LOST = 20           # times the AI Camera lost someone, needed to move the hold time
     STEP = 0.5              # how far towards the best value each adjustment goes
-    LIMITS = {"offset": (-0.25, 0.25), "side": (0.04, 0.20), "pair": (0.03, 0.12), "hold": (1.5, 12.0)}
+    LIMITS = {"offset": (-0.25, 0.25), "side": (0.04, 0.20), "pair": (0.03, 0.12), "hold": (1.5, 12.0),
+              "gain": (0.3, 1.3)}
 
     def __init__(self, fusion, path=None):
         self.f = fusion
@@ -249,6 +269,9 @@ class Tuner:
         self.gaps = deque(maxlen=2000)       # how far off sideways, in clear matches (share of the short side)
         self.spreads = deque(maxlen=2000)    # how far apart one person's two legs looked
         self.lost = deque(maxlen=500)        # how long the AI Camera lost someone before finding them again
+        self.gain_sums = [0.0] * len(self.GAINS)
+        self.gain_counts = [0] * len(self.GAINS)
+        self.guesses = deque(maxlen=300)     # (when it's shown, x, y, dx, dy): a guess to check later
         self.cut = 0.0                       # holds that ran out with the legs still there (decaying)
         self.ended = 0.0                     # all the AI Camera's losses that ended (decaying)
         self.next_step = None
@@ -296,6 +319,38 @@ class Tuner:
                 for i, g in enumerate(gaps):
                     self.sums[i] += g
                     self.counts[i] += 1
+        self._check_guesses(history, wall, gate)
+
+    def predicted(self, at, people, ahead, limit, still_speed):
+        """After the tracker's update for a picture taken at `at` (wall clock): each child running
+        about on their own, where the pond will draw them (fx, fy plus the straight-line guess, at
+        each gain), to check against the NoIR's legs when the picture reaches the floor."""
+        u = self.f.unit
+        gate = self.GATE * u
+        for p in (p for p in people if p.cls in BODY):
+            speed = math.hypot(p.vx, p.vy)
+            if speed < self.MOVING * u or any(q is not p and q.cls in BODY and math.hypot(q.fx - p.fx, q.fy - p.fy) < gate
+                                               for q in people):
+                continue
+            k = min(1.0, max(0.0, speed / still_speed - 1.0))
+            h = min(limit, max(0.0, p.lag + ahead))
+            if h <= 0 or k <= 0:
+                continue
+            self.guesses.append((at + h, p.fx, p.fy, p.vx * h * k, p.vy * h * k))
+
+    def _check_guesses(self, history, wall, gate):
+        while self.guesses and wall - self.guesses[0][0] - self.f.offset >= self.SETTLE:
+            t, x, y, dx, dy = self.guesses.popleft()
+            gaps = []
+            for g in self.GAINS:
+                gap = self._gap_between(history, t + self.f.offset, (x + g * dx, y + g * dy), gate)
+                if gap is None:
+                    break
+                gaps.append(gap)
+            if len(gaps) == len(self.GAINS):
+                for i, gap in enumerate(gaps):
+                    self.gain_sums[i] += gap
+                    self.gain_counts[i] += 1
 
     def _gap_between(self, history, t, p, gate):
         """The sideways gap at the moment t, between each low camera's frames either side of it
@@ -339,12 +394,12 @@ class Tuner:
             self.spreads.append((sides[-1] - sides[0]) / self.f.unit)
 
     # -- adjusting ---------------------------------------------------------------------------
-    def step(self, now):
+    def step(self, now, force=False):
         """Every EVERY seconds: move each setting part of the way towards its best value, when
-        there's enough evidence. Returns what changed (or {})."""
+        there's enough evidence. Returns what changed (or {}). force: now (the walk's end)."""
         if self.next_step is None:
             self.next_step = now + self.EVERY
-        if now < self.next_step:
+        if now < self.next_step and not force:
             return {}
         self.next_step = now + self.EVERY
         f, u = self.f, self.f.unit
@@ -353,11 +408,7 @@ class Tuner:
         if min(self.counts) >= self.MIN_TIMING:
             cost = [s / c for s, c in zip(self.sums, self.counts)]
             i = min(range(len(cost)), key=cost.__getitem__)
-            best = self.GRID[i]
-            if 0 < i < len(cost) - 1:         # (between grid points: the bottom of a parabola through three)
-                a, b, c = cost[i - 1], cost[i], cost[i + 1]
-                if a + c - 2 * b > 1e-9:
-                    best += 0.5 * (a - c) / (a + c - 2 * b) * (self.GRID[1] - self.GRID[0])
+            best = self._bottom(self.sums, self.counts, self.GRID)
             here = min(range(len(cost)), key=lambda j: abs(self.GRID[j] - f.offset))
             if cost[i] < 0.95 * cost[here]:
                 f.offset = min(hi, max(lo, f.offset + self.STEP * (best - f.offset)))
@@ -377,6 +428,15 @@ class Tuner:
             lo, hi = self.LIMITS["pair"]
             target = min(hi, max(lo, 1.3 * p90(self.spreads))) * u
             f.pair += self.STEP * (target - f.pair)
+        if min(self.gain_counts) >= self.MIN_TIMING:
+            lo, hi = self.LIMITS["gain"]
+            best = self._bottom(self.gain_sums, self.gain_counts, self.GAINS)
+            cost = [s / c for s, c in zip(self.gain_sums, self.gain_counts)]
+            here = min(range(len(cost)), key=lambda j: abs(self.GAINS[j] - f.gain))
+            if min(cost) < 0.95 * cost[here]:
+                f.gain = min(hi, max(lo, f.gain + self.STEP * (best - f.gain)))
+            self.gain_sums = [s / 2 for s in self.gain_sums]
+            self.gain_counts = [c // 2 for c in self.gain_counts]
         if self.ended >= self.MIN_LOST:
             lo, hi = self.LIMITS["hold"]
             if self.cut > 0.1 * self.ended:          # holds running out while their legs are still there
@@ -392,6 +452,19 @@ class Tuner:
         if changed:
             self.save()
         return changed
+
+    @staticmethod
+    def _bottom(sums, counts, grid):
+        """The grid value with the lowest average cost, between grid points: the bottom of a
+        parabola through it and its neighbours."""
+        cost = [s / c for s, c in zip(sums, counts)]
+        i = min(range(len(cost)), key=cost.__getitem__)
+        best = grid[i]
+        if 0 < i < len(cost) - 1:
+            a, b, c = cost[i - 1], cost[i], cost[i + 1]
+            if a + c - 2 * b > 1e-9:
+                best += 0.5 * (a - c) / (a + c - 2 * b) * (grid[1] - grid[0])
+        return best
 
     # -- keeping what it learned -------------------------------------------------------------
     def save(self):
@@ -411,7 +484,8 @@ class Tuner:
         try:
             data = json.loads(self.path.read_text())
             values = {"offset": float(data["offset_ms"]) / 1000, "side": float(data["side"]),
-                      "pair": float(data["pair"]), "hold": float(data["hold_s"])}
+                      "pair": float(data["pair"]), "hold": float(data["hold_s"]),
+                      "gain": float(data.get("gain", 1.0))}     # (not in a 2.13 file)
             for key, v in values.items():
                 lo, hi = self.LIMITS[key]
                 if not lo <= v <= hi:
@@ -423,4 +497,46 @@ class Tuner:
             return
         f, u = self.f, self.f.unit
         f.offset, f.side, f.pair, f.hold = values["offset"], values["side"] * u, values["pair"] * u, values["hold"]
+        f.gain = values["gain"]
         log.info("Two cameras: using the settings learned before: %s", f.settings())
+
+
+DISAGREE = 0.08     # the two cameras a twelfth of the floor apart on the same people (diagnostics uses it too)
+
+
+class Drift:
+    """The two cameras keep putting the same people in different places, or the NoIR's legs stop
+    lining up with anyone: something moved. The AI Camera is checked first (its alignment check,
+    the next time the floor is clear), since it can put itself right; if it's fine, the NoIR is
+    the one that moved, and its map is learned again. At most one repair every half hour."""
+    WINDOWS = 3         # metrics windows in a row
+    REST = 1800.0       # s between repairs
+
+    def __init__(self):
+        self.bad = 0
+        self.checking = False
+        self.next_ok = -math.inf
+
+    def window(self, health, now):
+        """A metrics window's fusion health: "check" when it's time to check the AI Camera."""
+        pairs = health.get("pairs", 0) if isinstance(health.get("pairs"), int) else 0
+        lone, unmatched = health.get("lone", 0), health.get("unmatched", 0)
+        apart = pairs >= 10 and (health.get("side_med") or 0) > DISAGREE
+        missing = isinstance(lone, int) and isinstance(unmatched, int) and lone >= 30 and unmatched > 0.6 * lone
+        if apart or missing:
+            self.bad += 1
+        elif pairs >= 10:
+            self.bad = 0
+        if not self.checking and self.bad >= self.WINDOWS and now >= self.next_ok:
+            self.checking = True
+            return "check"
+        return None
+
+    def checked(self, result, now):
+        """The alignment check's result: "relearn" when the AI Camera was fine (the NoIR moved)."""
+        if not self.checking or result.get("aborted"):
+            return None
+        self.checking, self.bad, self.next_ok = False, 0, now + self.REST
+        if result.get("moved"):
+            return None             # (the AI Camera had moved: realigned, so they agree again)
+        return "relearn" if result.get("ok") else None

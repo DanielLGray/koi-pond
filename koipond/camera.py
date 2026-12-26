@@ -26,6 +26,7 @@ CAM_SIZE = (640, 480)
 ROOM_LABELS = ["kid", "adult", "hand", "foot", "toy"]
 KID, ADULT, HAND, FOOT, TOY = range(101, 106)
 BODY = (0, -1, KID, ADULT)  # stock person, motion blob, or a reviewed model's kid or adult
+PEOPLE = (0, KID, ADULT)    # (the AI Camera's people: what the NoIR referees)
 # Class ids for the stock MobileNet-SSD model (COCO, 91-id layout) if the model has no labels.
 COCO_IDS = {"person": 0, "bicycle": 1, "car": 2, "bird": 15, "cat": 16, "dog": 17, "horse": 18,
             "sports ball": 36, "frisbee": 33, "teddy bear": 87}
@@ -328,6 +329,7 @@ class Chooser:
         self.wanted = wanted
         self.pw, self.ph = pond_size
         self.thr = float(cfg["threshold"])
+        self.person_thr = self.thr      # (people only: tuned by the pond with the NoIR's help, referee.py)
         self.keep_thr = float(cfg.get("keep_threshold", self.thr))
         self.fixtures = Fixtures(wanted, keep=BODY) if use_ai and cfg.get("ignore_fixtures", True) else None
         self.keeper = (Keep(self.keep_thr, 0.15 * self.ph, people=(0, KID, ADULT))
@@ -340,8 +342,8 @@ class Chooser:
         fx, kp, pw, ph = self.fixtures, self.keeper, self.pw, self.ph
         fixed = fx.update([(d[0], d[1], d[6], d[7], d[3], d[4]) for d in raw], now) if fx else set()
         inside = [-0.15 * pw < x < 1.15 * pw and -0.15 * ph < y < 1.15 * ph for x, y, _ in where]
-        sure = [usable(d[3], d[4], self.thr, self.wanted) and i not in fixed and inside[i]
-                for i, d in enumerate(raw)]
+        sure = [usable(d[3], d[4], self.person_thr if d[3] in PEOPLE else self.thr, self.wanted)
+                and i not in fixed and inside[i] for i, d in enumerate(raw)]
         kept = set()
         if kp is not None:
             weak = [(i, where[i][0], where[i][1], d[3], d[4]) for i, d in enumerate(raw)
@@ -451,7 +453,8 @@ class CheckLink:
     hom      a new camera->pond mapping for the camera to use: [seq, 9 numbers]. seq is odd while
              the app writes, even when done (a seqlock: the camera never takes half a write)
     lag      1 = send a small picture of every frame, with when it was taken: the check times how
-             long the projector takes to show something (aligncheck.py)"""
+             long the projector takes to show something (aligncheck.py)
+    person   the threshold for people the NoIR worked out (referee.py), 0 = the config's"""
 
     def __init__(self, ctx=None):
         if ctx is None:
@@ -460,6 +463,7 @@ class CheckLink:
         self.lock = ctx.RawValue("b", 0)
         self.lag = ctx.RawValue("b", 0)
         self.hom = ctx.RawArray("d", 10)
+        self.person = ctx.RawValue("d", 0.0)     # a tuned threshold for people (referee.py); 0 = the config's
 
     # the app's side
     def request(self):
@@ -471,6 +475,10 @@ class CheckLink:
 
     def time_frames(self, on):
         self.lag.value = 1 if on else 0
+
+    def set_person_threshold(self, value):
+        """The pond's tuned threshold for people (0: back to the config's)."""
+        self.person.value = float(value or 0.0)
 
     def send_homography(self, H):
         flat = [float(v) for row in H for v in row]
@@ -888,6 +896,12 @@ class CameraWorker(threading.Thread):
             counters["inferences"] += 1
 
             pts, logged, used = [], [], []
+            tuned = check.person.value
+            want = tuned if 0.05 <= tuned <= 0.99 else chooser.thr
+            if want != chooser.person_thr:
+                log.info("Camera: people count from a score of %.2f (%s)", want,
+                         "tuned with the NoIR" if want != chooser.thr else "the config's")
+                chooser.person_thr = want
             where = [self.locator.measure(d[0], d[1], d[6], d[7], d[3]) for d in raw]
             sure, keeping, fixed = chooser.choose(raw, where, now)
             for f in chooser.learned():
@@ -910,7 +924,15 @@ class CameraWorker(threading.Thread):
             chooser.counted(used, now)
             counters["points"] += len(pts)
             self.shared.confidence = max((d["s"] for d in logged if d["use"]), default=None) if use_ai else None
-            self.shared.publish(pts, kind, captured)
+            # (everyone at any score, counted or not, on the picture and not on a fixture: the pond
+            # checks which scores the NoIR agrees are people - referee.py)
+            cands = sorted(((round(where[i][0], 1), round(where[i][1], 1), d[3], round(d[4], 3))
+                            for i, d in enumerate(raw) if use_ai and i not in fixed
+                            and -0.15 * pw < where[i][0] < 1.15 * pw and -0.15 * ph < where[i][1] < 1.15 * ph),
+                           key=lambda c: -c[3])[:12]
+            lux = (md or {}).get("Lux") if use_ai else None
+            self.shared.publish(pts, kind, captured, cands,
+                                lux if isinstance(lux, (int, float)) and not isinstance(lux, bool) and lux == lux else None)
 
             # (with nobody really there, only weak guesses: at most one record a second, and never
             # more than the 12 best boxes - an empty room would otherwise fill the card with them)
@@ -1004,8 +1026,9 @@ class _ToParent:
             self.broken = True  # the app has gone
 
     # SharedDetections
-    def publish(self, points, kind, captured=None):
-        self._put(("publish", points, kind, dict(self.counters), getattr(self, "confidence", None), captured))
+    def publish(self, points, kind, captured=None, candidates=None, lux=None):
+        self._put(("publish", points, kind, dict(self.counters), getattr(self, "confidence", None), captured,
+                   candidates, lux))
 
     def frames_only(self):
         """Frames are arriving but no results (an AI Camera whose network has stopped)."""
@@ -1243,10 +1266,10 @@ class CameraProcess:
     def _handle(self, msg):
         kind = msg[0]
         if kind == "publish":
-            _, pts, k, counters, self.shared.confidence, captured = (*msg, None, None)[:6]
+            _, pts, k, counters, self.shared.confidence, captured, cands, lux = (*msg, None, None, None, None)[:8]
             self.last_result, self.had_result = time.monotonic(), True
             self.frames_seen = self.frames_at_result = counters.get("frames", 0)
-            self.shared.publish(pts, k, captured)
+            self.shared.publish(pts, k, captured, cands, lux)
             for key, v in counters.items():
                 self.shared.counters[key] = self._base.get(key, 0) + v
         elif kind == "frames":

@@ -147,3 +147,19 @@ def test_the_two_cameras_settings_and_a_clock_that_is_off():
     assert diag.summarize([("metrics", odd)])["fusion_settings"] == {}
     tuned_events = diag.summarize([("events", {"type": "fusion_tuned", "offset_ms": 40})])
     assert tuned_events["events"] == {"fusion_tuned": 1}
+
+
+def test_what_the_two_cameras_learned_by_themselves():
+    window = {"type": "metrics", "fusion": {
+        "pairs": 3, "tuned": {"offset_ms": 40, "side": 0.07, "pair": 0.05, "hold_s": 4.0, "gain": 0.8},
+        "referee": {"bright": 0.38, "dim": 0.32, "legs": {"bright": 300}},
+        "maps": {"noir": {"map": "pond", "how": "walk", "pairs": 40},
+                 "low-brio": {"map": "learning", "how": "people", "pairs": 12}}}}
+    result = diag.summarize([("metrics", window), ("events", {"type": "low_camera_relearn", "why": "x"}),
+                             ("events", {"type": "walk", "what": "end"})])
+    assert result["fusion_settings"]["gain"] == 0.8
+    assert result["camera_thresholds"] == {"bright": 0.38, "dim": 0.32}
+    assert result["low_camera_maps"] == {"from_people": 1, "from_walk": 1, "learning": 1, "pond": 1}
+    assert result["events"]["low_camera_relearn"] == 1 and result["events"]["walk"] == 1
+    assert any("koi-pond walk" in c for c in result["suggested_checks"])
+    assert "low-brio" not in json.dumps(result) and "noir\"" not in json.dumps(result)

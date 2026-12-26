@@ -200,7 +200,8 @@ smoothing = 0.55       # higher gives new observations more weight, up to 1
 lead_ms = 25           # bounded motion prediction for hands and feet, 0 disables it
 enabled = false  # loopback sensor events (see docs/ROOM.md)
 fuse = true      # a low NoIR or Brio and the AI Camera together: exact directions, touches under the foot
-tune = true      # learn the two cameras' timing, match width, leg spacing and hold time as it plays
+tune = true      # learn as it plays: the two cameras' timing, match width, leg spacing, hold time and
+                 # prediction; the NoIR's own map; the AI Camera's threshold for people (koi-pond walk: at once)
 
 # Radar, light sensor and smart plug: see "Radar, light sensor and smart plug" in docs/ROOM.md.
 # `koi-pond devices --watch` shows what each one says.

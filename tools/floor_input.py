@@ -289,6 +289,20 @@ def noise_width(mask, row):
     return max([0] + [int(b-a) for a, b in edges.reshape(-1, 2)])
 
 
+def contact_rows(mask, row, runs, toward):
+    """Where each leg on the strip meets the floor, as a picture row: following its columns from
+    the strip towards the camera (down the picture, the right way up) until the floor shows again
+    for three rows running. -1 when the leg goes off the edge of the picture (too near to tell)."""
+    h = mask.shape[0]
+    rows = np.arange(row, h) if toward > 0 else np.arange(row, -1, -1)
+    out = []
+    for a, b in runs:
+        filled = mask[rows, a:b].mean(axis=1) >= 0.3
+        clear = np.flatnonzero(~filled[:-2] & ~filled[1:-1] & ~filled[2:]) if len(filled) > 2 else []
+        out.append(int(rows[max(0, clear[0] - 1)]) if len(clear) else -1)
+    return out
+
+
 def toward_camera(transform, row):
     """Which way along the picture's columns the floor gets nearer the camera: +1 down the
     picture (a camera the right way up), -1 up it. Nearer floor looks bigger: a pixel covers less."""
@@ -330,8 +344,15 @@ def run():
             corners_web(cap, args.aspect, args.map)
         print(f"Saved {args.map}. Run again without --setup.", file=sys.stderr)
         return
-    transform = np.load(args.map)
-    map_id = hashlib.sha256(transform.tobytes()).hexdigest()[:16]
+    if Path(args.map).is_file():
+        transform = np.load(args.map)
+        map_id = hashlib.sha256(transform.tobytes()).hexdigest()[:16]
+    else:
+        # No corners tapped: the pond learns where the floor is from what its AI Camera sees
+        # (koipond/noirmap.py), from the raw picture positions below
+        transform, map_id = None, "auto"
+        print(f"No {args.map}: the pond will learn where the floor is from its AI Camera "
+              "(a grown-up walking about, or koi-pond walk). --setup taps the corners instead.", file=sys.stderr)
     if args.pose:
         import mediapipe as mp
         pose = mp.tasks.vision.PoseLandmarker.create_from_options(
@@ -351,6 +372,7 @@ def run():
     relearning = False
     drift = False
     toward = None
+    view_sent = -1e9
     while True:
         frame = read_frame(cap)
         stamp = time.time()
@@ -364,7 +386,8 @@ def run():
             mask = cv2.medianBlur(bg.apply(gray), 3) == 255
 
         def send(kind, points, **extra):
-            mapped = cv2.perspectiveTransform(np.float32([points]), transform)[0].tolist() if points else []
+            mapped = (cv2.perspectiveTransform(np.float32([points]), transform)[0].tolist()
+                      if points and transform is not None else [])
             emit(dict(kind=kind, src=src, map_id=map_id, time=stamp, points=mapped, light=light,
                       drift=bool(drift), throttled=throttled, **extra))
 
@@ -427,12 +450,28 @@ def run():
                 touches, active = strip_contacts(mask, row, active, min_width)
                 legs = [] if active is before else active      # (a flash of light: nobody to place)
             if toward is None:
-                toward = toward_camera(transform, row)
-            # Every leg on the strip as a line of sight, and each new touch's own: the pond puts
-            # the AI Camera's people on them (koipond/fusion.py)
-            leg_sights = sights(transform, [(a + b - 1) / 2 for a, b in legs[:6]], row, toward)
-            touch_sights = sights(transform, [x for x, _ in touches], row, toward)
-            send("touch", touches, near=[q for _, q in touch_sights], legs=[[p, q] for p, q in leg_sights])
+                toward = (toward_camera(transform, row) if transform is not None
+                          else -1 if args.upside_down else 1)
+            # The raw picture positions, always: each leg's column and the row where its foot meets
+            # the floor, so the pond can learn (or check) where the floor is by itself (noirmap.py)
+            legs = legs[:6]
+            cam = {"row": round(row / h, 4), "to": toward,
+                   "legs": [[round((a + b - 1) / 2 / w, 4), round(r / h, 4) if r >= 0 else -1]
+                            for (a, b), r in zip(legs, contact_rows(mask, row, legs, toward))],
+                   "touch": [round(x / w, 4) for x, _ in touches]}
+            if transform is None:
+                send("touch", [], cam=cam)
+            else:
+                # Every leg on the strip as a line of sight, and each new touch's own: the pond puts
+                # the AI Camera's people on them (koipond/fusion.py)
+                leg_sights = sights(transform, [(a + b - 1) / 2 for a, b in legs], row, toward)
+                touch_sights = sights(transform, [x for x, _ in touches], row, toward)
+                extra = {}
+                if stamp - view_sent >= 2.0:      # (the edges of what it sees, now and then)
+                    view_sent = stamp
+                    extra["view"] = [[p, q] for p, q in sights(transform, [0, w - 1], row, toward)]
+                send("touch", touches, near=[q for _, q in touch_sights], legs=[[p, q] for p, q in leg_sights],
+                     cam=cam, **extra)
             if args.capture and touches and saved < 100:
                 # Preserve coarse shape and contact pixels without retaining the image.
                 binary = mask.astype(np.uint8)*255
@@ -477,7 +516,10 @@ if __name__ == "__main__":
                         help="the touch strip's height in the picture (0..1); 0 = no touch strip (pose only)")
     parser.add_argument("--touch-width", type=int, default=0, choices=range(0, 65), metavar="PIXELS",
                         help="minimum contact width, 1-64 pixels, 0 learns noise on an empty floor at start")
-    parser.add_argument("--map", default="floor.npy")
+    parser.add_argument("--map", default="floor.npy",
+                        help="its floor map from --setup; without one the pond learns it from its AI Camera")
+    parser.add_argument("--upside-down", action="store_true",
+                        help="a camera mounted upside down, with no map yet (one from --setup knows)")
     parser.add_argument("--setup", action="store_true", help="tap the floor test's four corners")
     parser.add_argument("--web", action="store_true", help="set up from a phone even if there's a screen")
     parser.add_argument("--aspect", type=aspect_ratio, default=16 / 9, help="the projection's shape (default 16:9)")

@@ -12,7 +12,8 @@ from pathlib import Path
 from . import __version__, stats
 
 EVENTS = ("camera_stall", "camera_process_exit", "no_display", "previous_session_unclean", "camera_moved",
-          "keystone", "lidar_mapped", "calm_mode", "fusion_tuned")
+          "keystone", "lidar_mapped", "calm_mode", "fusion_tuned", "fusion_drift", "low_camera_relearn",
+          "low_camera_mapped", "camera_tuned", "walk")
 ALIGN = ("align_ok", "align_realigned", "align_failed", "align_stopped")   # aligncheck.py's checks
 SENSORS = ("touch", "hand", "foot", "shake", "noir")
 DISAGREE = 0.08   # the two cameras a twelfth of the floor apart on the same people, in a window
@@ -37,6 +38,8 @@ def summarize(records):
     stall_days = Counter()      # (are the camera's stalls every day, or one bad night?)
     totals = Counter()          # (the low camera and the AI Camera together, summed over the windows)
     fusion_settings = {}        # (and the settings they were using last)
+    camera_thresholds = {}      # (the NoIR's tuned thresholds for people, last)
+    low_camera_maps = Counter()       # (the low cameras' own maps, last)
     exit_codes = Counter()      # (how camera processes ended: -15 stopped, -9 killed, "not stopped"...)
     windows = active = 0
     mapping = None
@@ -162,11 +165,23 @@ def summarize(records):
                 totals["fusion_" + field] += fusion[field]
         tuned = table(fusion.get("tuned"))
         if tuned:       # (the settings the two cameras were using: the last window's win)
-            settings = {k: tuned[k] for k, top in (("side", 1), ("pair", 1), ("hold_s", 60))
+            settings = {k: tuned[k] for k, top in (("side", 1), ("pair", 1), ("hold_s", 60), ("gain", 2))
                         if number(tuned.get(k), top)}
             if type(tuned.get("offset_ms")) is int and -1000 <= tuned["offset_ms"] <= 1000:
                 settings["offset_ms"] = tuned["offset_ms"]
             fusion_settings = settings
+        ref = table(fusion.get("referee"))
+        if ref:         # (the AI Camera's threshold for people, as the NoIR tuned it)
+            camera_thresholds = {k: ref[k] for k in ("bright", "dim") if number(ref.get(k), 1)}
+        maps = table(fusion.get("maps"))
+        if maps:        # (each low camera's own map: what it is, never which camera)
+            low_camera_maps = Counter()
+            for info in maps.values():
+                info = table(info)
+                if info.get("map") in ("pond", "learning"):
+                    low_camera_maps[info["map"]] += 1
+                if info.get("how") in ("walk", "people"):
+                    low_camera_maps["from_" + info["how"]] += 1
         if not number(row.get("frames")) or not row["frames"]:
             continue
         active += 1
@@ -222,6 +237,9 @@ def summarize(records):
         checks.append(f"The low floor camera's Pi seems about {abs(fusion_settings['offset_ms'])} ms "
                       f"{'ahead of' if fusion_settings['offset_ms'] > 0 else 'behind'} the pond's clock: "
                       "check both are synced (timedatectl).")
+    if flags["low_camera_relearn"]:
+        checks.append("The NoIR moved (it stopped lining up with the AI Camera), so it's learning where the "
+                      "floor is again. Check its mount, then run koi-pond walk to set it up straight away.")
     if flags["fusion_disagree"] >= 3:
         checks.append("The AI Camera and the low floor camera put people in different places. Recalibrate "
                       "(koi-pond calibrate), then set the low camera's map up again (--setup).")
@@ -246,6 +264,8 @@ def summarize(records):
                 camera_exits_by_code=dict(sorted(exit_codes.items())),
                 fusion=dict(sorted(totals.items())),
                 fusion_settings=fusion_settings,
+                camera_thresholds=camera_thresholds,
+                low_camera_maps=dict(sorted(low_camera_maps.items())),
                 suggested_checks=checks)
 
 

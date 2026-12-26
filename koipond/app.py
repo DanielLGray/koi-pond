@@ -527,7 +527,8 @@ def run(args):
     display = None
     console = None
     weather = None
-    sound = sensors = fusion = None
+    sound = sensors = fusion = drift = None
+    walk = walk_lesson = None
     radar = light = plug = lidar = None
     phone = voc = None
     started = False
@@ -642,10 +643,14 @@ def run(args):
                     sensors.set_keystone(ks)
                     sensors.smoothing = cfg["sensors"]["smoothing"]
                     sensors.lead = cfg["sensors"]["lead_ms"]/1000
+                    from .noirmap import NoirMaps
+                    sensors.noir_maps = NoirMaps(size, state)     # (its own map for each low camera)
+                    sensors.noir_maps.use_keystone(ks)
                     if cfg["sensors"]["fuse"]:
-                        from .fusion import Fusion
+                        from .fusion import Drift, Fusion
                         # (the low camera's legs and the AI Camera's people; its settings learned)
                         fusion = Fusion(size, state / "fusion.json", tune=cfg["sensors"]["tune"])
+                        drift = Drift()
                 except OSError as exc:
                     log.warning("Optional sensors unavailable: %s", exc)
         # Radar and light sensor: each in its own thread, so a missing or slow one never
@@ -692,6 +697,11 @@ def run(args):
             wcc = dict(cc, photometric_compensation=bool(dc.get("photometric_compensation")))
             worker = kind(wcc, mapper, shared, cfg["debug"]["log_detections"], dlog=dlog, dcfg=lc)
             worker.start()
+        # The NoIR referees the AI Camera's threshold for people, for this room and its light (referee.py)
+        referee = sent_threshold = None
+        if fusion is not None and cfg["sensors"]["tune"] and worker is not None and cc["detector"] == "ai":
+            from .referee import Referee
+            referee = Referee(float(cc["threshold"]), state / "referee.json")
         # Checking, when the floor is empty, that camera and picture still line up (aligncheck.py)
         align = None
         if worker is not None and cfg["align"]["enabled"]:
@@ -797,6 +807,8 @@ def run(args):
                 worker.check.send_homography(mapper.H)
             if sensors is not None:
                 sensors.set_keystone(ks)
+                if sensors.noir_maps is not None:
+                    sensors.noir_maps.reshape(M)
             if radar is not None and cfg["radar"]["floor"]:
                 radar.use_keystone(ks)
             if lidar is not None:
@@ -840,6 +852,80 @@ def run(args):
         def set_calm(what, why):
             calm.set(what)
             dlog.event("calm", what=what, reason=why)
+
+        def start_walk(why):
+            nonlocal walk, walk_lesson
+            if worker is None or not mapper.calibrated:
+                inter.toast.show("The walk needs the AI Camera, set up (calibrated)", 5.0)
+                log.info("Walk asked for (%s), but the camera isn't running or calibrated", why)
+                return
+            if walk is not None:
+                return
+            from .walk import Walk
+            if align and align.active:
+                align.abort(time.monotonic(), "the setup walk")
+            walk = Walk(size, time.monotonic(), say=(voc.say if voc else None),
+                        noir_maps=sensors.noir_maps if sensors else None,
+                        offset_s=fusion.offset if fusion else 0.0)
+            walk_lesson = Lesson("adult", kinds.detector)
+            dlog.event("walk", what="start", why=why)
+            log.info("Setup walk started (%s)", why)
+
+        def stop_walk(why):
+            if walk is not None:
+                walk.done = "stopped"
+                finish_walk(None)
+                log.info("Setup walk stopped (%s)", why)
+
+        def finish_walk(now_):
+            """The walk's end: the NoIR's map from its stars, the tuner's settings now, a grown-up's
+            size; the report to walk.json, the log, the screen and the voice."""
+            nonlocal walk, walk_lesson
+            extra = {}
+            if walk.done == "finished":
+                if sensors is not None and sensors.noir_maps is not None and sensors.noir_maps.walk_pairs:
+                    extra["noir_map"] = sensors.noir_maps.finish_walk()
+                    if "mapped" in extra["noir_map"].values():
+                        dlog.event("low_camera_mapped", cameras=sum(v == "mapped" for v in extra["noir_map"].values()),
+                                   how="walk")
+                if fusion is not None and fusion.tuner and now_ is not None and fusion.tuner.step(now_, force=True):
+                    dlog.event("fusion_tuned", **fusion.settings())
+                if walk_lesson is not None:
+                    extra["grown_up"] = walk_lesson.finish(state, kinds.detector)
+                    kinds.reload()
+            if fusion is not None:
+                extra["fusion"] = fusion.settings()
+            if sensors is not None and sensors.noir_maps is not None:
+                sensors.noir_maps.walk_pairs = {}     # (a stopped walk's pairs aren't used)
+            rep = walk.report(extra)
+            rep["t"] = round(time.time())
+            try:
+                tmp = state / "walk.json.tmp"
+                tmp.write_text(json.dumps(rep, indent=1))
+                os.replace(tmp, state / "walk.json")
+            except OSError as e:
+                log.warning("Couldn't save the walk's report (%s)", e)
+            dlog.event("walk", what="end", result=rep["result"], stars=len(rep["stars"]),
+                       reached=sum(1 for st in rep["stars"] if st["reached"]),
+                       ai_seen=sum(1 for st in rep["stars"] if st["ai_seen"]), noir_stars=rep["noir_stars"],
+                       advice=len(rep["advice"]))
+            for line in rep["advice"]:
+                log.info("Walk: %s", line)
+            nothing = rep["advice"] == ["Both cameras saw you everywhere: nothing to change."]
+            if walk.done == "finished":
+                if voc:
+                    voc.say("All done, thank you! " + ("Both cameras saw you everywhere." if nothing else
+                                                     "There's something to check: koi pond walk shows what."))
+                inter.toast.show("Walk done: " + ("all good" if nothing else "see koi-pond walk"), 8.0)
+            walk = walk_lesson = None
+
+        def relearn_noir(why):
+            """The NoIR (or a low Brio) moved: learn where the floor is again (noirmap.py)."""
+            maps = getattr(sensors, "noir_maps", None) if sensors is not None else None
+            sources = maps.relearn() if maps is not None else []
+            dlog.event("low_camera_relearn", why=why, cameras=len(sources))
+            log.warning("The NoIR no longer lines up with the AI Camera (%s): learning where the floor is "
+                        "again from people it sees", why)
 
         def act(a):
             """Carry out one action from the keyboard, the mouse or the grown-up menu."""
@@ -1010,6 +1096,17 @@ def run(args):
                     pass
                 except OSError as e:
                     log.warning("Couldn't read the keystone request (%s)", e)
+                try:            # koi-pond walk: two minutes that set the cameras up together
+                    asked = (state / "walk-request").read_text().strip()
+                    (state / "walk-request").unlink()
+                    if asked == "stop":
+                        stop_walk("koi-pond walk stop")
+                    else:
+                        start_walk("koi-pond walk")
+                except FileNotFoundError:
+                    pass
+                except OSError as e:
+                    log.warning("Couldn't read the walk request (%s)", e)
                 what = people_mod.take_teach_request(state)
                 if what and worker is None:
                     inter.toast.show("Teaching kids and grown-ups needs the camera", 4.0)
@@ -1058,6 +1155,8 @@ def run(args):
                     pts = [p for p in pts if p[3] not in (103, 104)]
                     if lesson:
                         lesson.feed(pts)
+                    if walk is not None and walk_lesson is not None:
+                        walk_lesson.feed(pts)
                     if lidar and cfg["lidar"]["snap"]:
                         pts = lidar.snap(pts, 0.15 * min(size))     # (the lidar sees legs exactly)
                     mono_now = time.monotonic()
@@ -1071,6 +1170,21 @@ def run(args):
                         if fusion.tuner:
                             fusion.tuner.observe(at, pts, tracker.people, sensors.history(), wall,
                                                  tracker.match_dist)
+                        if referee is not None:
+                            from .noirmap import zone
+                            views = list(sensors.views.values())
+                            referee.observe(at, shared.candidates, shared.lux, rays, views, tracker.people,
+                                            fusion.side, fusion.past, tracker.match_dist, fusion.unit,
+                                            1.0 / max(1.0, float(cc["fps"])),
+                                            lambda x, y: any(zone(v, x, y, fusion.past) for v in views))
+                            want = referee.threshold(shared.lux)
+                            if want != sent_threshold:
+                                sent_threshold = want
+                                worker.check.set_person_threshold(0.0 if want == referee.base else want)
+                            changed = referee.step(now)
+                            if changed:
+                                dlog.event("camera_tuned", **changed)
+                                log.info("Camera: the NoIR says people count from %s", changed)
                         extra = fusion.support(tracker.people, pts, rays, now, tracker.match_dist)
                         pts = fusion.correct(pts, rays) + extra
                         if fusion.tuner and fusion.tuner.step(now):
@@ -1078,6 +1192,15 @@ def run(args):
                             log.info("Two cameras: settings now %s", fusion.settings())
                     lag.camera_result(mono_now)
                     people = tracker.update(pts, now, lag=max(0.0, mono_now - shared.captured))
+                    if fusion is not None and worker is not None and sensors.noir_maps is not None:
+                        # One child alone and one pair of legs: where the NoIR sees the floor
+                        made = sensors.noir_maps.learn(people, at + fusion.offset, BODY)
+                        if made:
+                            dlog.event("low_camera_mapped", cameras=len(made), how="people")
+                    if fusion is not None and fusion.tuner and worker is not None and predicting:
+                        # (where it'll draw them, to check against where the NoIR then sees their legs)
+                        fusion.tuner.predicted(at, people, lag.ahead(tracker.smoothing_lag(lag.interval)),
+                                               float(cfg["predict"]["max_ms"]) / 1000.0, tracker.still_speed)
                     if lidar and worker is not None:
                         # One person alone, walking about: teaches the lidar where the picture is
                         alone = [p for p in people if p.cls in BODY and p.seen == now]
@@ -1087,7 +1210,8 @@ def run(args):
                     people = tracker.expire(now)
                 if predicting:
                     people = tracker.predict(now, lag.ahead(tracker.smoothing_lag(lag.interval)),
-                                             float(cfg["predict"]["max_ms"]) / 1000.0)
+                                             float(cfg["predict"]["max_ms"]) / 1000.0,
+                                             gain=fusion.gain if fusion is not None else 1.0)
             kinds.classify(people)
             for p in tracker.departed:
                 visitors += 1
@@ -1103,6 +1227,11 @@ def run(args):
             for m in inter.keys.events:
                 dlog.event("mash", scene=scene.name, **m)
             inter.keys.events.clear()
+            if walk is not None and walk.step(time.monotonic(), dt, [p for p in people if p.cls != POINTER],
+                                              sensors.rays() if sensors else [], time.time(),
+                                              fusion.side if fusion else 0.1 * min(size),
+                                              fusion.past if fusion else 0.04 * min(size)):
+                finish_walk(now)
             if lesson:
                 if lesson.tick(dt):
                     res = lesson.finish(state, kinds.detector)  # the detector actually in use now
@@ -1197,6 +1326,8 @@ def run(args):
                     res = align.step(mono, on_floor)
                     if res:
                         dlog.event("align_check", scene=scene.name, **{k: v for k, v in res.items() if k != "H"})
+                        if fusion is not None and drift.checked(res, mono) == "relearn":
+                            relearn_noir("the AI Camera checked out fine")
                         if res.get("moved"):
                             align.apply(res["H"], "alignment check")
                             check.result = {"state": "realigned"}
@@ -1212,7 +1343,7 @@ def run(args):
                                         "picture. Press Tab, F1, End on the pond's keyboard to set up again.")
                 elif not check.active and not check.requested and align.due(
                         mono, on_floor, can_show and not inter.keys.admin.open and scenes.fade <= 0
-                        and scene.name != "test" and lesson is None and ks_edit is None):
+                        and scene.name != "test" and lesson is None and ks_edit is None and walk is None):
                     # (not over the floor test or a lesson: a grown-up is setting something up)
                     align.start(mono)
                 # Checks keep failing (they only run on an empty floor): tell the next person who
@@ -1279,6 +1410,11 @@ def run(args):
                             inter.toast.show("Checking the alignment once the floor is clear", 3.0)
                     elif what == "keystone":
                         keystone(arg)
+                    elif what == "walk":
+                        if arg == "stop":
+                            stop_walk("phone")
+                        else:
+                            start_walk("phone")
                 if mono - last_phone_status >= 1.0:
                     last_phone_status = mono
                     lastcheck = align.last if align else None
@@ -1358,6 +1494,8 @@ def run(args):
                     # last of all: nothing bright where someone's head is (red rings in the floor test)
                     glare.update(people)
                     glare.draw(display.canvas, show=scene.name == "test")
+            if walk is not None and not dark:
+                walk.draw(display.canvas, time.monotonic())    # (the stars, over the scene)
             if align and align.active and not dark:
                 align.draw(display.canvas)     # (black and one dot, over everything)
             t2 = time.perf_counter()
@@ -1451,13 +1589,29 @@ def run(args):
                 last_status = t_now
             if t_now - last_metrics >= metrics_every:
                 span = t_now - last_metrics
+                if fusion is not None:
+                    fusion_window = fusion.health()
+                    if sensors.noir_maps is not None and sensors.noir_maps.fits:
+                        fusion_window["maps"] = sensors.noir_maps.health()
+                    if referee is not None:
+                        fusion_window["referee"] = referee.health()
+                    if drift.window(fusion_window, mono) == "check":
+                        # The two cameras keep disagreeing: is it the AI Camera? (it can put itself
+                        # right) Else the NoIR moved: learn its map again
+                        dlog.event("fusion_drift", **{k: fusion_window.get(k) for k in ("pairs", "side_med", "lone", "unmatched")})
+                        if align and mapper.calibrated:
+                            log.info("The two cameras disagree: checking the AI Camera's alignment when the floor is clear")
+                            align.check_soon(20.0)
+                        else:
+                            drift.checked({"ok": True}, mono)
+                            relearn_noir("the cameras disagree")
                 cam = dict(shared.counters)
                 d_cam = {k: cam[k] - prev_cam.get(k, 0) for k in cam}
                 dlog.metric(
                     mapping_loaded=mapper.calibrated,
                     microphone_clips=sound.clips if sound else 0,
                     sensors=sensors.health() if sensors else {},
-                    **({"fusion": fusion.health()} if fusion is not None else {}),
+                    **({"fusion": fusion_window} if fusion is not None else {}),
                     window_s=round(span, 1), target_fps=fps, scene=scene.name,
                     **frames.summary(span), **window.summary(), visitors_total=visitors,
                     counters={k: v - prev_counters.get(k, 0) for k, v in scene.counters.items()},

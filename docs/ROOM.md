@@ -352,12 +352,17 @@ ssh-keygen -t ed25519 && ssh-copy-id pi@koipond.local
 ```
 
 The 3A+ takes the standard (wide, 15-pin) camera cable that comes with the camera, not the
-narrow Pi 5 one. With the floor test showing:
+narrow Pi 5 one. Start it sending to the pond:
 
 ```sh
-python3 floor_input.py --noir --map noir.npy --setup
 python3 floor_input.py --noir --map noir.npy --pipe | ssh pi@koipond.local 'cd /opt/koi-pond && python3 -m koipond.sensors'
 ```
+
+It doesn't need a map of its own: with no `noir.npy` it sends where it sees legs in its own picture,
+and the pond works out where the floor is from them (see "The NoIR maps itself" below). The
+quickest way is `koi-pond walk` on the pond Pi. To tap the corners instead, run the same command
+with `--setup` first, with the floor test showing (take an infrared-pass filter off for that: it
+hides the projection). A camera mounted upside down with no map needs `--upside-down`.
 
 The touch strip is the line at `--line` (default 0.9 of the way down the picture). Run
 `koi-pond scene test` and step across it. Look for a TOUCH ring under each foot. Two separated
@@ -397,11 +402,54 @@ at a time, inside fixed limits:
 | match width (`side`) | how far out sideways the AI Camera usually is | 3.5 times its usual (median) gap for one child on their own: wide enough to catch them, narrow enough not to grab the next child. Gaps that look like noise (a NoIR without its filter seeing the moving picture) never widen it |
 | leg spacing (`pair`) | how far apart one child's two legs look | from the same children, so two side by side aren't taken for one |
 | hold time (`hold_s`) | how long to keep someone the AI Camera has lost | from how long it takes to find them again; longer when holds keep running out with the legs still there |
+| prediction (`gain`) | how much of a straight-line guess to use for where a running child will be when the picture reaches the floor | tries 0 to 1.4 of it, checked against where the NoIR then sees their legs: about 1 for steady walking, less for toddlers who zig-zag (between 0.3 and 1.3) |
 
-It starts from the defaults (0 ms, 0.10, 0.07, 6 s), adjusts once a minute, and keeps what it
+It starts from the defaults (0 ms, 0.10, 0.07, 6 s, 1.0), adjusts once a minute, and keeps what it
 learned in `fusion.json` through restarts. `koi-pond diagnostics` shows the settings in use
 (`fusion_settings`), and suggests checking the clocks if the timing comes out at 150 ms or more.
-`koi-pond fusion relearn` forgets them and starts again: do that after moving the NoIR.
+
+**The NoIR maps itself.** The helper always sends where it sees each leg in its own picture: the
+column, and the row where the foot meets the floor. The pond pairs those with where the AI Camera
+puts someone on their own (one child, one pair of legs), or with the stars of `koi-pond walk`
+(exact), and works out the NoIR's map from them, the way the floor lidar does (`noir-<name>.json`).
+It's used when the helper has no map, when it came from a walk, or once the NoIR has moved. While a
+map is learned from people, new pairs keep checking it, and it starts again if they stop agreeing.
+
+**The NoIR referees the AI Camera's threshold.** Where it can see, the NoIR knows when someone is
+really there. Legs with nobody the AI Camera counted on them mean the threshold for people is too
+high. Someone the AI Camera counts in the NoIR's view with no legs there, or standing a while
+without the NoIR ever seeing their legs (a coat on a chair), means it's too low. Once a minute it
+moves the threshold for people one step (0.02) towards the one that gets most of both right,
+between 0.30 and 0.60, separately for bright and dim light (the camera's own light reading), and
+keeps it in `referee.json`. Pets and toys keep `camera.threshold`. Changing `camera.threshold` in
+the config starts it again from there.
+
+**It notices when something moved.** If the two cameras keep putting the same people in different
+places, or the NoIR's legs stop lining up with anyone for three metrics windows, the pond checks the
+AI Camera's alignment the next time the floor is clear (it can put itself right). If that's fine,
+it was the NoIR: its own map is learned again, used in place of the helper's from then on
+(`low_camera_relearn` in the log; `koi-pond walk` sets it straight away). At most once every half hour.
+
+`koi-pond fusion relearn` forgets all of it (the settings, the thresholds and the NoIR's own map)
+and starts again.
+
+### Set the cameras up with a walk
+
+`koi-pond walk` on the pond Pi (or "Set up the cameras" on the phone page) shows nine stars on the
+floor, one at a time, and a voice says where next. A grown-up walks to each and stands on it until
+it turns green: about two minutes. From that one walk:
+
+* the NoIR gets its map from exact positions (the stars), even with no map of its own;
+* the two cameras' tuner gets plenty of one person moving about alone (adjusted at the end);
+* the pond learns how big a grown-up looks (as `koi-pond teach adult` does);
+* the report says how far off the AI Camera put you at each star, any it couldn't see, which
+  stars the NoIR saw your legs at, and what to change: which way to turn a camera, or to
+  recalibrate.
+
+`koi-pond walk` waits for it and prints the report; `koi-pond walk last` prints it again (it's in
+`walk.json`), and `koi-pond walk stop` ends a walk early. A star nobody reaches in 25 seconds is
+skipped, and the walk stops if nobody is seen for a minute. Do one after mounting or moving either
+camera.
 
 Since the AI Camera now works out how far along each line of sight someone is, the NoIR's touch line
 can sit further out and cover more of the floor: try `--line 0.7` instead of 0.9. The lower the
