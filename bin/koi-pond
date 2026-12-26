@@ -6,6 +6,7 @@ APP=/opt/koi-pond
 SERVICE=koi-pond
 CONFIG=/etc/koi-pond/config.toml
 STATE=/var/lib/koi-pond
+RUN=/run/koi-pond
 
 usage() {
   cat <<EOF
@@ -62,7 +63,10 @@ Usage: koi-pond <command>
   config        edit $CONFIG, then restart
   doctor        check camera, display, packages and permissions
   update        pull the latest code, re-apply the setup, restart (and go back to the old
-                version if the new one doesn't start properly)
+                version if the new one doesn't start properly). update --overnight: what the
+                nightly timer runs when [update] overnight is on
+  checkup [now|relearn]   last night's checkup, and what the pond has learned by itself;
+                now: one of today so far; relearn: forget what's usual for the cameras
   uninstall     remove the service and code (--purge also removes config + calibration)
 EOF
 }
@@ -375,6 +379,125 @@ PY
   journalctl -u "$SERVICE" -n 8 --no-pager 2>/dev/null | sed 's/^/    /' || true
 }
 
+# The update itself: the new code, the setup re-applied, a restart, and the old version back if the
+# new one doesn't come up properly. Returns 0 if the new version is running. Sets $before / $after.
+do_update() {
+  exec 9<"$APP"
+  flock -n 9 || { echo "An update is already running." >&2; return 1; }
+  unit=/etc/systemd/system/koi-pond.service
+  backup="$APP/.git/koi-previous.service"
+  sudo cp -p "$unit" "$backup"
+  branch=$(sudo git -C "$APP" rev-parse --abbrev-ref HEAD)
+  origin=$(sudo git -C "$APP" remote get-url origin)
+  before=$(sudo git -C "$APP" rev-parse HEAD)
+  sudo git -C "$APP" tag -f koi-previous "$before" >/dev/null     # (keeps the old version's files)
+  sudo git -C "$APP" fetch -q --depth 1 origin "$branch"
+  sudo git -C "$APP" reset -q --hard FETCH_HEAD
+  after=$(sudo git -C "$APP" rev-parse HEAD)
+  if sudo env KOI_REPO="$origin" KOI_BRANCH="$branch" KOI_USER="$(svc_user)" KOI_UPDATE=1 \
+      KOI_INSTALL_REV="$after" KOI_NO_START=1 bash "$APP/install.sh" && start_revision "$after"; then
+    return 0
+  fi
+  echo "Update failed. Check 'koi-pond logs'." >&2
+  [ -z "${KOI_NO_ROLLBACK:-}" ] || return 1
+  sudo journalctl -u "$SERVICE" -n 30 --no-pager 2>/dev/null | sed 's/^/    /' || true
+  restore_revision "$before" || return 1
+  as_pond_user_mod koipond.alerts send update \
+    "An update didn't start properly, so the pond went back to the version before. It will try the next update as usual." \
+    >/dev/null 2>&1 || true
+  return 1
+}
+
+# Even an old installer can fetch the broken branch again. Restore the exact unit and checkout we
+# saved instead. The installed CLI symlink follows the checkout.
+restore_revision() {
+  echo "Restoring $1..."
+  if ! sudo git -C "$APP" reset -q --hard "$1" ||
+     ! sudo install -m 644 "$backup" "$unit" ||
+     ! sudo systemctl daemon-reload || ! start_revision "$1"; then
+    echo "Rollback to $1 could not be verified. Check 'koi-pond logs'." >&2
+    return 1
+  fi
+}
+
+# A minute of the running pond's numbers (camera, floor camera), for before and after an update:
+# the file's contents, or nothing if it didn't answer
+quick_check() {
+  sudo rm -f "$STATE/quickcheck.json"
+  write_state quickcheck-request "1"
+  nudge || return 0
+  for _ in $(seq 1 45); do
+    sleep 2
+    if [ -s "$STATE/quickcheck.json" ]; then cat "$STATE/quickcheck.json"; return 0; fi
+  done
+}
+
+# What the nightly timer runs (koi-pond-update.timer): with [update] overnight on, and something new,
+# and nobody playing, update; then compare a minute of the new version with a minute of the old one,
+# and go back if the camera or the floor camera got worse. The result goes in update-overnight.json
+# (the morning's checkup note mentions it).
+overnight_update() {
+  local on rest_now quick_before quick_after why
+  on=$(cd "$APP" && KOI_CONFIG="$CONFIG" python3 -c 'from koipond.config import load; print(load()["update"]["overnight"])' 2>/dev/null || true)
+  if [ "$on" != "True" ]; then echo "Overnight updates are off ([update] overnight in $CONFIG)."; return 0; fi
+  systemctl is-active --quiet "$SERVICE" || { echo "The pond isn't running: not updating it tonight."; return 0; }
+  branch=$(sudo git -C "$APP" rev-parse --abbrev-ref HEAD)
+  sudo git -C "$APP" fetch -q --depth 1 origin "$branch" || { echo "Couldn't reach the code online."; return 0; }
+  if [ "$(sudo git -C "$APP" rev-parse FETCH_HEAD)" = "$(sudo git -C "$APP" rev-parse HEAD)" ]; then
+    echo "Already up to date."; return 0
+  fi
+  rest_now=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("rest", ""))' "$RUN/live.json" 2>/dev/null || true)
+  case "$rest_now" in
+    night | resting | projector_off) ;;
+    *) echo "The pond is ${rest_now:-busy} (someone may be playing): not updating tonight."; return 0 ;;
+  esac
+  echo "Checking how the pond runs now (a minute)..."
+  quick_before=$(quick_check)
+  local from
+  from=$(sudo git -C "$APP" rev-parse --short HEAD)
+  if ! do_update; then
+    overnight_result false "$from" "" "the new version didn't start properly"
+    return 1
+  fi
+  echo "Checking how the new version runs (a minute)..."
+  quick_after=$(quick_check)
+  why=$(python3 - "$quick_before" "$quick_after" <<'PY'
+import json, sys
+try:
+    b, a = json.loads(sys.argv[1] or "{}"), json.loads(sys.argv[2] or "{}")
+except ValueError:
+    b, a = {}, {}
+why = []
+if b and a:
+    ok = ("ai", "motion")
+    if b.get("camera") in ok and a.get("camera") not in ok:
+        why.append("the camera stopped working")
+    for k, label in (("camera_fps", "the camera ran slower"), ("inference_hz", "the camera saw less often")):
+        if (b.get(k) or 0) >= 5 and (a.get(k) or 0) < 0.7 * b[k]:
+            why.append(f"{label} ({a.get(k) or 0:g} a second, before {b[k]:g})")
+    if (b.get("floor_cameras") or 0) > (a.get("floor_cameras") or 0):
+        why.append("the floor camera stopped sending")
+print("; ".join(why))
+PY
+  )
+  if [ -n "$why" ]; then
+    echo "The new version is worse: $why. Going back."
+    restore_revision "$before" || true
+    as_pond_user_mod koipond.alerts send update \
+      "An update overnight made things worse ($why), so the pond went back to the version before." \
+      >/dev/null 2>&1 || true
+    overnight_result false "$from" "" "$why"
+    return 1
+  fi
+  overnight_result true "$from" "$(sudo git -C "$APP" log -1 --format=%s | head -c 80)" ""
+}
+
+overnight_result() {
+  local data
+  data=$(python3 -c 'import json,sys,time; print(json.dumps({"t": round(time.time()), "kept": sys.argv[1] == "true", "from": sys.argv[2], "to": sys.argv[3], "why": sys.argv[4]}))' "$@")
+  write_state update-overnight.json "$data"
+}
+
 start_revision() {
   local revision=$1
   [ "$(sudo git -C "$APP" rev-parse HEAD)" = "$revision" ] || return 1
@@ -646,6 +769,7 @@ PY
   fusion)
     case "${1:-}" in
       relearn) sudo rm -f "$STATE/fusion.json" "$STATE/referee.json" "$STATE"/noir-*.json
+        sudo rm -rf "$STATE/learned"     # (or the nightly safety net could bring the old ones back)
         sudo systemctl try-restart "$SERVICE"
         echo "Forgotten: the two cameras' settings, the camera's tuned thresholds and the NoIR's own map."
         echo "It learns them again while children play (or run: koi-pond walk)." ;;
@@ -715,44 +839,41 @@ PY
     # kid-proofing too, and only runs apt if a package is missing. Then wait for the new version to
     # say it's running properly ($STATE/healthy, written after 30 s); if it doesn't, go back to
     # the version that was there before and say so (and tell a phone, with alerts set up).
-    exec 9<"$APP"
-    flock -n 9 || { echo "An update is already running." >&2; exit 1; }
-    unit=/etc/systemd/system/koi-pond.service
-    backup="$APP/.git/koi-previous.service"
-    sudo cp -p "$unit" "$backup"
-    branch=$(sudo git -C "$APP" rev-parse --abbrev-ref HEAD)
-    origin=$(sudo git -C "$APP" remote get-url origin)
-    before=$(sudo git -C "$APP" rev-parse HEAD)
-    sudo git -C "$APP" tag -f koi-previous "$before" >/dev/null     # (keeps the old version's files)
-    sudo git -C "$APP" fetch -q --depth 1 origin "$branch"
-    sudo git -C "$APP" reset -q --hard FETCH_HEAD
-    after=$(sudo git -C "$APP" rev-parse HEAD)
-    if sudo env KOI_REPO="$origin" KOI_BRANCH="$branch" KOI_USER="$(svc_user)" KOI_UPDATE=1 \
-        KOI_INSTALL_REV="$after" KOI_NO_START=1 bash "$APP/install.sh" && start_revision "$after"; then
-      exit 0
-    fi
-    echo "Update failed. Check 'koi-pond logs'." >&2
-    [ -z "${KOI_NO_ROLLBACK:-}" ] || exit 1
-    sudo journalctl -u "$SERVICE" -n 30 --no-pager 2>/dev/null | sed 's/^/    /' || true
-    # Even an old installer can fetch the broken branch again. Restore the exact unit and
-    # checkout we saved instead. The installed CLI symlink follows the checkout.
-    echo "Restoring $before..."
-    if ! sudo git -C "$APP" reset -q --hard "$before" ||
-       ! sudo install -m 644 "$backup" "$unit" ||
-       ! sudo systemctl daemon-reload || ! start_revision "$before"; then
-      echo "Rollback to $before could not be verified. Check 'koi-pond logs'." >&2
-      exit 1
-    fi
-    as_pond_user_mod koipond.alerts send update \
-      "An update didn't start properly, so the pond went back to the version before. It will try the next update as usual." \
-      >/dev/null 2>&1 || true
-    exit 1
+    if [ "${1:-}" = "--overnight" ]; then overnight_update; exit $?; fi
+    do_update; exit $?
+    ;;
+  checkup)
+    case "${1:-last}" in
+      last) as_pond_user_mod koipond.checkup; exit $? ;;
+      now)
+        systemctl is-active --quiet "$SERVICE" || { echo "The pond isn't running."; exit 1; }
+        before=$(stat -c %Y "$STATE/checkup-now.json" 2>/dev/null || echo 0)
+        write_state checkup-request "now"
+        nudge
+        for _ in $(seq 1 20); do
+          sleep 1
+          now=$(stat -c %Y "$STATE/checkup-now.json" 2>/dev/null || echo 0)
+          if [ "$now" -gt "$before" ]; then as_pond_user_mod koipond.checkup now; exit $?; fi
+        done
+        echo "The pond didn't answer (koi-pond logs shows why)."; exit 1 ;;
+      relearn)
+        if systemctl is-active --quiet "$SERVICE"; then
+          write_state care-relearn "1"; nudge
+        else
+          sudo rm -f "$STATE/lenses.json" "$STATE/care.json" "$STATE/checkup.json"
+        fi
+        echo "Forgotten what the cameras' pictures and the checkups usually look like, and which floor"
+        echo "cameras to expect: it learns them again over the next few days." ;;
+      *) echo "Usage: koi-pond checkup [now | relearn]"; exit 1 ;;
+    esac
     ;;
   uninstall)
     read -r -p "Remove Koi Pond from this Pi? [y/N] " ans </dev/tty
     [[ "$ans" =~ ^[Yy] ]] || exit 0
     sudo systemctl disable --now "$SERVICE" 2>/dev/null || true
-    sudo rm -f /etc/systemd/system/koi-pond.service /usr/local/bin/koi-pond
+    sudo systemctl disable --now koi-pond-update.timer 2>/dev/null || true
+    sudo rm -f /etc/systemd/system/koi-pond.service /usr/local/bin/koi-pond \
+      /etc/systemd/system/koi-pond-update.service /etc/systemd/system/koi-pond-update.timer
     # the kid-proofing
     sudo rm -f /etc/sysctl.d/90-koi-pond.conf /etc/systemd/system.conf.d/90-koi-pond.conf \
       /etc/systemd/logind.conf.d/90-koi-pond.conf

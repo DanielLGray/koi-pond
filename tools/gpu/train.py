@@ -38,11 +38,17 @@ NAMES[33], NAMES[87] = "frisbee", "teddy bear"
 SURE, UNSURE = 0.5, 0.25     # teacher confidence: a label / too unsure to call either way
 
 
-def build_dataset(pictures, cache, root, seed=1, require_people=False, prioritize=False):
+def build_dataset(pictures, cache, root, seed=1, require_people=False, prioritize=False, evidence=None):
     """images/{train,val} (links to the pictures) + labels/{train,val} in YOLO format.
     Validation = whole hours of pictures held back (neighbouring pictures look alike, so a random
     split would flatter the model). Pictures with a box the teacher isn't sure about are left out:
-    labelling them "nobody" would teach the model to ignore exactly the hard cases."""
+    labelling them "nobody" would teach the model to ignore exactly the hard cases.
+
+    evidence: {picture name: what the floor camera saw} (analyze.noir_evidence): pictures the pond
+    took when its floor camera caught the AI Camera out. Where the teacher agrees with the floor
+    camera, the picture is a hard example the model should learn (twice more, training side only);
+    where it doesn't, one of the two is wrong, and the picture is left out."""
+    evidence = evidence or {}
     root = Path(root)
     groups = defaultdict(list)
     seen = set()
@@ -61,12 +67,17 @@ def build_dataset(pictures, cache, root, seed=1, require_people=False, prioritiz
     counts = defaultdict(int)
     planned = []
     hard = []
+    noir_hard = []     # (the floor camera's proven cases: always used, twice more)
     for k in keys:
         split = "val" if k in val else "train"
         for e, p in groups[k]:
             boxes = cache[p.name]
             if any(UNSURE <= b[5] < SURE for b in boxes):
                 counts["left_out_unsure"] += 1
+                continue
+            proof = evidence.get(p.name)
+            if proof is not None and not analyze.noir_agrees(proof, boxes, SURE):
+                counts["left_out_floor_camera_disagrees"] += 1
                 continue
             lines = []
             for x1, y1, x2, y2, cls, conf in boxes:
@@ -80,7 +91,10 @@ def build_dataset(pictures, cache, root, seed=1, require_people=False, prioritiz
                     w, h = (x2 - x1) / analyze.CAM_W, (y2 - y1) / analyze.CAM_H
                     lines.append(f"{cls} {cx:.5f} {cy:.5f} {w:.5f} {h:.5f}")
             planned.append((split, p, lines))
-            if prioritize and split == "train":
+            if proof is not None and split == "train":
+                counts["floor_camera_examples"] += 1
+                noir_hard.append((p, lines))
+            elif prioritize and split == "train":
                 # Only oversample the training side. A teacher disagreement is not ground truth.
                 _, fp, fn = analyze.match(e["det"], boxes, 0, .4, SURE)
                 if fp or fn:
@@ -106,6 +120,10 @@ def build_dataset(pictures, cache, root, seed=1, require_people=False, prioritiz
     for p, lines in hard:
         (root / "images/train" / ("extra-" + p.name)).symlink_to(p.resolve())
         (root / "labels/train" / ("extra-" + p.stem + ".txt")).write_text("\n".join(lines))
+    for p, lines in noir_hard[:max(1, counts["train"] // 4)]:
+        for k in (1, 2):
+            (root / "images/train" / (f"noir{k}-" + p.name)).symlink_to(p.resolve())
+            (root / "labels/train" / (f"noir{k}-" + p.stem + ".txt")).write_text("\n".join(lines))
     yaml = root / "data.yaml"
     yaml.write_text("path: " + str(root.resolve()) + "\ntrain: images/train\nval: images/val\nnames:\n"
                     + "".join(f"  {i}: '{n}'\n" for i, n in enumerate(NAMES)))
@@ -173,13 +191,19 @@ def main(argv=None):
     root = output / "dataset"
     if (output / "pending-validation.json").exists():
         ap.error("This output has an unfinished comparison. Use --validate-only or choose a new --output.")
-    yaml, counts = build_dataset(pictures, cache, root, require_people=True, prioritize=a.prioritize)
+    # (pictures the floor camera proved the AI Camera wrong on: hard examples, checked against the teacher)
+    evidence = analyze.noir_evidence(events, pictures)
+    yaml, counts = build_dataset(pictures, cache, root, require_people=True, prioritize=a.prioritize,
+                                 evidence=evidence)
     if yaml is None:
         print("Need confident person labels in both training and validation. Collect more examples.")
         return 3
     print(f"Dataset: {counts.get('train', 0)} training pictures ({counts.get('train_people', 0)} people), "
           f"{counts.get('val', 0)} held back to check ({counts.get('val_people', 0)} people), "
-          f"{counts.get('left_out_unsure', 0)} left out (teacher unsure)")
+          f"{counts.get('left_out_unsure', 0)} left out (teacher unsure)"
+          + (f"; {counts.get('floor_camera_examples', 0)} hard examples from the floor camera, "
+             f"{counts.get('left_out_floor_camera_disagrees', 0)} left out (it and the teacher disagree)"
+             if evidence else ""))
 
     from ultralytics import YOLO
 

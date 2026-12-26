@@ -186,6 +186,19 @@ class Mapper:
             x, y = undistort(x, y, self.k1, self.cam_size)
         return apply(self.H, x, y)
 
+    def to_camera(self, x, y):
+        """A pond pixel back to the camera pixel that sees it (through the lens's bend)."""
+        ux, uy = apply(np.linalg.inv(np.asarray(self.H, dtype=np.float64)), x, y)
+        if not self.k1:
+            return ux, uy
+        cx, cy = self.cam_size[0] / 2.0, self.cam_size[1] / 2.0
+        f = _lens_f(self.cam_size)
+        px, py = ux, uy
+        for _ in range(8):          # (straightening moves a point by 1 + k1 r^2: undo it a step at a time)
+            s = 1.0 + self.k1 * ((px - cx) ** 2 + (py - cy) ** 2) / (f * f)
+            px, py = cx + (ux - cx) / s, cy + (uy - cy) / s
+        return float(px), float(py)
+
     def scale_at(self, x, y):
         ax, ay = self.to_pond(x, y)
         bx, by = self.to_pond(x + 10, y)

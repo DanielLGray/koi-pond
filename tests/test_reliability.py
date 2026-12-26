@@ -340,3 +340,13 @@ def test_adaptive_reduction_precedes_fps_change():
     for _ in range(2200):
         g.feed(16., 6.)
     assert g.fps == 60 and g.reduce_effects == 0
+
+
+def test_lens_samples_cross_from_the_camera_process():
+    sent = []
+    child = camera._ToParent(NS(send=sent.append))
+    child.set_lens(0.7, 31.0, 90.0)
+    shared = SharedDetections()
+    process = camera.CameraProcess(config.load("/nonexistent")["camera"], Mapper(SIZE, SIZE), shared)
+    process._handle(sent[0])
+    assert shared.take_lens() == [(0.7, 31.0, 90.0)] and shared.take_lens() == []

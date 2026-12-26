@@ -362,7 +362,8 @@ class Chooser:
         return self.fixtures.take_new() if self.fixtures else []
 
 
-SNAP_REASONS = {1: "request", 2: "visitor"}
+LENS_EVERY, LENS_FIRST = 60.0, 10.0   # s between lens samples (care.LensWatch), and before the first
+SNAP_REASONS = {1: "request", 2: "visitor", 3: "mistake"}   # (3: the floor camera caught it out: referee.py)
 
 
 class _EventFlag(threading.Event):
@@ -782,6 +783,8 @@ class CameraWorker(threading.Thread):
         # floor looks, every 2 s. The AI path has no picture otherwise, so it takes one for this.
         photo = bool(self.cfg.get("photometric_compensation"))
         last_photo, photo_level = -1e9, 1.0
+        # A lens sample now and then, with nobody in the picture (care.LensWatch: a smudge)
+        last_lens = time.monotonic() - LENS_EVERY + LENS_FIRST
         # the alignment check (aligncheck.py) and a camera that moves (ShiftWatch)
         check = self.check
         served = check.req.value
@@ -826,9 +829,10 @@ class CameraWorker(threading.Thread):
                 retry_at = now + 1.0
             want_photo = photo and now - last_photo >= 2.0 and not locked
             want_watch = watch is not None and watch.usable and now - watch.last >= watch.every and not locked
+            want_lens = now - last_lens >= LENS_EVERY and not locked
             gray = None
             if use_ai:
-                if want_img or want_photo or want_check or want_watch or want_lag:
+                if want_img or want_photo or want_check or want_watch or want_lag or want_lens:
                     md, gray = rig.metadata_and_gray()
                 else:
                     md = rig.metadata()
@@ -933,6 +937,18 @@ class CameraWorker(threading.Thread):
             lux = (md or {}).get("Lux") if use_ai else None
             self.shared.publish(pts, kind, captured, cands,
                                 lux if isinstance(lux, (int, float)) and not isinstance(lux, bool) and lux == lux else None)
+            if want_lens and gray is not None:
+                if pts:
+                    last_lens = now - LENS_EVERY + 5.0      # (someone's there: try again in 5 s)
+                else:
+                    last_lens = now
+                    send = getattr(self.shared, "set_lens", None)
+                    if send:
+                        try:
+                            from .care import lens_measure
+                            send(*lens_measure(gray))
+                        except (ValueError, TypeError):
+                            pass
 
             # (with nobody really there, only weak guesses: at most one record a second, and never
             # more than the 12 best boxes - an empty room would otherwise fill the card with them)
@@ -1039,6 +1055,9 @@ class _ToParent:
 
     def set_photometric(self, value):
         self._put(("photometric", float(value)))
+
+    def set_lens(self, detail, contrast, mean):
+        self._put(("lens", float(detail), float(contrast), float(mean)))
 
     # DataLog
     def event(self, rtype, **fields):
@@ -1281,6 +1300,8 @@ class CameraProcess:
             self.shared.set_status(msg[1])
         elif kind == "photometric":
             self.shared.set_photometric(msg[1])
+        elif kind == "lens":
+            self.shared.set_lens(msg[1], msg[2], msg[3])
         elif kind == "check":
             self.shared.check_frame(msg[1], msg[2])
         elif kind == "lag":

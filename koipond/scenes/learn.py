@@ -108,11 +108,17 @@ class Learn(Scene):
         self.rng.shuffle(spots)
         return spots
 
+    def count_now(self):
+        """How many to choose from: the config's, fewer for a child who keeps touching the wrong one
+        (play.py), more for one who never does (2 to 6)."""
+        return max(2, min(6, int(round(self.n / self.ease))))
+
     def new_round(self, now):
         self.topic_i = (self.topic_i + 1) % len(self.topics)
         topic = self.topics[self.topic_i]
-        items = self.rng.sample(self._items(topic), min(self.n, len(self._items(topic))))
-        cell = min(self.w / max(2, (self.n + 1) // 2 if self.n > 3 else self.n), self.h / (2 if self.n > 3 else 1))
+        n = self.count_now()
+        items = self.rng.sample(self._items(topic), min(n, len(self._items(topic))))
+        cell = min(self.w / max(2, (n + 1) // 2 if n > 3 else n), self.h / (2 if n > 3 else 1))
         r = 0.34 * cell
         palette = list(COLORS.values())
         self.targets = []
@@ -249,7 +255,7 @@ class Learn(Scene):
     def draw(self, surf):
         surf.fill((10, 16, 30))
         now = self.now
-        hint = self.answer is not None and now - self.round_start >= self.HINT_S
+        hint = self.answer is not None and now - self.round_start >= self.HINT_S / self.ease
         for i, t in enumerate(self.targets):
             if t.gone:
                 continue

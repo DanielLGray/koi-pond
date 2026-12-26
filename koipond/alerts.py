@@ -9,7 +9,11 @@ config's alerts.ntfy. The pond then sends a short note when:
   * the alignment check keeps failing: the camera can't find the picture any more
   * the pond keeps restarting (crashing)
   * the Pi is short of power or too hot (a weak power supply makes everything slow)
-  * an update didn't start properly and was rolled back (koi-pond update)
+  * an update didn't start properly and was rolled back (koi-pond update), or one overnight made
+    things worse and was undone
+  * the floor camera went quiet, or its picture is too dark (the infrared light), or its Pi is short
+    of power or has the wrong time; a camera lens looks smudged or covered (care.py)
+  * every morning, the night's checkup (checkup.py): quietly when all is well
 
 Each kind of note comes at most every alerts.every_minutes (6 hours by default), also across
 restarts. The notes hold fixed words only: no pictures, nothing about who was there.
@@ -35,7 +39,14 @@ TITLES = {
     "power": "Koi pond: power or heat problem",
     "update": "Koi pond: update rolled back",
     "test": "Koi pond: test",
+    "floor_quiet": "Koi pond: floor camera quiet",
+    "floor_dark": "Koi pond: floor camera can't see",
+    "floor_power": "Koi pond: floor camera's power",
+    "floor_clock": "Koi pond: floor camera's clock",
+    "lens": "Koi pond: a camera lens needs a wipe",
+    "morning": "Koi pond: last night's checkup",
 }
+PRIORITY = {"crash": "high", "update": "high"}
 
 
 class Alerts:
@@ -63,13 +74,14 @@ class Alerts:
         last = self._last().get(kind)
         return not isinstance(last, (int, float)) or not 0 <= now - last < self.every
 
-    def send(self, kind, text, now=None, wait=False):
-        """Send a note (in the background), unless this kind was sent too recently. True if sent."""
+    def send(self, kind, text, now=None, wait=False, priority=None):
+        """Send a note (in the background), unless this kind was sent too recently. True if sent.
+        priority: ntfy's ("low": no sound), else the kind's own."""
         if not self.on:
             return False
         now = time.time() if now is None else now
         with self._lock:
-            if kind != "test" and not self.due(kind, now):
+            if kind not in ("test", "morning") and not self.due(kind, now):    # (the checkup: once a day itself)
                 return False
             last = self._last()
             last[kind] = now
@@ -82,16 +94,16 @@ class Alerts:
                     pass
         self.sent.append((kind, text))
         log.info("Alert (%s): %s", kind, text)
-        t = threading.Thread(target=self._deliver, args=(kind, text), name="alert", daemon=True)
+        t = threading.Thread(target=self._deliver, args=(kind, text, priority), name="alert", daemon=True)
         t.start()
         if wait:
             t.join(15)
         return True
 
-    def _deliver(self, kind, text):
+    def _deliver(self, kind, text, priority=None):
         try:
             self._post(f"{self.server}/{self.topic}", text, TITLES.get(kind, "Koi pond"),
-                       "high" if kind in ("crash", "update") else "default")
+                       priority or PRIORITY.get(kind, "default"))
         except Exception as e:  # noqa: BLE001 - no internet: nothing to be done about it here
             log.warning("Couldn't send the alert (%s)", type(e).__name__)
 

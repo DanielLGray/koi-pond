@@ -265,3 +265,19 @@ port = 8780
 ntfy = ""             # your ntfy topic (keep it unguessable: it's the only key)
 server = "https://ntfy.sh"
 every_minutes = 360   # the same problem at most this often
+
+[care]
+# The pond looks after itself: it tells you (through [alerts]) when the floor camera goes quiet,
+# can't see (its infrared light), is short of power or has the wrong time, and when a lens looks
+# smudged or covered. Every night it checks how the day went against how it usually goes.
+checkup = "auto"      # when: auto (as night hours begin, else 21:00), a time like "21:30", or "off"
+morning = "always"    # a note in the morning: "always" (quietly when all is well), "problems", "off"
+
+[play]
+favorites = true      # after a long rest, wake up to the scene the kids play most
+adapt = true          # Stomp the moles, Find it! and Color pop get easier for a child who keeps
+                      # missing, and harder as they get better
+
+[update]
+overnight = false     # true: update by itself at night (03:30), and go back to the version before
+                      # if anything got worse

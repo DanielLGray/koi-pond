@@ -304,7 +304,8 @@ def test_the_body_classes_are_the_ones_fusion_moves():
 
 
 # ------------------------------------------------------------------ in the running pond
-def _run_pond(tmp_path, monkeypatch, *, seconds=5.0, late=0.0, pace=1.0, sway=0.05, conf=""):
+def _run_pond(tmp_path, monkeypatch, *, seconds=5.0, late=0.0, pace=1.0, sway=0.05, conf="", snap=None,
+              present=None, rest=""):
     """The whole loop for `seconds`: the AI Camera puts a walking child 30 px off sideways, the
     low camera sends their legs (showing the floor `late` seconds before each frame's stamp) and a
     stomp now and then. Returns (what reached the tracker, the stomps, metrics rows, events)."""
@@ -320,7 +321,7 @@ def _run_pond(tmp_path, monkeypatch, *, seconds=5.0, late=0.0, pace=1.0, sway=0.
     os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
     monkeypatch.setenv("STATE_DIRECTORY", str(tmp_path))
     path = tmp_path / "config.toml"
-    path.write_text('[rest]\nnight = ""\n[camera]\nprocess = false\n[sensors]\nenabled = true\n'
+    path.write_text('[rest]\nnight = ""\n' + rest + '[camera]\nprocess = false\n[sensors]\nenabled = true\n'
                     '[datalog]\nmetrics_seconds = 2\n[weather]\nenabled = false\n[learn]\nvoice = false\n'
                     '[align]\nenabled = false\n' + conf)
     dc = config.load(str(path))["display"]
@@ -343,7 +344,7 @@ def _run_pond(tmp_path, monkeypatch, *, seconds=5.0, late=0.0, pace=1.0, sway=0.
     class FakeWorker:
         def __init__(self, cc, mapper, shared, *a, **k):
             self.shared = shared
-            self.snapshot_request = types.SimpleNamespace(set=lambda *a: None, is_set=lambda: False)
+            self.snapshot_request = types.SimpleNamespace(set=snap or (lambda *a: None), is_set=lambda: False)
             self.halt = threading.Event()
             self.check = camera.CheckLink()
             shared.set_status("ai")
@@ -354,6 +355,11 @@ def _run_pond(tmp_path, monkeypatch, *, seconds=5.0, late=0.0, pace=1.0, sway=0.
                 x, y = truth(taken)
                 dx, dy = x - cam[0], y - cam[1]
                 n = math.hypot(dx, dy)
+                self.shared.counters["frames"] += 1
+                self.shared.counters["inferences"] += 1
+                if present is not None and not present(taken - t0):
+                    self.shared.publish([], "ai", taken)
+                    continue
                 self.shared.publish([(x - dy / n * 30, y + dx / n * 30, 20.0, 0, 0.3, 1.1)], "ai", taken)
 
         def start(self):
@@ -384,6 +390,9 @@ def _run_pond(tmp_path, monkeypatch, *, seconds=5.0, late=0.0, pace=1.0, sway=0.
             sent["last"] = now
             x, y = truth(real_time.monotonic() - late)
             legs = [los(x - 6, y), los(x + 6, y)]
+            if present is not None and not present(real_time.monotonic() - t0):
+                return json.dumps(dict(kind="touch", src="noir", time=now, map_id="", points=[], light=60,
+                                       legs=[])).encode()
             msg = dict(kind="touch", src="noir", time=now, map_id="", points=[], light=60,
                        legs=[[list(p), list(q)] for p, q in legs])
             if int(now * 2) % 3 == 0 and sent["stomps"] < 5:       # a stomp now and then

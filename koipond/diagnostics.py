@@ -13,14 +13,17 @@ from . import __version__, stats
 
 EVENTS = ("camera_stall", "camera_process_exit", "no_display", "previous_session_unclean", "camera_moved",
           "keystone", "lidar_mapped", "calm_mode", "fusion_tuned", "fusion_drift", "low_camera_relearn",
-          "low_camera_mapped", "camera_tuned", "walk")
+          "low_camera_mapped", "camera_tuned", "walk", "camera_mistake", "game_level", "favorite")
+# What the pond noticed looking after itself (care.py, checkup.py, safety.py): fixed names only
+CARE = ("lens_smudged", "lens_blocked", "floor_camera_quiet", "floor_camera_dark", "floor_camera_power",
+        "floor_camera_clock", "checkup_ok", "checkup_problems", "learned_rollback")
 ALIGN = ("align_ok", "align_realigned", "align_failed", "align_stopped")   # aligncheck.py's checks
 SENSORS = ("touch", "hand", "foot", "shake", "noir")
 DISAGREE = 0.08   # the two cameras a twelfth of the floor apart on the same people, in a window
 GPU_STAGES = ("pull", "analysis", "training", "cycle")
 GPU_STATES = ("waiting_for_labels", "waiting_for_dataset", "waiting_for_batch", "missing_environment",
               "retry_delayed", "waiting_for_analysis", "gpu_busy", "low_disk", "out_of_memory")
-REPORT_EVENTS = (*EVENTS, *ALIGN, "calibration_failed", "setup_failed", "alignment_check_failed", "clock_sync_unconfirmed",
+REPORT_EVENTS = (*EVENTS, *ALIGN, *CARE, "calibration_failed", "setup_failed", "alignment_check_failed", "clock_sync_unconfirmed",
                  "camera_network_stopped")
 
 
@@ -78,6 +81,16 @@ def summarize(records):
                       else "align_ok" if row.get("ok") is True else "align_failed"] += 1
             if kind == "session_start" and row.get("clock_synced") is False:
                 flags["clock_sync_unconfirmed"] += 1
+            if kind == "lens" and row.get("state") in ("smudged", "blocked"):
+                flags["lens_" + row["state"]] += 1
+            if kind == "floor_camera" and isinstance(row.get("problems"), list):
+                for p in row["problems"]:
+                    if p in ("floor_quiet", "floor_dark", "floor_power", "floor_clock"):
+                        flags["floor_camera_" + p[6:]] += 1
+            if kind == "checkup":
+                flags["checkup_ok" if row.get("ok") is True else "checkup_problems"] += 1
+                if row.get("rolled_back") is True:
+                    flags["learned_rollback"] += 1
             continue
         if stream != "metrics" or kind != "metrics":
             continue
@@ -243,6 +256,21 @@ def summarize(records):
     if flags["fusion_disagree"] >= 3:
         checks.append("The AI Camera and the low floor camera put people in different places. Recalibrate "
                       "(koi-pond calibrate), then set the low camera's map up again (--setup).")
+    if flags["lens_smudged"] or flags["lens_blocked"]:
+        checks.append("A camera lens looked smudged or covered: wipe both lenses gently with a soft cloth "
+                      "(koi-pond checkup says which).")
+    if flags["floor_camera_quiet"]:
+        checks.append("The floor camera went quiet: check its Pi's power and Wi-Fi, and its service there "
+                      "(systemctl --user status koi-noir).")
+    if flags["floor_camera_dark"]:
+        checks.append("The floor camera's picture was too dark to see feet: check the infrared light.")
+    if flags["floor_camera_power"]:
+        checks.append("The floor camera's Pi was short of power or too hot: give the infrared light its own supply.")
+    if flags["floor_camera_clock"]:
+        checks.append("The floor camera's Pi had the wrong time: connect it to the internet (timedatectl).")
+    if flags["learned_rollback"]:
+        checks.append("The learned settings were put back to an earlier day's after the cameras did worse: "
+                      "if it happens again, run koi-pond walk.")
     if flags["setup_failed"] or flags["calibration_failed"]:
         checks.append("Setup or calibration failed. Check focus, floor clearance and camera coverage.")
     if flags["alignment_check_failed"]:

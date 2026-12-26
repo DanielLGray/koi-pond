@@ -60,6 +60,7 @@ class Scene:
         self.audience = None   # "adult" / "kid" when the mode is forced (set by the app each frame)
         self.pointer = None    # (x, y) of the mouse while it's in use, else None
         self.toast = None      # (message, seconds) for the app to show, e.g. "Speed x1.3"
+        self.ease = 1.0        # games: how much easier than standard for the children playing (play.py)
 
     def count(self, key, n=1):
         self.counters[key] = self.counters.get(key, 0) + n

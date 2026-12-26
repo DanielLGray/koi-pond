@@ -259,6 +259,9 @@ koi-pond phone new-link  # a new secret: the old link stops working at once
 koi-pond phone off
 ```
 
+It also shows the last [nightly checkup](#looking-after-itself) and what the pond has learned by
+itself this week.
+
 The link has a long secret in it: anyone with the link on your Wi-Fi can use the page, nobody
 without it. Bookmark it, and don't share it outside the house. The page can't change settings,
 see the camera or run commands. It's plain HTTP on your local network only (port 8780,
@@ -268,13 +271,16 @@ see the camera or run commands. It's plain HTTP on your local network only (port
 
 The pond can send a short note to your phone when it needs a grown-up, through the free ntfy app
 (no account): the camera stopped or got stuck, the alignment check keeps failing, the pond keeps
-restarting, the Pi is short of power or too hot, or an update was rolled back.
+restarting, the Pi is short of power or too hot, or an update was rolled back; the floor camera
+went quiet, can't see, or its Pi has a power or clock problem; a lens looks smudged or covered; and
+each morning, the night's checkup ([Looking after itself](#looking-after-itself)).
 
 1. Install ntfy on your phone and subscribe to a topic name nobody would guess. `koi-pond alerts`
    suggests one.
 2. `koi-pond alerts <that-topic>`. It sends a test note.
 
-Each kind of note comes at most every 6 hours (`alerts.every_minutes`). The notes are fixed words:
+Each kind of note comes at most every 6 hours (`alerts.every_minutes`), and the checkup once a day,
+quietly (no sound) when all is well. The notes are fixed words:
 no pictures, nothing about who was there. The topic is the only key, so it's kept out of logs and
 `koi-pond report`. `koi-pond alerts off` stops them.
 
@@ -283,6 +289,89 @@ no pictures, nothing about who was there. The topic is the only key, so it's kep
 `koi-pond update` waits up to two minutes for the new version to come up properly. If it doesn't
 (it crashes at start, say), it goes back to the version that was there before, shows the last
 log lines, and sends an alert if they're set up. The next update tries again as usual.
+
+**Updates overnight.** With `overnight = true` under `[update]`, a timer runs `koi-pond update
+--overnight` at about 03:30. It does nothing unless there's a newer version and the pond is
+resting or dark (nobody playing). Then it asks the running pond for a minute of numbers (the
+camera's frame rate, how often it detects, whether the floor camera is sending), updates, asks the
+new version for the same, and goes back to the version before if the camera stopped, ran at under
+70% of the speed, or the floor camera stopped sending. It sends an alert when it goes back, and the
+morning's checkup note says what happened either way.
+
+## Looking after itself
+
+The pond keeps an eye on its own cameras, checks itself every night, and keeps what it learns by
+itself in check. With [alerts](#alerts-on-your-phone) set up, it tells your phone.
+
+**The floor camera** (koipond/care.py). The NoIR's helper sends its Pi's own health every few
+seconds: temperature, power and heat flags, whether its clock is synced, its frame rate, and now
+and then a lens sample. The pond tells you when:
+
+* it has gone quiet for 10 minutes while the pond is awake or resting (its Pi is off, unplugged,
+  or off the Wi-Fi). Not at night, so a floor camera on the projector's smart plug is fine. After
+  three days quiet it stops expecting it (or run `koi-pond checkup relearn` after taking it away);
+* its picture is too dark to see feet for five minutes: the infrared light is off or unplugged, or
+  something covers the camera. In a dark room it also compares with its own usual dark-room picture,
+  so a dying light shows up before it's black;
+* its Pi is short of power or too hot (an infrared light on the same power supply can do that);
+* its clock is wrong. A Pi with no clock battery starts from the last time it saved until it reaches
+  the internet; the pond drops anything over 0.4 s old, so it would lose every touch. The SSH relay
+  on the pond Pi now corrects a clock that's over 0.15 s out, line by line, but that Pi should still
+  get the time (`sudo timedatectl set-ntp true`).
+
+**Smudged or covered lenses.** Both cameras send a lens sample now and then with nobody in the
+picture: how much fine detail there is, and the contrast. Each is compared with that camera's own
+usual picture in the same conditions over two weeks (for the AI Camera: the scene, resting or not,
+dim or bright; for the NoIR: lit by its infrared light or by daylight). Fine detail down to under
+65% of usual is a smudge (or a projector out of focus, for the camera on the projector), contrast
+under 35% is something covering it. It needs a couple of days to learn what usual is.
+
+**The nightly checkup** (koipond/checkup.py). All day the pond notes how fast the AI Camera and the
+picture ran, whether the floor camera was heard from, how well the two cameras agreed, the Pi's heat
+and power, and restarts. The alignment check adds where its dots landed, how bright they looked in a
+dim room, and how late the projector showed them; an hour before the checkup, if none has run for
+six hours, it asks for one. As night hours begin (or at 21:00 without them; `[care] checkup`), it
+puts the day together:
+
+* things that are wrong whatever is usual: the camera can't find the picture, the picture or camera
+  keeps moving, the floor camera was quiet for hours, a smudged lens, power or heat, restarts;
+* things worse than usual, against the last week's checkups: the projector dimmer (a dusty lens, an
+  ageing lamp), slower to show the picture (it left its game mode), the AI Camera or the picture
+  running slower, the two cameras agreeing less.
+
+From 07:00, once night hours are over, a short note goes to your phone: quietly when all is well
+("All good last night: the picture lined up, the projector showed it 48 ms late, both cameras looked
+fine"), or with what to look at. `[care] morning = "problems"` sends only those; `"off"` none.
+`koi-pond checkup` shows the last one and what the pond has learned; `koi-pond checkup now` one of
+today so far. The phone page shows both too.
+
+**A safety net for what it learns** (koipond/safety.py). The two cameras' settings, the thresholds
+the NoIR tunes and the NoIR's own map change as children play. Every night, after the checkup, the
+day is scored by how well the two cameras agreed (the share of lone children the AI Camera saw whose
+legs the floor camera saw too, and how far apart they put them). If the settings changed that day
+and the score is clearly worse than the last three good days, they go back to the newest good day's
+copy, and the morning note says so. Only once: if it's still worse after that, something in the
+room changed, and the note suggests `koi-pond walk`. Two weeks of nightly copies are kept in
+`learned/`.
+
+**What the kids enjoy** (koipond/play.py). While a child is on the floor, each scene collects how
+long they were there and how much of that they were playing (moving about, or making the scene do
+something). Older time counts for less (it halves every two weeks). When the pond wakes for someone
+after resting 20 minutes or more, it changes to the most played scene if that's clearly more played
+than the one showing, unless a grown-up picked a scene in the last two hours (`[play] favorites`).
+A rotating playlist picks favourites more often.
+
+**Games at their level.** Stomp the moles, Find it! and Color pop keep a child's hits and misses.
+Every 12 tries, over 80% hits makes the game a step harder, under 45% a step easier (`[play]
+adapt`): moles stay up longer or shorter, fewer or more things to choose from (2 to 6), more or fewer
+bubbles of the colour asked for. Grown-ups get the games' own grown-up pace.
+
+**Its mistakes, for training.** When the floor camera catches the AI Camera out (legs it counted
+nobody on, or someone it counted where there are no legs), the pond counts it, and during a study
+with pictures (`koi-pond study --pictures`) keeps a picture now and then (at most one every 2 minutes,
+100 a day) with where the floor camera says the mistake was. On the PC, `train.py` checks each against
+the big detector: where they agree, it's a hard example the model learns twice over; where they
+don't, the picture is left out.
 
 ## Adult controls and play
 
@@ -466,8 +555,9 @@ Two things make the NoIR much more reliable:
   screwed to the baseboard, or under a heavy piece of furniture, and run a longer camera ribbon
   (1 m is common; test a long one before mounting) up to the Pi in a cord cover.
 
-The two Pis' clocks must agree to within a tenth of a second (they do by themselves when online):
-the pond pairs the NoIR's legs with the AI Camera picture taken at the same moment.
+The two Pis' clocks should agree (they do by themselves when online): the pond pairs the NoIR's legs
+with the AI Camera picture taken at the same moment. The tuner learns up to a quarter of a second
+of difference, and the SSH relay corrects more than that (see [Looking after itself](#looking-after-itself)).
 
 ### Keep optional cameras running
 

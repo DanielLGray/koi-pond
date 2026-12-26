@@ -1,5 +1,38 @@
 # Changelog
 
+## 2.15.0: it looks after itself
+
+* **The floor camera** (care.py): its helper sends its own Pi's health every 3 s (temperature, power
+  and heat flags, clock sync, frame rate, and a lens sample every 30 s with the strip clear). The pond
+  tells a phone when it goes quiet for 10 minutes while the pond is awake or resting, when its
+  picture is too dark to see feet for 5 minutes (the infrared light; also against its own usual
+  dark-room picture), when its Pi is short of power or too hot, and when its clock is wrong.
+* **Clocks put right**: the SSH relay corrects a floor camera's clock that's over 0.15 s out, line by
+  line (a Pi with no clock battery could otherwise lose every touch until it reaches the internet).
+* **Smudged or covered lenses** (care.LensWatch): both cameras' lens samples with nobody in the
+  picture, against each camera's own usual picture in the same conditions over two weeks.
+* **A nightly checkup** (checkup.py): the day's numbers (camera and picture speed, the floor camera,
+  the two cameras agreeing, dot checks, heat and power, restarts), what's wrong whatever the usual and
+  what's worse than the last week; a dot check is asked for first if none ran for six hours. From
+  07:00, a note to the phone: quietly when all is well (`[care] morning`). `koi-pond checkup`,
+  `checkup now`, `checkup relearn`; the phone page shows it.
+* **A safety net for what it learns** (safety.py): every night the learned settings are kept, and if
+  they changed and the two cameras did clearly worse, they go back to the last good day's (once).
+  The phone page and `koi-pond checkup` show what it learned this week.
+* **What the kids enjoy** (play.py): the most played scenes, from how much children play in each;
+  after a long rest the pond wakes up to the favourite (`[play] favorites`), and a rotating playlist
+  picks favourites more often.
+* **Games at their level**: Stomp the moles, Find it! and Color pop get a step easier under 45% hits,
+  a step harder over 80% (`[play] adapt`).
+* **Its mistakes, for training**: the floor camera's evidence of the AI Camera's misses and phantoms
+  is counted, and in a study with pictures kept with a picture now and then; `train.py` uses those
+  the big detector agrees with as hard examples, and leaves out the rest.
+* **Overnight updates** (`[update] overnight`, off by default): a timer at 03:30 updates when there's
+  something new and nobody's playing, compares a minute of the camera's numbers before and after, and
+  goes back if anything got worse.
+* `floor_service.py noir` works without a map file (the pond learns it).
+* Diagnostics: the new events, and suggestions for lenses, the floor camera and the safety net.
+
 ## 2.14.0: it sets itself up
 
 * **`koi-pond walk`** (or "Set up the cameras" on the phone page): nine stars on the floor, a voice

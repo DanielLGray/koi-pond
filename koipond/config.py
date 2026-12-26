@@ -153,6 +153,19 @@ DEFAULTS = {
         "server": "https://ntfy.sh",
         "every_minutes": 360,  # the same problem at most this often
     },
+    "care": {
+        # Looking after itself (care.py, checkup.py): alerts about the floor camera and the lenses go
+        # through [alerts]; these are the nightly checkup's
+        "checkup": "auto",     # when: auto (as night hours begin, else 21:00), a time like "21:30", or off
+        "morning": "always",   # the note in the morning: always (quietly when all is well), problems, off
+    },
+    "play": {
+        "favorites": True,     # wake up to the kids' favourite scene after a long rest (play.py)
+        "adapt": True,         # games get easier when a child keeps missing, harder as they get better
+    },
+    "update": {
+        "overnight": False,    # update by itself at night (and go back if anything got worse)
+    },
     "behaviour": {
         "scare_radius": 190,   # pixels on a 960x540 picture (scaled to the real one)
         "calm_seconds": 2.5,   # stand still this long and the boldest koi come to you
@@ -243,7 +256,7 @@ CHOICES = {("pond", "style"): ("water", "dark"), ("camera", "detector"): ("ai", 
            ("people", "mode"): ("auto", "kid", "adult"), ("weather", "show"): ("adults", "always"),
            ("weather", "units"): ("auto", "imperial", "metric"),
            ("light", "sensor"): ("auto", "bh1750", "tsl2591"), ("camera", "mount"): ("auto", "wall"),
-           ("lidar", "model"): ("auto", "rplidar", "ld06")}
+           ("lidar", "model"): ("auto", "rplidar", "ld06"), ("care", "morning"): ("always", "problems", "off")}
 RANGES = {
     ("display", "verify_idle_minutes"): (0, 1440),
     ("audio", "volume"): (0, 100), ("audio", "sensitivity"): (10, 300),
@@ -372,6 +385,14 @@ def _validate(cfg):
     except ValueError as e:
         log.warning("Config %s - no night hours", e)
         cfg["rest"]["night"] = ""
+    if cfg["care"]["checkup"] not in ("auto", "off"):
+        from .checkup import parse_time
+        try:
+            parse_time(cfg["care"]["checkup"])
+        except ValueError:
+            log.warning("Config care.checkup should be auto, off or a time like 21:00, not %r - using auto",
+                        cfg["care"]["checkup"])
+            cfg["care"]["checkup"] = "auto"
     try:
         parse_window(cfg["calm"]["hours"])
     except ValueError as e:

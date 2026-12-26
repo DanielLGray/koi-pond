@@ -304,6 +304,7 @@ when recovery succeeds. OS packages and settings are outside this rollback.
 | `koi-pond verify` | Measure drift at five points without replacing the map. |
 | `koi-pond walk [stop\|last]` | [Set the cameras up together](docs/ROOM.md#set-the-cameras-up-with-a-walk): a grown-up walks to nine stars on the floor (about 2 minutes), then it says what to change. |
 | `koi-pond fusion relearn` | Forget what the AI Camera and NoIR learned for this room, and learn it again. |
+| `koi-pond checkup [now\|relearn]` | [Last night's checkup](docs/ROOM.md#looking-after-itself) and what the pond has learned by itself. `now`: today so far. `relearn`: forget what's usual for the cameras. |
 | `koi-pond realign` | Restart into geometry and color calibration. Clear the floor first. |
 | `koi-pond profile undo` | Restore the previous automatic backup and restart a running pond. |
 | `koi-pond live` | Current local dashboard readings, including training when available. |
@@ -325,7 +326,7 @@ when recovery succeeds. OS packages and settings are outside this rollback.
 | `koi-pond report` | Bundle logs and system info into one file to share when asking for help. |
 | `koi-pond config` | Edit settings, then restart. A mistake in the file is shown straight away; the pond keeps the last settings that worked until it's fixed. |
 | `koi-pond doctor` | Check the camera, display, packages and permissions. |
-| `koi-pond update` / `uninstall` | `update` goes back to the version before by itself if the new one doesn't start properly. |
+| `koi-pond update` / `uninstall` | `update` goes back to the version before by itself if the new one doesn't start properly. With `[update] overnight = true` it [updates itself at night](docs/ROOM.md#updates-that-go-wrong), and goes back if anything got worse. |
 
 Installer options are environment variables: `KOI_USER`, `KOI_REPO`, `KOI_BRANCH`, `KOI_NO_START=1`,
 `KOI_KIDPROOF=0` (leave the keyboard combinations alone), and `KOI_HDMI=1920x1080@60`. That last one forces the HDMI mode at boot (`KOI_HDMI=auto` removes it again), so the pond still appears if the

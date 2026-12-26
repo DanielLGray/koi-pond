@@ -1,0 +1,11 @@
+# Runs `koi-pond update --overnight` (install.sh installs it with its timer). It does nothing unless
+# [update] overnight = true in /etc/koi-pond/config.toml, there's a newer version, and nobody's playing.
+[Unit]
+Description=Koi Pond overnight update (only with [update] overnight = true)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/koi-pond update --overnight
+TimeoutStartSec=20min

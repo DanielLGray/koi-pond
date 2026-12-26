@@ -99,7 +99,14 @@ Older days end in `.jsonl.gz`.
 | `low_camera_mapped` | `cameras`, `how` (walk / people): a low camera's own map was made |
 | `camera_tuned` | `bright` and/or `dim`: the AI Camera's threshold for people, as the NoIR refereed it (kept in `referee.json`) |
 | `walk` | `what` start (`why`) or end (`result`, `stars`, `reached`, `ai_seen`, `noir_stars`, `advice`: how many): `koi-pond walk` |
-| `snapshot` | `kind` (camera/pond), `file`, `reason` (request; periodic = on the `snapshot_minutes` timer when someone is seen, or hourly; timer = a study's every-5-minutes picture, taken whether or not anyone is seen; visitor = someone arrived, in a study), plus `det` (camera) or `state` (pond: every fish, person, pad, and the `rest` state) |
+| `lens` | `camera` (ai / floor), `state` (clean / smudged / blocked), `ratios` ([detail, contrast] against its usual picture): a lens looked smudged or covered, or clean again |
+| `floor_camera` | `problems` (floor_quiet / floor_dark / floor_power / floor_clock): what the floor camera needs now, when that changes |
+| `checkup` | `ok`, `problems`, `worse` (how many), `rolled_back`: the nightly checkup (the whole report is in `checkup.json`) |
+| `checkup_note` | `ok`: the morning note went out |
+| `camera_mistake` | `kind` (miss / phantom), `cam` (camera pixels: the legs' line of sight, or the spot): the floor camera caught the AI Camera out, and a picture was asked for (in a study with pictures) |
+| `game_level` | `scene`, `ease` (above 1 easier, below 1 harder), `was`: a game changed its difficulty for the children playing |
+| `favorite` | `scene`: the pond woke up to the kids' favourite scene |
+| `snapshot` | `kind` (camera/pond), `file`, `reason` (request; periodic = on the `snapshot_minutes` timer when someone is seen, or hourly; timer = a study's every-5-minutes picture, taken whether or not anyone is seen; visitor = someone arrived, in a study), plus `det` (camera) or `state` (pond: every fish, person, pad, and the `rest` state). `mistake`: the floor camera caught the AI Camera out (see `camera_mistake`) |
 | `input_devices` | `added`, `removed`, `now`: keyboards and mice the kernel lists, checked every minute (a Bluetooth mouse drops off when it sleeps or loses its connection) |
 | `no_display` | `error`. The projector was off or unplugged at start-up (the pond waits for it), or the screen was lost mid-run |
 | `projector` | `on` (true / false). The projector was switched off or unplugged while running (nothing is drawn), or came back (the pond then restarts for a fresh video mode) |

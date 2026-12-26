@@ -127,6 +127,48 @@ def camera_pictures(logs, since=None):
     return out
 
 
+def noir_evidence(events, pictures):
+    """{picture name: {"kind", "cam"}} for the pictures the pond took because its floor camera caught
+    the AI Camera out (reason "mistake"): from the camera_mistake event just before each - "miss"
+    (legs the camera saw nobody on: "cam" is points along the legs' line of sight) or "phantom"
+    (someone counted where the floor camera saw no legs: "cam" is that one point), camera pixels."""
+    marks = sorted((float(e["ts"]), e) for e in events if e.get("type") == "camera_mistake"
+                   and type(e.get("ts")) in (int, float) and math.isfinite(e["ts"]))
+    times = [t for t, _ in marks]
+    out = {}
+    for e, p in pictures:
+        ts = e.get("ts")
+        if e.get("reason") != "mistake" or type(ts) not in (int, float) or not math.isfinite(ts):
+            continue
+        i = bisect.bisect_right(times, ts) - 1
+        if i < 0 or ts - times[i] > 3.0:
+            continue
+        m = marks[i][1]
+        cam = m.get("cam")
+        if m.get("kind") not in ("miss", "phantom") or not isinstance(cam, list) or not 1 <= len(cam) <= 16:
+            continue
+        try:
+            pts = [(float(x), float(y)) for x, y in cam]
+        except (TypeError, ValueError):
+            continue
+        if all(math.isfinite(v) and -CAM_W <= v <= 2 * CAM_W for pt in pts for v in pt):
+            out[p.name] = {"kind": m["kind"], "cam": pts}
+    return out
+
+
+def noir_agrees(evidence, boxes, sure=0.5, pad=0.3):
+    """Does the big detector agree with the floor camera? A miss: it has a sure person on the legs'
+    line of sight. A phantom: it has no sure person there."""
+    people = [b for b in boxes if b[4] == 0 and b[5] >= sure]
+
+    def inside(pt, b):
+        w, h = b[2] - b[0], b[3] - b[1]
+        return b[0] - pad * w <= pt[0] <= b[2] + pad * w and b[1] - pad * h <= pt[1] <= b[3] + pad * h
+
+    hit = any(inside(pt, b) for pt in evidence["cam"] for b in people)
+    return hit if evidence["kind"] == "miss" else not hit
+
+
 def model_label(start):
     """Which detector a session ran: "motion detector", or the AI Camera model's file name."""
     cfg = start.get("config") if isinstance(start.get("config"), dict) else {}

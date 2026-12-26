@@ -141,6 +141,10 @@ perfect, especially from straight overhead.
 
 `train.py` fine-tunes YOLO11n on the study pictures, with the big detector's answers as the labels.
 It holds back whole hours of pictures, then scores both the camera and the new model on them.
+With a NoIR floor camera, the study also keeps pictures of the AI Camera's own mistakes: legs it
+counted nobody on, or someone it counted where the NoIR saw no legs (`reason` "mistake"). Where the
+big detector agrees with the NoIR, `train.py` uses the picture as a hard example, twice over (on the
+training side only); where it doesn't, one of the two is wrong, and the picture is left out.
 `export.sh` converts the model to the IMX500's 8-bit format in its own environment (`~/koi-imx`:
 Python 3.10-3.12, Java 17, CPU). It then prints how to package the model on the Pi
 (`imx500-package`) and how to switch the pond to it (`camera.model`, `camera.yolo = true`).

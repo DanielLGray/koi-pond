@@ -56,6 +56,58 @@ def emit(data):
         sock.sendto(raw, ("127.0.0.1", 8766))
 
 
+# ------------------------------------------------------------------ this Pi's own health
+LENS_EVERY = 30.0       # s between lens samples (taken only with nobody on the strip)
+SYNC_EVERY = 60.0
+
+
+def lens_sample(gray):
+    """[detail, contrast] of the picture, as koipond/care.py's lens_measure: the finest scale's
+    share of the edges, and the grey levels' spread. A smudge blurs the first, a cover kills the
+    second. The pond compares them with this camera's own usual picture."""
+    g = np.asarray(gray, dtype=np.float32)
+    h, w = g.shape[:2]
+    s = max(1, w // 320)
+    if s > 1:
+        h2, w2 = h // s * s, w // s * s
+        g = g[:h2, :w2].reshape(h2 // s, s, w2 // s, s).mean(axis=(1, 3))
+
+    def lap(a):
+        return float(np.abs(4 * a[1:-1, 1:-1] - a[:-2, 1:-1] - a[2:, 1:-1] - a[1:-1, :-2] - a[1:-1, 2:]).mean())
+
+    h3, w3 = g.shape[0] // 2 * 2, g.shape[1] // 2 * 2
+    half = g[:h3, :w3].reshape(h3 // 2, 2, w3 // 2, 2).mean(axis=(1, 3))
+    return [round(lap(g) / (lap(half) + 0.5), 4), round(float(g.std()), 2)]
+
+
+def pi_health(synced=None):
+    """This Pi's temperature, power and heat flags (vcgencmd), for the pond's care.py."""
+    out = {}
+    try:
+        out["temp"] = round(int(Path("/sys/class/thermal/thermal_zone0/temp").read_text().strip()) / 1000, 1)
+    except (OSError, ValueError):
+        pass
+    try:
+        bits = int(subprocess.check_output(["vcgencmd", "get_throttled"], text=True, timeout=5).split("=")[1], 16)
+        out["volt"] = bool(bits & 1)              # under-voltage now
+        out["hot"] = bool(bits & 0xC)             # throttled or at the soft temperature limit now
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        pass
+    if synced is not None:
+        out["synced"] = synced
+    return out
+
+
+def clock_synced():
+    """True/False: this Pi has the time from the internet; None if it can't tell."""
+    try:
+        v = subprocess.check_output(["timedatectl", "show", "-p", "NTPSynchronized", "--value"],
+                                    text=True, timeout=5).strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return {"yes": True, "no": False}.get(v)
+
+
 # ------------------------------------------------------------------ cameras
 def find_usb_camera(want="brio"):
     """A USB webcam's stable device path (/dev/v4l/by-id/...), the Brio first."""
@@ -373,6 +425,8 @@ def run():
     drift = False
     toward = None
     view_sent = -1e9
+    lens_at = synced_at = -1e9
+    synced = None
     while True:
         frame = read_frame(cap)
         stamp = time.time()
@@ -423,13 +477,21 @@ def run():
                 continue
             baseline, drift = settled, False      # (hands and feet only: nothing to learn but the light)
         if stamp-last >= 3:
+            fps = frames / (stamp - last)
             if args.noir:
-                try:
-                    flags = subprocess.check_output(["vcgencmd", "get_throttled"], text=True)
-                    throttled = bool(int(flags.split("=")[1], 16) & 4)
-                except (OSError, ValueError, IndexError, subprocess.CalledProcessError):
-                    throttled = False
-            print(f"{frames/(stamp-last):.1f} fps, light {light:.0f}, throttled {throttled}",
+                # Its own Pi's health, for the pond to look after (koipond/care.py): power, heat,
+                # the clock, how fast it runs, and now and then a lens sample with the strip clear
+                if stamp - synced_at >= SYNC_EVERY:
+                    synced_at, synced = stamp, clock_synced()
+                health = pi_health(synced)
+                throttled = bool(health.get("hot"))
+                health["fps"] = round(fps, 1)
+                clear = args.line <= 0 or (not drift and not active and float(mask.mean()) < 0.01)
+                if stamp - lens_at >= LENS_EVERY and clear:
+                    lens_at = stamp
+                    health["lens"] = lens_sample(gray)
+                emit(dict(kind="care", src=src, map_id=map_id, time=stamp, points=[], light=light, care=health))
+            print(f"{fps:.1f} fps, light {light:.0f}, throttled {throttled}",
                   "recalibrate lighting" if drift else "", file=sys.stderr)
             frames, last = 0, stamp
 

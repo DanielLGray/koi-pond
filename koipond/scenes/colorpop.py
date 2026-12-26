@@ -71,7 +71,8 @@ class ColorPop(Scene):
         rng = self.rng
         wanted = sum(1 for b in self.balls if b.color == self.want)
         if color is None:
-            color = self.want if wanted < 3 else rng.randrange(len(COLORS))
+            # (more of the colour asked for, for a child who keeps popping others: play.py)
+            color = self.want if wanted < max(2, min(6, round(3 * self.ease))) else rng.randrange(len(COLORS))
         size = rng.randrange(len(self.radii))
         r = self.radii[size]
         if x is None:

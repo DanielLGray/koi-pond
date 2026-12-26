@@ -456,3 +456,17 @@ def test_the_pond_can_tune_the_threshold_for_people_only(monkeypatch):
     assert seen[10] == []
     assert seen[-1] == [0]
     assert sorted(c[2] for c in got["cands"]) == [0, 16] and all(c[3] == pytest.approx(0.379) for c in got["cands"])
+
+
+def test_lens_samples_are_taken_with_nobody_in_the_picture(monkeypatch):
+    from koipond import camera
+    monkeypatch.setattr(camera, "LENS_EVERY", 0.3)
+    monkeypatch.setattr(camera, "LENS_FIRST", 0.0)
+    got = []
+
+    def during(w, shared, t):
+        got.extend(shared.take_lens())
+    run_script(monkeypatch, lambda t: [] if t < 0.8 else [(PERSON, 0.6, 0)], 1.6, during=during)
+    assert 2 <= len(got) <= 4                    # (every 0.3 s while the floor was empty, then none)
+    detail, contrast, mean = got[0]
+    assert detail >= 0 and contrast >= 0 and 0 <= mean <= 255     # (the stand-in camera's picture is blank)

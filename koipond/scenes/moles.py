@@ -105,8 +105,9 @@ class Moles(Scene):
 
     # ------------------------------------------------------------------ moles
     def _up_time(self):
-        lo, hi = UP_S_ADULT if self.audience == "adult" else UP_S
-        return self.rng.uniform(lo, hi)
+        if self.audience == "adult":
+            return self.rng.uniform(*UP_S_ADULT)
+        return self.rng.uniform(*UP_S) * self.ease      # (longer for a child who keeps missing)
 
     def _rise(self, m):
         m.state, m.t = "rising", self.now

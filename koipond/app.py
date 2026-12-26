@@ -39,6 +39,11 @@ CLICK_SCENES = ("test",)
 _EDGE_CACHE = {}
 
 
+QUICK_S = 60.0      # `koi-pond update --overnight`'s quick check of the running pond, before and after
+FAVORITE_AFTER_S = 1200.0   # resting this long, then someone comes: wake up to their favourite (play.py)
+PICKED_HOLD_S = 7200.0      # ...unless a grown-up chose a scene this recently
+
+
 def apply_edge_fade(surface, fraction):
     """Soften the projection perimeter for carpet spill and hard room edges."""
     fraction = max(0.0, min(0.25, float(fraction or 0)))
@@ -288,6 +293,8 @@ class SceneManager:
         self.calm = None        # calm mode: only these scenes
         self.scene = self._build(first, "start")
         self.pending = None
+        self.picker = None      # (current, order) -> the next scene of a rotation (play.Play.pick)
+        self.picked = -1e9      # when a grown-up (or a child at the keyboard) last chose a scene
 
     @property
     def selected(self):
@@ -309,6 +316,8 @@ class SceneManager:
             return False        # (only the gentle scenes in calm mode - unless a grown-up asks by name)
         if time.monotonic() < self.unlock and not force:
             return False
+        if reason in ("input", "request", "left_click", "phone"):
+            self.picked = time.monotonic()
         self.previous = self.canvas.copy() if self.canvas is not None else None
         if self.previous is None:
             self.scene = self._build(name, reason)
@@ -320,7 +329,11 @@ class SceneManager:
         return True
 
     def next(self, reason):
-        return self.switch(next_scene(self.selected, self.calm or self.playlist), reason)
+        order = self.calm or self.playlist
+        if reason == "playlist" and self.picker is not None:
+            # (a rotation: the kids' favourites come round more often)
+            return self.switch(self.picker(self.selected, [s for s in order if s in SCENES] or list(SCENES)), reason)
+        return self.switch(next_scene(self.selected, order), reason)
 
     def tick(self, dt):
         self.since += dt
@@ -672,6 +685,29 @@ def run(args):
             write_device_status(state, radar, light, plug, time.monotonic(), lidar)
         last_status = 0.0
         scenes = SceneManager(size, cfg, seed, dlog, first)
+        # Looking after itself: the floor camera and the lenses (care.py), the nightly checkup
+        # (checkup.py) with the learned settings' safety net (safety.py), and what the kids enjoy
+        # (play.py). Not with pretend visitors: they'd be taken for real ones.
+        from .care import FloorCare, LensWatch
+        from .checkup import Checkup
+        from .play import GAMES, Play
+        from .safety import Safety
+        care_on = not args.demo
+        floor_care = FloorCare(state / "care.json") if sensors is not None and care_on else None
+        lenses = LensWatch(state / "lenses.json") if care_on else None
+        checkup = Checkup(state, cfg["care"], rest.night) if care_on else None
+        safety = Safety(state) if care_on and fusion is not None else None
+        play = Play(state / "play.json", cfg["play"]) if care_on else Play(None, {"favorites": False, "adapt": False})
+        play_rng = random.Random(seed)
+        scenes.picker = lambda current, order: play.pick(current, order, play_rng)
+        play_scene, play_counts, play_total = None, {}, 0
+        lens_state = {}             # camera -> the lens's state, as last logged
+        floor_state = []            # the floor camera's problems, as last logged
+        quick = None                # `koi-pond update --overnight`'s quick check, while it runs
+        started_mono = time.monotonic()
+        last_mistake_pic, mistake_pics = -1e9, []
+        rest_entered = None         # when the pond last went awake / resting / dark (the rest clock)
+        care_lines, care_lines_at = {}, -1e9
         unit = min(size) / 540.0      # the tuning below was done on a 960x540 picture
         tracker = PeopleTracker(match_dist=170.0 * unit, still_speed=40.0 * unit,
                                 hold_still=float(cc["motion_hold_seconds"]), area=size)
@@ -927,6 +963,152 @@ def run(args):
             log.warning("The NoIR no longer lines up with the AI Camera (%s): learning where the floor is "
                         "again from people it sees", why)
 
+        def room_lux():
+            """The room's light: the light sensor's, else the AI Camera's own guess (None if neither)."""
+            if light:
+                info = light.health(time.monotonic())
+                if not info.get("error") and isinstance(info.get("lux"), (int, float)):
+                    return float(info["lux"])
+            return shared.lux if isinstance(shared.lux, (int, float)) else None
+
+        def mistake_evidence(kind_, where):
+            """Where the floor camera caught the AI Camera out, in the AI Camera's own pixels (for
+            training on the PC: tools/gpu/train.py checks it against the big detector)."""
+            if kind_ == "phantom":
+                pts = [where]
+            else:
+                (px, py), (qx, qy) = where
+                d = math.hypot(qx - px, qy - py) or 1.0
+                ux, uy = (qx - px) / d, (qy - py) / d          # (towards the floor camera)
+                reach = math.hypot(*size)
+                pts = [(px + ux * t, py + uy * t) for t in
+                       (-fusion.past + k * (reach + fusion.past) / 11 for k in range(12))]
+                pts = [(x, y) for x, y in pts if -0.1 * size[0] <= x <= 1.1 * size[0] and -0.1 * size[1] <= y <= 1.1 * size[1]]
+            out = []
+            for x, y in pts:
+                cx, cy = mapper.to_camera(x, y)
+                if math.isfinite(cx) and math.isfinite(cy):
+                    out.append([round(cx, 1), round(cy, 1)])
+            return out
+
+        def reload_learned():
+            """The safety net put yesterday's learned settings back: use them (and start the
+            evidence afresh, or it would walk straight back)."""
+            nonlocal referee, sent_threshold
+            if fusion is not None and fusion.tuner is not None:
+                from .fusion import Tuner
+                fusion.tuner = Tuner(fusion, fusion.tuner.path)
+            if referee is not None:
+                from .referee import Referee
+                referee = Referee(referee.base, referee.path)
+                sent_threshold = None
+            if sensors is not None and sensors.noir_maps is not None:
+                sensors.noir_maps.fits.clear()
+
+        LENS_TEXT = {
+            ("ai", "smudged"): "The picture from the camera on the projector looks blurry: wipe its lens gently with a "
+                               "soft cloth (and check the projector is still in focus).",
+            ("ai", "blocked"): "Something seems to be covering the camera on the projector.",
+            ("floor", "smudged"): "The floor camera's lens looks smudged (little fingers?): wipe it gently with a soft cloth.",
+            ("floor", "blocked"): "Something seems to be covering the floor camera.",
+        }
+
+        def look_after(span, wall, mono_, status_, cam_fps, inference_hz, render_fps, sysh, fusion_window):
+            """Every metrics window: the lenses, the floor camera, today's numbers, the checkup and
+            the morning note."""
+            nonlocal floor_state, care_lines_at
+            awake_or_resting = rest.state in ("awake", "resting")
+            lux = room_lux()
+            dark_room = None if lux is None else lux < 15.0
+            verdicts = {}
+            if lenses is not None:
+                for detail, contrast, _mean in shared.take_lens():
+                    if awake_or_resting and scene_name() != "test":
+                        lenses.add("ai", f"{scene_name()}/{rest.state}/{'dim' if dark_room else 'bright'}",
+                                   detail, contrast, wall)
+                if sensors is not None:
+                    for _src, detail, contrast, lvl in sensors.take_lens():
+                        dim = dark_room if dark_room is not None else (lvl is not None and lvl < 60)
+                        lenses.add("floor", "ir" if dim else "day", detail, contrast, wall)
+                for cam in ("ai", "floor"):
+                    v = lenses.verdict(cam, wall)
+                    if v is None:
+                        continue
+                    verdicts[cam] = v
+                    if v != lens_state.get(cam, "clean"):
+                        dlog.event("lens", camera=cam, state=v, ratios=list(lenses.ratios.get(cam, ())))
+                        if v == "clean":
+                            log.info("Lens (%s): clean again", cam)
+                        else:
+                            log.warning("Lens (%s): %s", cam, v)
+                    lens_state[cam] = v
+                    if v in ("smudged", "blocked"):
+                        alerts.send("lens", LENS_TEXT[(cam, v)])
+                lenses.save(wall)
+            if floor_care is not None:
+                for kind_, text_ in floor_care.update(wall, mono_ - started_mono, sensors.heard, sensors.care_report(),
+                                                      awake_or_resting, dark_room):
+                    alerts.send(kind_, text_)
+                now_problems = floor_care.current()
+                if now_problems != floor_state:
+                    dlog.event("floor_camera", problems=now_problems)
+                    floor_state = now_problems
+            play.flush(wall)
+            if checkup is None:
+                return
+            restarts = getattr(worker, "restarts", 0) if worker is not None else 0
+            if restarts > look_after.restarts:
+                checkup.day.count("camera_restarts", restarts - look_after.restarts)
+            look_after.restarts = restarts
+            bits = sysh.get("throttled", 0)
+            checkup.day.window(
+                span=span, awake=rest.state == "awake", camera_expected=worker is not None,
+                camera_ok=status_ in ("ai", "motion"), cam_fps=cam_fps, inference_hz=inference_hz,
+                render_fps=render_fps, temp_c=sysh.get("temp_c"),
+                power_bad=bool(sysh.get("undervolt")) or (type(bits) is int and bool(bits & 0x5)),
+                floor_expected=bool(floor_care and floor_care.expected()),
+                floor_heard=bool(sensors and any(wall - t < 30 for t in sensors.heard.values())),
+                floor_problems=floor_care.current() if floor_care else [], fusion=fusion_window, lens=verdicts)
+            checkup.save(wall)
+            due = checkup.tick(wall)
+            if due == "align" and align and mapper.calibrated:
+                log.info("Checkup soon: checking the alignment first, once the floor is clear")
+                align.check_soon(60.0)
+            elif due == "run":
+                from . import __version__
+                rep = checkup.run(wall, extra={"version": __version__}, safety=safety)
+                net = rep.get("learned") or {}
+                dlog.event("checkup", ok=rep["ok"], problems=len(rep["problems"]), worse=len(rep["worse"]),
+                           rolled_back=bool(net.get("rolled_back")))
+                if net.get("rolled_back"):
+                    reload_learned()
+                care_lines_at = -1e9
+            try:
+                update = json.loads((state / "update-overnight.json").read_text())
+            except (OSError, ValueError):
+                update = None
+            note = checkup.morning(wall, update)
+            if note:
+                alerts.send("morning", note[0], priority=note[1])
+                dlog.event("checkup_note", ok=note[1] == "low")
+        look_after.restarts = getattr(worker, "restarts", 0) if worker is not None else 0
+
+        def scene_name():
+            return scenes.scene.name
+
+        def care_summary(wall):
+            """The phone page's lines: the last checkup, and what was learned this week."""
+            nonlocal care_lines, care_lines_at
+            if wall - care_lines_at < 600.0:
+                return care_lines
+            care_lines_at = wall
+            learned = (safety.summary(wall) if safety else []) + play.summary(TITLES)
+            rep = checkup.last() if checkup else None
+            care_lines = {"learned": learned,
+                          "checkup": None if rep is None else {"date": rep["date"], "ok": rep["ok"],
+                                                               "lines": rep["problems"] + rep["worse"]}}
+            return care_lines
+
         def act(a):
             """Carry out one action from the keyboard, the mouse or the grown-up menu."""
             nonlocal running, reason, debug
@@ -1114,6 +1296,32 @@ def run(args):
                 elif what:
                     lesson = Lesson(what, kinds.detector)
                     log.info("Learning how big a %s looks", what)
+                try:                    # koi-pond checkup now / relearn; update --overnight's quick check
+                    for req in ("checkup-request", "care-relearn", "quickcheck-request"):
+                        path_ = state / req
+                        if not path_.exists():
+                            continue
+                        path_.unlink()
+                        if req == "checkup-request" and checkup is not None:
+                            from . import __version__
+                            rep = checkup.preview(extra={"version": __version__})
+                            tmp = state / "checkup-now.json.tmp"
+                            tmp.write_text(json.dumps(rep, allow_nan=False))
+                            os.replace(tmp, state / "checkup-now.json")
+                        elif req == "care-relearn":
+                            if lenses is not None:
+                                lenses.forget()
+                            if floor_care is not None:
+                                floor_care.forget()
+                            if checkup is not None:
+                                checkup.forget()
+                            log.info("Forgot what the cameras and the checkups usually look like: learning it again")
+                        elif req == "quickcheck-request":
+                            quick = {"until": time.monotonic() + QUICK_S, "t0": time.monotonic(),
+                                     "frames": shared.counters["frames"], "inferences": shared.counters["inferences"]}
+                            log.info("Quick check for an update: watching for a minute")
+                except OSError as e:
+                    log.warning("Couldn't read a request (%s)", e)
                 try:                    # koi-pond align: check as soon as the floor is clear
                     (state / "align-request").unlink()
                     if align and mapper.calibrated:
@@ -1185,6 +1393,20 @@ def run(args):
                             if changed:
                                 dlog.event("camera_tuned", **changed)
                                 log.info("Camera: the NoIR says people count from %s", changed)
+                            for kind_, where in referee.take_mistakes():
+                                # The floor camera caught the AI Camera out: count it, and in a study
+                                # with pictures keep the picture now and then, for training on the PC
+                                if checkup is not None:
+                                    checkup.day.count("mistakes")
+                                mistake_pics[:] = [t for t in mistake_pics if mono_now - t < 86400.0]
+                                if (study and study.get("pictures") and mono_now - last_mistake_pic >= 120.0
+                                        and len(mistake_pics) < 100 and not worker.snapshot_request.is_set()):
+                                    cam_pts = mistake_evidence(kind_, where)
+                                    if cam_pts:
+                                        last_mistake_pic = mono_now
+                                        mistake_pics.append(mono_now)
+                                        dlog.event("camera_mistake", kind=kind_, cam=cam_pts)
+                                        worker.snapshot_request.set(3)
                         extra = fusion.support(tracker.people, pts, rays, now, tracker.match_dist)
                         pts = fusion.correct(pts, rays) + extra
                         if fusion.tuner and fusion.tuner.step(now):
@@ -1293,6 +1515,18 @@ def run(args):
             if change:
                 log.info("Rest: %s -> %s", *change)
                 dlog.event("rest", state=change[1], previous=change[0], scene=scene.name)
+                if (change[1] == "awake" and change[0] in ("resting", "night") and rest_entered is not None
+                        and mono - rest_entered >= FAVORITE_AFTER_S and seen
+                        and time.monotonic() - scenes.picked > PICKED_HOLD_S
+                        and scenes.selected != "test" and ks_edit is None and walk is None and lesson is None):
+                    # Back after a long rest: the kids' favourite, if it's clearly more played (play.py)
+                    fav = play.wake_choice(scenes.selected, scenes.calm or [s for s in scenes.playlist if s in SCENES]
+                                           or list(SCENES))
+                    if fav and scenes.switch(fav, "favorite", force=True):
+                        write_scene_file(state, scenes.selected)
+                        dlog.event("favorite", scene=fav)
+                        log.info("Woke up to a favourite: %s", fav)
+                rest_entered = mono
                 if change[1] == "night" and (change[0] == "awake" or mono - t_start < 60):
                     # Going dark at the start of the night, or just switched on at night: say why,
                     # so a black floor doesn't look broken
@@ -1326,6 +1560,8 @@ def run(args):
                     res = align.step(mono, on_floor)
                     if res:
                         dlog.event("align_check", scene=scene.name, **{k: v for k, v in res.items() if k != "H"})
+                        if checkup is not None:
+                            checkup.aligned(res, room_lux())
                         if fusion is not None and drift.checked(res, mono) == "relearn":
                             relearn_noir("the AI Camera checked out fine")
                         if res.get("moved"):
@@ -1426,6 +1662,7 @@ def run(args):
                         "lag_ms": round(lag.display * 1000) if worker is not None else None,
                         "alignment": None if not lastcheck else ("ok" if lastcheck.get("ok") else "failed"),
                         "keystone_editing": ks_edit is not None, "night_skipped": rest.skipping(),
+                        **care_summary(time.time()),
                     }
             scene.calm = calm_on
 
@@ -1437,7 +1674,22 @@ def run(args):
                     sensors.dispatch(scene)
                 # (the music fades out while resting: nobody's been around for a while)
                 scene.level = sound.update(scene.name if rest.state == "awake" else None) if sound else 0
+                # What the kids play with, and how hard the games are for them (play.py)
+                if scene is not play_scene:
+                    play_scene, play_counts, play_total = scene, dict(scene.counters), sum(scene.counters.values())
+                kids_ = [p for p in people if p.cls in BODY and getattr(p, "kind", None) != "adult"]
+                scene.ease = play.ease(scene.name) if scene.audience != "adult" else 1.0
                 scene.update(dt * (float(cfg["calm"]["speed"]) if calm_on else 1.0), people, now)
+                total_ = sum(scene.counters.values())
+                if rest.state == "awake":
+                    play.tick(scene.name, dt, len(kids_), total_ != play_total
+                              or any(math.hypot(p.vx, p.vy) > tracker.still_speed for p in kids_))
+                if total_ != play_total and scene.name in GAMES:
+                    ch = play.counted(scene.name, {k: v - play_counts.get(k, 0) for k, v in scene.counters.items()},
+                                      len(kids_) if scene.audience != "adult" else 0)
+                    if ch:
+                        dlog.event("game_level", scene=scene.name, ease=ch[1], was=ch[0])
+                play_counts, play_total = dict(scene.counters), total_
                 if scene.toast:
                     inter.toast.show(*scene.toast)
                     scene.toast = None
@@ -1584,11 +1836,30 @@ def run(args):
             if t_now - last_poll >= 1.0:
                 health.poll()
                 last_poll = t_now
+            if quick is not None and t_now >= quick["until"]:
+                # `koi-pond update --overnight` compares this before and after an update
+                from . import __version__
+                el = max(1e-3, t_now - quick["t0"])
+                result = {"t": round(time.time()), "version": __version__,
+                          "camera": status if worker is not None else "off",
+                          "camera_fps": round((shared.counters["frames"] - quick["frames"]) / el, 1),
+                          "inference_hz": round((shared.counters["inferences"] - quick["inferences"]) / el, 1),
+                          "floor_cameras": sum(1 for t in sensors.heard.values() if time.time() - t < 10) if sensors else 0,
+                          "floor_expected": floor_care.expected() if floor_care else 0}
+                quick = None
+                try:
+                    tmp = state / "quickcheck.json.tmp"
+                    tmp.write_text(json.dumps(result))
+                    os.replace(tmp, state / "quickcheck.json")
+                    log.info("Quick check: %s", result)
+                except OSError as e:
+                    log.warning("Couldn't write the quick check (%s)", e)
             if (radar or light or plug or lidar) and t_now - last_status >= 2.0:
                 write_device_status(state, radar, light, plug, mono, lidar)
                 last_status = t_now
             if t_now - last_metrics >= metrics_every:
                 span = t_now - last_metrics
+                fusion_window = None
                 if fusion is not None:
                     fusion_window = fusion.health()
                     if sensors.noir_maps is not None and sensors.noir_maps.fits:
@@ -1607,13 +1878,14 @@ def run(args):
                             relearn_noir("the cameras disagree")
                 cam = dict(shared.counters)
                 d_cam = {k: cam[k] - prev_cam.get(k, 0) for k in cam}
+                frame_summary = frames.summary(span)
                 dlog.metric(
                     mapping_loaded=mapper.calibrated,
                     microphone_clips=sound.clips if sound else 0,
                     sensors=sensors.health() if sensors else {},
                     **({"fusion": fusion_window} if fusion is not None else {}),
                     window_s=round(span, 1), target_fps=fps, scene=scene.name,
-                    **frames.summary(span), **window.summary(), visitors_total=visitors,
+                    **frame_summary, **window.summary(), visitors_total=visitors,
                     counters={k: v - prev_counters.get(k, 0) for k, v in scene.counters.items()},
                     input=inter.take_stats(), mode=kinds.mode,
                     rest={k: round(v, 1) for k, v in rest_s.items() if v >= 0.05},
@@ -1638,6 +1910,13 @@ def run(args):
                         or float(sysh.get("temp_c", 0) or 0) >= 82.0):
                     alerts.send("power", "The Pi is short of power or too hot, so it's slowing down. It needs the "
                                 "official 5.1 V 3 A supply, and air around it (koi-pond stats shows more).")
+                try:
+                    look_after(span, time.time(), time.monotonic(), status, d_cam["frames"] / span,
+                               d_cam["inferences"] / span,
+                               frame_summary["fps"] if frame_summary.get("frames", 0) >= 10 else None,
+                               sysh, fusion_window)
+                except Exception:  # noqa: BLE001 - looking after itself must never stop the pond
+                    log.exception("Looking after the cameras failed this time")
                 prev_cam, prev_counters = cam, dict(scene.counters)
                 rest_s = {}
                 frames.reset()

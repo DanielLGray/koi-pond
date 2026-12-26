@@ -163,3 +163,22 @@ def test_what_the_two_cameras_learned_by_themselves():
     assert result["events"]["low_camera_relearn"] == 1 and result["events"]["walk"] == 1
     assert any("koi-pond walk" in c for c in result["suggested_checks"])
     assert "low-brio" not in json.dumps(result) and "noir\"" not in json.dumps(result)
+
+
+def test_what_it_noticed_looking_after_itself():
+    rows = [("events", {"type": "lens", "camera": "floor", "state": "smudged"}),
+            ("events", {"type": "lens", "camera": "ai", "state": "clean"}),
+            ("events", {"type": "floor_camera", "problems": ["floor_dark", "floor_quiet", "<secret>"]}),
+            ("events", {"type": "checkup", "ok": False, "rolled_back": True}),
+            ("events", {"type": "checkup", "ok": True}),
+            ("events", {"type": "camera_mistake", "kind": "miss", "cam": [[1, 2]]}),
+            ("events", {"type": "game_level", "scene": "moles", "ease": 1.15})]
+    out = diag.summarize(rows)
+    ev = out["events"]
+    assert ev["lens_smudged"] == 1 and "lens_blocked" not in ev
+    assert ev["floor_camera_dark"] == 1 and ev["floor_camera_quiet"] == 1
+    assert ev["checkup_ok"] == 1 and ev["checkup_problems"] == 1 and ev["learned_rollback"] == 1
+    assert ev["camera_mistake"] == 1 and ev["game_level"] == 1
+    text = " ".join(out["suggested_checks"])
+    assert "wipe both lenses" in text and "infrared light" in text and "went quiet" in text
+    assert "<secret>" not in json.dumps(out) and "[1, 2]" not in json.dumps(out)

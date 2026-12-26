@@ -57,7 +57,11 @@ class Referee:
         self.tuned = {"bright": start, "dim": start}
         self.legs = {"bright": deque(maxlen=4000), "dim": deque(maxlen=4000)}
         self.phantoms = {"bright": deque(maxlen=2000), "dim": deque(maxlen=2000)}
-        self.watch = {}             # person -> [seconds in view, confirmed, [scores], light]
+        self.watch = {}             # person -> [seconds in view, confirmed, [scores], light, (x, y)]
+        # The AI Camera's mistakes the NoIR caught at the threshold in use (for its training on the
+        # PC: app.py takes a picture now and then): ("miss", the legs' line of sight) or
+        # ("phantom", (x, y))
+        self.mistakes = deque(maxlen=8)
         self.last = -math.inf
         self.next_step = None
         self.load()
@@ -81,12 +85,13 @@ class Referee:
             live.add(p.pid)
             score = max((c[3] for c in cands if c[2] in PEOPLE and math.hypot(c[0] - p.fx, c[1] - p.fy) < near + p.r),
                         default=None)
-            w = self.watch.setdefault(p.pid, [0.0, False, [], light])
+            w = self.watch.setdefault(p.pid, [0.0, False, [], light, None])
             if score is None or not views or not in_view(p.fx, p.fy):
                 continue
             w[0] += dt
             w[2] = (w[2] + [score])[-50:]
             w[3] = light
+            w[4] = (p.fx, p.fy)
             if rays and any(o and abs(o[0]) <= side and o[1] >= -past for o in (offset(p.fx, p.fy, r) for r in rays)):
                 w[1] = True
         for pid in [pid for pid in self.watch if pid not in live]:
@@ -103,7 +108,10 @@ class Referee:
             on = [c for c in cands if self._on(c, ray, side, past)]
             if any(c[2] in PETS and c[3] >= 0.25 for c in on):
                 continue                            # (a dog's legs: not the referee's business)
-            self.legs[light].append(max((c[3] for c in on if c[2] in PEOPLE), default=0.0))
+            best = max((c[3] for c in on if c[2] in PEOPLE), default=0.0)
+            self.legs[light].append(best)
+            if best < self.tuned[light]:
+                self.mistakes.append(("miss", ray))
         # Someone moving in the NoIR's view, with no legs where the AI Camera puts them
         for c in cands:
             if c[2] not in PEOPLE or not in_view(c[0], c[1]):
@@ -114,11 +122,21 @@ class Referee:
                          if math.hypot(p.fx - c[0], p.fy - c[1]) < near + p.r)
             if moving:
                 self.phantoms[light].append(c[3])
+                if c[3] >= self.tuned[light]:
+                    self.mistakes.append(("phantom", (c[0], c[1])))
 
     def _done(self, w):
-        seconds, confirmed, scores, light = w
+        seconds, confirmed, scores, light, where = w
         if seconds >= 3.0 and not confirmed and scores:
-            self.phantoms[light].append(sorted(scores)[len(scores) // 2])
+            score = sorted(scores)[len(scores) // 2]
+            self.phantoms[light].append(score)
+            if score >= self.tuned[light] and where is not None:
+                self.mistakes.append(("phantom", where))
+
+    def take_mistakes(self):
+        out = list(self.mistakes)
+        self.mistakes.clear()
+        return out
 
     @staticmethod
     def _on(c, ray, side, past):

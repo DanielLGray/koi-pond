@@ -102,6 +102,7 @@ until the grid looks square on the floor.</small></p>
 <span></span><button data-a=keystone data-v=down>&#9660;</button><span></span></div>
 <div class=g><button data-a=keystone data-v=done>Keep it</button><button data-a=keystone data-v=cancel>Undo</button>
 <button data-a=keystone data-v=reset>All corners back</button></div></div>
+<h2>Looking after itself</h2><div id=care><small>The first checkup is made this evening.</small></div>
 <p><small>Only people with this link can use it. A new link: koi-pond phone new-link</small></p>
 <script nonce="{nonce}">
 const base=location.pathname.replace(/\\/$/,'');
@@ -128,6 +129,12 @@ async function poll(){{
   for(const b of document.querySelectorAll('button[data-a=calm],button[data-a=mode],button[data-a=quiet]'))
    b.classList.toggle('on',now[b.dataset.a]===b.dataset.v);
   document.getElementById('ks').hidden=!s.keystone_editing;
+  let h='';const c=s.checkup;
+  if(c){{h+='<b>Last checkup</b> ('+esc(c.date)+'): '+(c.ok?'all good':esc(c.lines.length)+' to look at');
+   for(const l of c.lines)h+='<br>&middot; '+esc(l);}}
+  if(s.learned&&s.learned.length){{h+=(h?'<br><br>':'')+'<b>What it has learned</b>';
+   for(const l of s.learned)h+='<br>&middot; '+esc(l);}}
+  if(h)document.getElementById('care').innerHTML='<small>'+h+'</small>';
  }}catch(e){{document.getElementById('now').textContent='Can\\'t reach the pond'}}}}
 poll();setInterval(poll,2500);
 </script></html>"""

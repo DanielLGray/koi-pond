@@ -11,9 +11,80 @@ import math
 import socket
 import time
 
-KINDS = ("hand", "foot", "touch", "shake", "noir")
+KINDS = ("hand", "foot", "touch", "shake", "noir", "care")
+FLOOR = ("touch", "noir", "care")    # kinds only a floor camera sends: it's expected from then on (care.py)
 FRESH = 0.25      # hands and feet older than this are gone
 SIGHT_HISTORY = 1.0   # s of a low camera's legs kept, to pair them with the AI Camera's older picture
+
+
+def _num(v, lo, hi):
+    return type(v) in (int, float) and math.isfinite(v) and lo <= v <= hi
+
+
+def _care(data):
+    """A floor camera's own health ("care" messages, every few seconds): its Pi's temperature, power
+    and heat flags, whether its clock is synced, its frame rate, its picture's light, and now and
+    then a lens sample [detail, contrast] (care.lens_measure)."""
+    c = data.get("care")
+    if not isinstance(c, dict):
+        raise ValueError("care")
+    out = {}
+    if _num(c.get("temp"), 0, 150):
+        out["temp"] = round(float(c["temp"]), 1)
+    for k in ("volt", "hot", "synced"):
+        if isinstance(c.get(k), bool):
+            out[k] = c[k]
+    if _num(c.get("fps"), 0, 240):
+        out["fps"] = round(float(c["fps"]), 1)
+    lens = c.get("lens")
+    if isinstance(lens, list) and len(lens) == 2 and _num(lens[0], 0, 100) and _num(lens[1], 0, 255):
+        out["lens"] = [float(lens[0]), float(lens[1])]
+    if _num(data.get("light"), 0, 255):
+        out["light"] = float(data["light"])
+    return out
+
+
+class ClockFix:
+    """The SSH relay's correction for a floor camera's Pi whose clock is off. A Pi without a clock
+    battery starts from the time it last saved until it reaches the internet, perhaps hours out;
+    the pond drops everything more than 0.4 s old, so its touches would all go missing.
+
+    Each line's age on arrival is the delay plus how far its clock is out. The smallest in the
+    last 10 s is the clock (plus the smallest delay); over 0.15 s out, every line's time is moved
+    by it (and says so: "clock_fix"), until it's back under 0.08 s. Smaller differences are left
+    alone: fusion.Tuner learns those."""
+    WINDOW = 10.0
+    ON, OFF = 0.15, 0.08
+
+    def __init__(self):
+        self.samples = deque()
+        self.fixing = False
+
+    def __call__(self, line, now):
+        try:
+            data = json.loads(line)
+            t = float(data["time"])
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            return line
+        if not math.isfinite(t):
+            return line
+        self.samples.append((now, now - t))
+        while self.samples and now - self.samples[0][0] > self.WINDOW:
+            self.samples.popleft()
+        est = min(v for _, v in self.samples)
+        if abs(est) > self.ON:
+            self.fixing = True
+        elif abs(est) < self.OFF:
+            self.fixing = False
+        if not self.fixing:
+            return line
+        data["time"] = t + est
+        data["clock_fix"] = round(est, 3)
+        out = json.dumps(data).encode()
+        if len(out) > 2048:
+            del data["clock_fix"]
+            out = json.dumps(data).encode()
+        return out
 
 
 class Touch(tuple):
@@ -79,6 +150,11 @@ class Sensors:
         self.legs = defaultdict(lambda: deque(maxlen=64))   # source -> (stamp, [ray, ...]) lately
         self.views = {}         # source -> the edges of what a low camera sees [(P, Q), (P, Q)]
         self.noir_maps = None   # noirmap.NoirMaps: the pond's own maps for low cameras
+        self.heard = {}         # floor camera -> when it was last heard from (wall clock)
+        self.care = {}          # floor camera -> its own health, latest (care.FloorCare reads it)
+        self.lens = deque(maxlen=32)   # (floor camera, detail, contrast, light): lens samples to judge
+        self.clock = {}         # source -> (when, seconds): the relay fixing its clock, or how far out
+                                # the times of the messages it had to drop were
 
     def set_keystone(self, keystone):
         self.keystone = keystone
@@ -214,6 +290,28 @@ class Sensors:
         self.latencies.clear()
         return result
 
+    def care_report(self):
+        """{floor camera: its health}, with its light from its touch messages if it sends no care
+        messages (an older helper), and how far out its clock is when that's known lately."""
+        now = time.time()
+        out = {}
+        for src in set(self.heard) | set(self.clock):
+            h = dict(self.care.get(src, {}))
+            if "light" not in h:
+                light = self.metrics.get(f"touch@{src}", {}).get("light")
+                if _num(light, 0, 255):
+                    h["light"] = light
+            fix = self.clock.get(src)
+            if fix and now - fix[0] < 30:
+                h["clock_fix"] = fix[1]
+            out[src] = h
+        return out
+
+    def take_lens(self):
+        out = list(self.lens)
+        self.lens.clear()
+        return out
+
     def poll(self, scene, *, defer=False):
         """Read one frame of input. The app decides whether to wake before playing any effects."""
         now = time.time()
@@ -236,9 +334,22 @@ class Sensors:
                 stamp = float(data["time"])
                 age = now - stamp
                 if not -.1 <= age < .4:
+                    if src and math.isfinite(age) and abs(age) >= 1.0:
+                        self.clock[src] = (now, round(age, 1))     # (its clock is out: care.py says)
                     continue
                 if stamp <= self.latest_stamp.get(key, -math.inf) <= now + .1:
                     continue  # duplicate or older frame from this camera
+                if src and _num(data.get("clock_fix"), -1e7, 1e7):
+                    self.clock[src] = (now, float(data["clock_fix"]))
+                if kind in FLOOR and src:
+                    self.heard[src] = now
+                if kind == "care":
+                    h = _care(data)
+                    self.latest_stamp[key] = stamp
+                    if "lens" in h:
+                        self.lens.append((src, h["lens"][0], h["lens"][1], h.get("light")))
+                    self.care[src] = h
+                    continue
                 # The helper tracks three poses with two hands and two feet each.
                 raw = data.get("points", [])[:6]
                 points = [(float(x)*scene.w, float(y)*scene.h) for x, y in raw
@@ -320,7 +431,8 @@ class Sensors:
 if __name__ == "__main__":
     # The relay: `floor_input.py --pipe | ssh <pond> 'cd /opt/koi-pond && python3 -m koipond.sensors'`
     import sys
+    fix = ClockFix()      # (a floor camera's Pi whose clock is out: put right here)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as relay:
         for line in sys.stdin.buffer:
             if len(line) <= 2048:
-                relay.sendto(line, ("127.0.0.1", 8766))
+                relay.sendto(fix(line, time.time()), ("127.0.0.1", 8766))

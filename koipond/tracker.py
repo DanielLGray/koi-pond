@@ -24,6 +24,7 @@ class SharedDetections:
         self.captured = 0.0     # when the camera took the picture behind the latest points (monotonic)
         self.candidates = []    # the picture's people and pets at any score: (x, y, cls, score)
         self.lux = None         # the camera's idea of the room's light (libcamera), when it has one
+        self._lens = []         # lens samples (detail, contrast, mean) with nobody in the picture (care.py)
 
     def publish(self, points, kind, captured=None, candidates=None, lux=None):
         """captured: when the picture was taken (time.monotonic's clock: the camera's own timestamps
@@ -46,6 +47,15 @@ class SharedDetections:
     def set_photometric(self, value):
         with self._lock:
             self.photometric = max(0.85, min(1.0, float(value)))
+
+    def set_lens(self, detail, contrast, mean):
+        with self._lock:
+            self._lens = (self._lens + [(float(detail), float(contrast), float(mean))])[-16:]
+
+    def take_lens(self):
+        with self._lock:
+            out, self._lens = self._lens, []
+            return out
 
     def snapshot(self):
         with self._lock:

@@ -77,8 +77,9 @@ def main():
         path.unlink(missing_ok=True)
         ctl("daemon-reload")
         return
-    if not args.map or not args.map.is_file() or (args.pose and not args.pose.is_file()):
-        parser.error("Set up the map first and check the pose model path.")
+    # (a NoIR needs no map of its own: the pond learns where the floor is from its AI Camera)
+    if not args.map or (args.kind == "brio" and not args.map.is_file()) or (args.pose and not args.pose.is_file()):
+        parser.error("Set up the map first (--map; a NoIR's file may not exist yet) and check the pose model path.")
     if (args.kind == "brio" and args.host) or (args.kind == "noir" and args.pose):
         parser.error("--host is for NoIR and --pose is for Brio.")
     try:

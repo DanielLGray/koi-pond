@@ -199,8 +199,12 @@ main() {
   say "Installing systemd service"
   sed -e "s|@USER@|$RUN_USER|g" -e "s|@GROUP@|$RUN_GROUP|g" -e "s|@GROUPS@|${groups# }|g" \
     "$PREFIX/systemd/koi-pond.service" | $SUDO tee "$UNIT" >/dev/null
+  # The nightly timer for [update] overnight (it does nothing while that's off)
+  $SUDO install -m 644 "$PREFIX/systemd/koi-pond-update.service" /etc/systemd/system/koi-pond-update.service
+  $SUDO install -m 644 "$PREFIX/systemd/koi-pond-update.timer" /etc/systemd/system/koi-pond-update.timer
   $SUDO systemctl daemon-reload
   $SUDO systemctl enable -q koi-pond.service
+  $SUDO systemctl enable -q --now koi-pond-update.timer 2>/dev/null || warn "Couldn't start the overnight update timer"
 
   # ------------------------------------------------------------------ optional HDMI forcing
   if [ -n "${KOI_HDMI:-}" ]; then
