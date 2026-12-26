@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.18.1: fixes
+
+* **A low rumble was taken for singing** - a truck going by, footsteps, a washing machine, the lava
+  scene's own background - at around 1000 Hz, or even a note below zero. That kept the pond from
+  resting (a voice wakes it), set off the scenes' singing reactions, and in the piano scene
+  **crashed the pond** (it restarted a few seconds later). A note now has to be a real one: the
+  sound repeating, from 90 to 1000 Hz. The piano ignores a note that isn't one, whatever happens.
+* The microphone's thread keeps listening after an odd moment instead of stopping until a restart
+  (one way was a race while timing the Bluetooth speaker).
+* Finding devices: one USB serial device that errors when read (busy, or something else entirely)
+  stopped every other device being found - the microphone, the USB speaker, the light sensor. Now
+  it's passed over. What an adapter was last time is checked again, so a radar and a lidar swapped
+  between adapters are still found. `enabled = "auto"` with a port of its own is used when that
+  port is there.
+* Something plugged in while people played: the pond no longer reads a file every frame while it
+  waits for a quiet moment.
+* The Bluetooth speaker's thread no longer trips over the stream being closed at shutdown.
+
 ## 2.18.0: plug it in and it works
 
 * **Optional devices are found by themselves** (detect.py, `[devices] auto`): the radar and the

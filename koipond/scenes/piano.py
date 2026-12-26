@@ -42,6 +42,8 @@ class Piano(Scene):
         if kind != "voice":
             return super().hear(kind, value)
         import math
+        if not (isinstance(value[0], (int, float)) and math.isfinite(value[0]) and value[0] > 0):
+            return
         semis = 12 * math.log2(value[0] / 261.63)
         pc = round(semis) % 12
         steps = (0, 2, 4, 5, 7, 9, 11)

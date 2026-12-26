@@ -109,8 +109,9 @@ class Analyzer:
             self.floor = db
         over = db - self.floor + self.boost
         events = []
-        if self.tones is not None:
-            for f, hist in self.tones.items():
+        tones = self.tones          # (once: the pond's thread may set it at any moment)
+        if tones is not None:
+            for f, hist in tones.items():
                 hist.append((t, self._goertzel(x, f)))
         busy = t < self.quiet_until
         jump = db - (sum(self.recent) / len(self.recent)) if self.recent else 0.0
@@ -159,20 +160,30 @@ class Analyzer:
         if r[0] <= 1e-9:
             return None, 0.0
         r = r / r[0]
-        lo, hi = int(self.rate / HIGH_HZ), min(n - 2, int(self.rate / LOW_HZ))
-        seg = r[lo:hi]
-        if not len(seg):
+        lo, hi = int(self.rate / HIGH_HZ), min(n - 2, int(self.rate / LOW_HZ) + 1)
+        # A pitch repeats: the correlation dips below zero within the period and peaks again at it.
+        # A rumble (low noise: a truck, footsteps, the lava scene's own sound) only fades slowly
+        # and never comes back, so a peak must be a real one, after the first dip - never just
+        # the edge of the range.
+        below = np.nonzero(r[1:hi] < 0.0)[0]
+        if not len(below):
             return None, 0.0
-        top = float(seg.max())
+        start = max(lo, int(below[0]) + 1)
+        seg = r[start:hi]
+        peaks = np.nonzero((seg[1:-1] > seg[:-2]) & (seg[1:-1] >= seg[2:]))[0] + 1 if len(seg) >= 3 else []
+        if not len(peaks):
+            return None, 0.0
+        top = float(seg[peaks].max())
         if top < VOICE_CLEAR:
             return None, top
         # (the first peak nearly as high as the best: the period, not a multiple of it)
-        k = lo + int(np.argmax(seg >= 0.9 * top))
-        while k + 1 < hi and r[k + 1] > r[k]:
-            k += 1
+        k = start + int(next(p for p in peaks if seg[p] >= 0.9 * top))
         a, b, c = r[k - 1], r[k], r[k + 1]
-        shift = 0.5 * (a - c) / (a - 2 * b + c) if a - 2 * b + c < 0 else 0.0
-        return self.rate / (k + shift), top
+        shift = max(-0.5, min(0.5, 0.5 * (a - c) / (a - 2 * b + c))) if a - 2 * b + c < 0 else 0.0
+        hz = self.rate / (k + shift)
+        if not (LOW_HZ <= hz <= HIGH_HZ):
+            return None, top
+        return hz, top
 
     def _voice(self, t, over, busy):
         hz, clarity = self._pitch() if over >= VOICE_OVER else (None, 0.0)
@@ -339,7 +350,15 @@ class Ears:
                 if not raw or len(raw) < 2:
                     break
                 x = np.frombuffer(raw[:len(raw) // 2 * 2], dtype="<i2").astype(np.float32) / 32768.0
-                for ev in self.analyzer.feed(x, time.monotonic()):
+                try:
+                    heard = self.analyzer.feed(x, time.monotonic())
+                except Exception as e:  # noqa: BLE001 - one odd moment mustn't stop it listening
+                    self.errors += 1
+                    if self.errors <= 3:
+                        log.warning("Microphone: couldn't make sense of a moment's sound (%s)", e)
+                    self.analyzer.buf = np.zeros(0, dtype=np.float32)
+                    heard = []
+                for ev in heard:
                     with self.lock:
                         self.events.append(ev)
                         self.counts[ev[0]] = self.counts.get(ev[0], 0) + 1

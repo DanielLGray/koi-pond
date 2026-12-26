@@ -761,6 +761,7 @@ def run(args):
         speaker_test = None         # `koi-pond speaker test`: say hello once the speaker is connected
         speaker_timer = None        # ...after timing it with the microphone (hearing.SpeakerTimer)
         last_busy = -1e9            # someone seen or something touched (the rest clock): devices restart quietly
+        devices_restart_last = None  # (when the pond last restarted for something plugged in: Unix time)
         last_mash_heard = -1e9
         speaker_state = None
         unit = min(size) / 540.0      # the tuning below was done on a 960x540 picture
@@ -1582,10 +1583,12 @@ def run(args):
                 # Something plugged in or out: restart at a quiet moment to use it (detect.py) - at
                 # most every 10 minutes, so a loose plug can't keep the pond restarting
                 quiet_now = rest.state != "awake" or mono - last_busy > 60.0
-                try:
-                    recent = time.time() - float((state / "devices-restart").read_text()) < 600.0
-                except (OSError, ValueError):
-                    recent = False
+                if devices_restart_last is None:      # (read once: the last restart for this)
+                    try:
+                        devices_restart_last = float((state / "devices-restart").read_text())
+                    except (OSError, ValueError):
+                        devices_restart_last = 0.0
+                recent = 0.0 <= time.time() - devices_restart_last < 600.0
                 if quiet_now and not recent and walk is None and lesson is None and ks_edit is None:
                     try:
                         (state / "devices-restart").write_text(f"{time.time():.0f}\n")

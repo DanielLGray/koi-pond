@@ -257,8 +257,11 @@ class Speaker:
                 self.up = True
                 self.next_try, self.fails = 0.0, 0          # (it was there: once it's let go, straight back)
                 self._set("playing")
+            proc = self.proc            # (close() may take it away at any moment)
+            if proc is None:
+                continue
             try:
-                self.proc.stdin.write((self.mix() * 32767).astype("<i2").tobytes())
+                proc.stdin.write((self.mix() * 32767).astype("<i2").tobytes())
             except (BrokenPipeError, OSError, ValueError):
                 self.drops += 1
                 self.next_try = time.monotonic() + self.retry_s

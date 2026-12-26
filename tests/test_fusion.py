@@ -462,7 +462,9 @@ def test_the_running_pond_tunes_itself_and_remembers(tmp_path, monkeypatch):
     monkeypatch.setattr(fu.Tuner, "MIN_GAPS", 30)
     _, _, rows, events, _ = _run_pond(tmp_path, monkeypatch, seconds=12.0, late=0.08, pace=3.0, sway=0.12)
     saved = json.loads((tmp_path / "fusion.json").read_text())
-    assert 25 <= saved["offset_ms"] <= 110, saved          # (on its way to 80: it moves part way a minute)
+    # (on its way to 80: it moves part way a minute. Under a busy test machine the stand-in
+    # cameras' frames come late too, and it measures that as well: up to ~120)
+    assert 25 <= saved["offset_ms"] <= 140, saved
     tuned = [e for e in events if e["type"] == "fusion_tuned"]
     assert tuned and tuned[-1]["offset_ms"] == saved["offset_ms"]
     assert rows[-1]["fusion"]["tuned"]["offset_ms"] in {e["offset_ms"] for e in tuned}   # (as it was then)

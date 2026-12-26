@@ -91,7 +91,17 @@ def test_a_scan_finds_a_radar_and_a_lidar_at_once_and_remembers_them(tmp_path, m
     assert saved["serial"]["/dev/serial/by-id/usb-Silicon_Labs_CP2102-if00-port0"] == "radar"
     opened.clear()
     again = detect.scan(cfg, tmp_path, mod, run, ports=sorted(by_id))
-    assert again["radar"] == found["radar"] and opened == []          # (remembered: not asked again)
+    assert again == found                                             # (remembered: each asked as what it was first)
+    assert sorted(opened) == sorted([("/dev/serial/by-id/usb-Silicon_Labs_CP2102-if00-port0", 256000),
+                                     ("/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0", 230400)])
+    # Moved: the lidar on the adapter the radar was on, and the other way round
+    by_id["/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0"].kind = "radar"
+    by_id["/dev/serial/by-id/usb-Silicon_Labs_CP2102-if00-port0"].kind = "ld06"
+    moved = detect.scan(cfg, tmp_path, mod, run, ports=sorted(by_id))
+    assert moved["radar"] == "/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0"
+    assert moved["lidar"] == ("/dev/serial/by-id/usb-Silicon_Labs_CP2102-if00-port0", "ld06")
+    by_id["/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0"].kind = "ld06"
+    by_id["/dev/serial/by-id/usb-Silicon_Labs_CP2102-if00-port0"].kind = "radar"
     # Switched off in the config: not looked for
     cfg["radar"]["enabled"] = False
     cfg["lidar"]["enabled"] = True
@@ -165,6 +175,31 @@ def test_a_microphones_headphone_socket_isnt_taken_for_a_speaker():
     assert detect.usb_card("capture", run) == "plughw:CARD=Microphones,DEV=0"
     cards += "card 3: Device [USB PnP Sound Device], device 0: USB Audio [USB Audio]\n"
     assert detect.usb_card("playback", run) == "plughw:CARD=Device,DEV=0"
+
+
+def test_an_adapter_that_errors_doesnt_stop_the_others_being_found(tmp_path, monkeypatch):
+    by_id = {"/dev/ttyACM0": Device("broken"), "/dev/ttyUSB0": Device("radar")}
+    mod, opened = fake_serial(by_id)
+    real = mod.Serial
+
+    class Serial(real):
+        def read(self, n):
+            if self.dev.kind == "broken":
+                raise OSError("device reports readiness to read but returned no data")
+            return super().read(n)
+    mod.Serial = Serial
+    monkeypatch.setattr(detect, "light_sensor", lambda bus=1: None)
+    cards = "card 2: Device [USB PnP Sound Device], device 0: USB Audio [USB Audio]\n"
+    run = lambda cmd, **k: types.SimpleNamespace(stdout=cards)       # noqa: E731
+    found = detect.scan(config.load("/nonexistent.toml"), tmp_path, mod, run, ports=sorted(by_id))
+    assert found["radar"] == "/dev/ttyUSB0" and found["microphone"] == "plughw:CARD=Device,DEV=0"
+    # "auto" with a port of its own: used when that port is there (not probed)
+    cfg = config.load("/nonexistent.toml")
+    cfg["lidar"]["port"] = str(tmp_path / "ttyLIDAR")
+    cfg["radar"]["port"] = str(tmp_path / "ttyGONE")
+    (tmp_path / "ttyLIDAR").write_text("")
+    found = detect.scan(cfg, None, mod, run, ports=[])
+    assert found["lidar"] == (str(tmp_path / "ttyLIDAR"), "auto") and "radar" not in found
 
 
 @pytest.mark.parametrize("found_output", [True, False])

@@ -48,11 +48,12 @@ def serial_ports():
     return out
 
 
-def probe_serial(port, serial_mod=None, listen_s=0.7):
-    """What answers on this serial port: "radar", "ld06", "rplidar", or None."""
+def probe_serial(port, serial_mod=None, listen_s=0.7, first=None):
+    """What answers on this serial port: "radar", "ld06", "rplidar", or None. first: what it was
+    last time, asked first (a device moved to another adapter is still found)."""
     if serial_mod is None:
         import serial as serial_mod      # python3-serial (the installer adds it)
-    from .lidar import LDReader, Lidar
+    from .lidar import LDReader
     from .radar import BAUD as RADAR_BAUD, FrameReader
 
     def listen(baud, reader):
@@ -67,31 +68,53 @@ def probe_serial(port, serial_mod=None, listen_s=0.7):
                 if reader.feed(link.read(256)):
                     return True
             return False
+        except (OSError, ValueError) as e:     # (a busy or odd device: not one of ours)
+            log.debug("Couldn't read %s at %d (%s)", port, baud, e)
+            return False
         finally:
-            link.close()
+            try:
+                link.close()
+            except (OSError, ValueError):
+                pass
 
-    if listen(RADAR_BAUD, FrameReader()):
-        return "radar"
-    if listen(230400, LDReader()):
-        return "ld06"
-    for baud in (115200, 460800, 256000):
+    def rplidar():
+        for baud in (115200, 460800, 256000):
+            if _rp_probe(port, serial_mod, baud):
+                return True
+        return False
+
+    tries = {"radar": lambda: listen(RADAR_BAUD, FrameReader()), "ld06": lambda: listen(230400, LDReader()),
+             "rplidar": rplidar}
+    order = ([first] if first in tries else []) + [k for k in tries if k != first]
+    for kind in order:
+        if tries[kind]():
+            return kind
+    return None
+
+
+def _rp_probe(port, serial_mod, baud):
+    """True if an RPLIDAR answers on this port at this speed (its scan stopped again after)."""
+    from .lidar import Lidar
+    try:
+        link = serial_mod.Serial(port, baud, timeout=0.1)
+    except (OSError, ValueError):
+        return False
+    try:
+        if Lidar._handshake(link, "rplidar"):
+            try:                       # (stop the scan it just started: it's only a look)
+                from .lidar import RP_STOP, rp_command
+                link.write(rp_command(RP_STOP))
+            except (OSError, ValueError, ImportError):
+                pass
+            return True
+    except (OSError, ValueError):
+        pass
+    finally:
         try:
-            link = serial_mod.Serial(port, baud, timeout=0.1)
-        except (OSError, ValueError):
-            continue
-        try:
-            if Lidar._handshake(link, "rplidar"):
-                try:                       # (stop the scan it just started: it's only a look)
-                    from .lidar import RP_STOP, rp_command
-                    link.write(rp_command(RP_STOP))
-                except (OSError, ValueError, ImportError):
-                    pass
-                return "rplidar"
+            link.close()
         except (OSError, ValueError):
             pass
-        finally:
-            link.close()
-    return None
+    return False
 
 
 def light_sensor(bus=1):
@@ -159,6 +182,11 @@ def scan(cfg, state=None, serial_mod=None, run=subprocess.run, ports=None):
             known = {}
     want_radar = wants(cfg["radar"]["enabled"]) == "auto" and cfg["radar"]["port"] in ("", "auto")
     want_lidar = wants(cfg["lidar"]["enabled"]) == "auto" and cfg["lidar"]["port"] in ("", "auto")
+    # ("auto" with a port of its own: there if that port is)
+    if wants(cfg["radar"]["enabled"]) == "auto" and not want_radar and os.path.exists(cfg["radar"]["port"]):
+        found["radar"] = cfg["radar"]["port"]
+    if wants(cfg["lidar"]["enabled"]) == "auto" and not want_lidar and os.path.exists(cfg["lidar"]["port"]):
+        found["lidar"] = (cfg["lidar"]["port"], cfg["lidar"]["model"])
     if want_radar or want_lidar:
         try:
             if serial_mod is None:
@@ -169,11 +197,18 @@ def scan(cfg, state=None, serial_mod=None, run=subprocess.run, ports=None):
         for port in (serial_ports() if ports is None else ports):
             if serial_mod is None:
                 break
-            kind = known.get(port) if "/by-id/" in port else None
-            if kind is None:
-                kind = probe_serial(port, serial_mod)
-                if kind:
-                    known[port] = kind      # (nothing answering isn't kept: it may be switched on later)
+            if port in (found.get("radar"), (found.get("lidar") or ("",))[0]):
+                continue                    # (set in the config)
+            try:
+                # (what it was last time is asked first: quick, and still right if it was moved)
+                kind = probe_serial(port, serial_mod, first=known.get(port))
+            except Exception as e:  # noqa: BLE001 - one odd adapter mustn't stop the others being found
+                log.debug("Couldn't look at %s (%s)", port, e)
+                kind = None
+            if kind:
+                known[port] = kind          # (nothing answering isn't kept: it may be switched on later)
+            else:
+                known.pop(port, None)
             if kind == "radar" and "radar" not in found:
                 found["radar"] = port
             elif kind in ("ld06", "rplidar") and "lidar" not in found:

@@ -82,6 +82,61 @@ def test_singing_gives_its_note_and_a_shout_is_a_loud_voice():
     assert kinds(ev).get("shout") == 1 and kinds(ev).get("voice", 0) >= 4
 
 
+def test_a_rumble_isnt_singing_and_the_piano_never_gets_a_bad_note():
+    # Low noise - a truck going by, footsteps on the floor, the lava scene's own background - only
+    # fades slowly: there's no note in it (it used to come out as singing at 1000 Hz, or below zero)
+    for width in (60, 150, 400):
+        x = np.convolve(RNG.normal(0, 1, 3 * RATE), np.ones(width) / width, mode="same")
+        x = (x / np.std(x) * 10 ** (-24 / 20)).astype(np.float32)
+        events, _ = listen([bg(1.0), x])
+        assert not [e for e in events if e[1] in ("voice", "shout")], width
+    brown = np.cumsum(RNG.normal(0, 1, 3 * RATE))
+    brown = ((brown - np.convolve(brown, np.ones(2000) / 2000, mode="same")) / 400).astype(np.float32)
+    events, _ = listen([bg(1.0), brown])
+    assert not [e for e in events if e[1] == "voice"]
+    # Every note it gives is a voice's, across the range
+    for f0 in (95, 220, 523, 950):
+        events, _ = listen([bg(1.0), voice(1.0, f0, -30, vib=0.01)])
+        sung = [e[2][0] for e in events if e[1] == "voice"]
+        assert sung and abs(float(np.median(sung)) / f0 - 1) < 0.02, f0
+    from koipond import config
+    from koipond.scenes import make_scene
+    piano = make_scene("piano", (960, 540), config.load("/nonexistent.toml"), seed=1)
+    piano.now = 5.0
+    for bad in (-92.9, 0.0, float("nan"), float("inf")):
+        piano.hear("voice", (bad, 0.5))                        # (nothing lights up, and never a crash)
+    assert max(piano.lit) < 5.0
+
+
+def test_an_odd_moment_doesnt_stop_it_listening(tmp_path, monkeypatch):
+    raw = tmp_path / "mic.raw"
+    clip = np.concatenate([bg(1.0)] + [np.concatenate([clap(), bg(0.4)]) for _ in range(4)] + [bg(0.5)])
+    raw.write_bytes((clip * 32767).astype("<i2").tobytes())
+    script = tmp_path / "arecord"
+    script.write_text(f"#!/bin/bash\nif [ \"$1\" = -l ]; then echo 'card 2: Device [USB PnP Sound Device], "
+                      f"device 0: USB Audio [USB Audio]'; exit 0; fi\nexec cat {raw}\n")
+    script.chmod(0o755)
+    ears = hearing.Ears("", which=lambda n: str(script))
+    ears.RETRY_S = 0.3
+    real, calls = ears.analyzer.feed, []
+
+    def feed(x, t):
+        calls.append(t)
+        if len(calls) == 5:
+            raise ZeroDivisionError("odd")
+        return real(x, t)
+    ears.analyzer.feed = feed
+    ears.start()
+    try:
+        end, got = time.monotonic() + 10, []
+        while time.monotonic() < end and [e[0] for e in got].count("clap") < 3:
+            got += ears.take()
+            time.sleep(0.05)
+        assert [e[0] for e in got].count("clap") >= 3 and ears.thread.is_alive()
+    finally:
+        ears.close()
+
+
 def test_a_hum_that_never_wavers_is_a_machine():
     t = np.arange(int(6 * RATE)) / RATE
     chord = sum(np.sin(2 * np.pi * f * t) for f in (110, 165, 220, 262, 330)).astype(np.float32)
