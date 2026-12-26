@@ -21,7 +21,14 @@ DEFAULT_PATH = "/etc/koi-pond/config.toml"
 PRIVATE_SETTINGS = {"plug": ("password", "host"), "alerts": ("ntfy", "server"), "audio": ("speaker",)}
 
 DEFAULTS = {
-    "audio": {"enabled": True, "microphone": False, "volume": 100, "sensitivity": 100,
+    # Optional devices: "auto" (the default) uses each one that's plugged in; true / false say so
+    # whatever is plugged in. Plugging something in or out while it runs restarts the pond at a quiet
+    # moment, to use it (detect.py)
+    "devices": {"auto": True},
+    "audio": {"enabled": True, "microphone": "auto", "volume": 100, "sensitivity": 100,
+              # the wired sound: "auto" (a USB speaker if one is plugged in, else the Pi's own sound
+              # output), "default" (the Pi's own, always) or an ALSA device ("plughw:CARD=...,DEV=0")
+              "output": "auto",
               # A Bluetooth speaker (a Google Home...) for what can come a moment late: each scene's
               # background sound and the voice. Its address, set by `koi-pond speaker pair`. Splashes,
               # stomps and piano notes stay on the wired speaker (speaker.py)
@@ -32,14 +39,14 @@ DEFAULTS = {
               # The USB microphone ([audio] microphone = true): "" finds a USB one by itself, or part
               # of its name (arecord -l lists them). What it hears can wake the pond (hearing.py)
               "microphone_device": "", "mic_wakes": True},
-    "sensors": {"enabled": False, "smoothing": 0.55, "lead_ms": 25,
+    "sensors": {"enabled": True, "smoothing": 0.55, "lead_ms": 25,     # (listening for a floor camera costs nothing)
                 "fuse": True,    # a low camera's legs and the AI Camera's people together (koipond/fusion.py)
                 "tune": True},   # ...with its settings learned for the room as it plays
     # HLK-LD2450 radar on a USB serial adapter: someone's in the room even when the camera can't tell
-    "radar": {"enabled": False, "port": "auto", "max_range_m": 6.0, "hold_seconds": 60.0,
+    "radar": {"enabled": "auto", "port": "auto", "max_range_m": 6.0, "hold_seconds": 60.0,
               "floor": []},      # the radar's [x, y] (mm) of the floor test's corners 1-4: positions on the floor
     # BH1750 / TSL2591 on the Pi's I2C pins: the room's light, and the picture's brightness to match
-    "light": {"enabled": False, "sensor": "auto", "bus": 1, "adapt": True,
+    "light": {"enabled": "auto", "sensor": "auto", "bus": 1, "adapt": True,
               "dark_lux": 1.0, "bright_lux": 100.0, "min_brightness": 0.7},
     # Shelly smart plug for the projector (local network): power, and off at night if asked
     "plug": {"enabled": False, "host": "", "password": "", "poll_seconds": 15,
@@ -129,7 +136,7 @@ DEFAULTS = {
     },
     "lidar": {
         # A spinning 2D lidar on the floor at ankle height (RPLIDAR A1/C1, LDROBOT LD06/LD19): exact feet
-        "enabled": False,
+        "enabled": "auto",
         "model": "auto",       # auto | rplidar | ld06
         "port": "auto",
         "max_range_m": 6.0,
@@ -308,8 +315,16 @@ RANGES = {
 }
 
 
-def _coerce(default, v):
+# A device's switch: true, false, or "auto" (use it if it's plugged in: detect.py)
+SWITCHES = {("radar", "enabled"), ("light", "enabled"), ("lidar", "enabled"), ("audio", "microphone")}
+
+
+def _coerce(default, v, switch=False):
     """Convert v to the default's type, or raise ValueError."""
+    if switch:
+        if isinstance(v, bool) or v == "auto":
+            return v
+        raise ValueError(f"expected true, false or \"auto\", got {v!r}")
     if isinstance(default, bool):
         if isinstance(v, bool):
             return v
@@ -341,7 +356,7 @@ def _merge(base, extra, path=""):
                 log.warning("Config %s%s should be a table", path, k)
         else:
             try:
-                base[k] = _coerce(base[k], v)
+                base[k] = _coerce(base[k], v, (path.rstrip("."), k) in SWITCHES)
             except ValueError as e:
                 if k in PRIVATE_SETTINGS.get(path.rstrip("."), ()):
                     log.warning("Config %s%s must be a string - using the default", path, k)

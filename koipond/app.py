@@ -644,8 +644,31 @@ def run(args):
         from .sound import Sound
         effects = Effects()
         tint = Tint()
+        # What's plugged in: each optional device set to "auto" is used if it's there (detect.py)
+        from . import detect
+        found = {}
+        if cfg["devices"]["auto"] and not headless and not args.demo:
+            try:
+                found = detect.scan(cfg, state)
+            except Exception as e:  # noqa: BLE001 - finding devices must never stop the pond
+                log.warning("Couldn't look for plugged-in devices (%s)", e)
+        devwatch = detect.Watch(time.monotonic()) if cfg["devices"]["auto"] and live else None
+
+        def use(value, key):
+            return detect.wants(value) is True or (detect.wants(value) == "auto" and key in found)
         if not headless:
+            out = cfg["audio"]["output"]
+            device = found.get("output") if out == "auto" else (None if out == "default" else out)
+            if device and "AUDIODEV" not in os.environ:
+                # (the wired sound to a USB speaker: SDL's ALSA output, to that card)
+                os.environ["SDL_AUDIODRIVER"], os.environ["AUDIODEV"] = "alsa", device
+                log.info("Wired sound: %s", device)
             sound = Sound(cfg["audio"])
+            if device and not sound.effects and os.environ.get("AUDIODEV") == device:
+                log.warning("Couldn't play sound on %s: the Pi's own sound output instead", device)
+                os.environ.pop("AUDIODEV", None)
+                os.environ.pop("SDL_AUDIODRIVER", None)
+                sound = Sound(cfg["audio"])
             if cfg["audio"]["speaker"] and sound.music:
                 # A Bluetooth speaker for the background sounds and the voice (speaker.py)
                 from .speaker import Speaker
@@ -664,7 +687,7 @@ def run(args):
                         (state / "speaker.json").read_text())["latency_ms"] / 1000.0))
                 except (OSError, ValueError, KeyError, TypeError):
                     pass
-            if cfg["audio"]["microphone"] and not args.demo:
+            if use(cfg["audio"]["microphone"], "microphone") and not args.demo:
                 # A USB microphone: claps, shouts and singing - never words, nothing kept (hearing.py)
                 from .hearing import Ears
                 ears = Ears(cfg["audio"]["microphone_device"],
@@ -694,17 +717,18 @@ def run(args):
                     log.warning("Optional sensors unavailable: %s", exc)
         # Radar and light sensor: each in its own thread, so a missing or slow one never
         # holds up the picture
-        if cfg["radar"]["enabled"]:
+        if use(cfg["radar"]["enabled"], "radar"):
             from .radar import Radar
-            radar = Radar(cfg["radar"]).start()
+            radar = Radar(dict(cfg["radar"], port=found.get("radar") or cfg["radar"]["port"])).start()
             if cfg["radar"]["floor"]:
                 radar.use_keystone(ks)
-        if cfg["light"]["enabled"]:
+        if use(cfg["light"]["enabled"], "light"):
             from .lightsensor import LightSensor
-            light = LightSensor(cfg["light"]).start()
-        if cfg["lidar"]["enabled"]:
+            light = LightSensor(dict(cfg["light"], sensor=found.get("light") or cfg["light"]["sensor"])).start()
+        if use(cfg["lidar"]["enabled"], "lidar"):
             from .lidar import Lidar
-            lidar = Lidar(cfg["lidar"], size, state / "lidar.json").start()
+            port, model = found.get("lidar") or (cfg["lidar"]["port"], cfg["lidar"]["model"])
+            lidar = Lidar(dict(cfg["lidar"], port=port, model=model), size, state / "lidar.json").start()
             lidar.fit.use_keystone(ks)
         if not headless and (state / DEVICES).exists():
             # Clear old positions even when the last device was disabled in the config.
@@ -736,6 +760,7 @@ def run(args):
         care_lines, care_lines_at = {}, -1e9
         speaker_test = None         # `koi-pond speaker test`: say hello once the speaker is connected
         speaker_timer = None        # ...after timing it with the microphone (hearing.SpeakerTimer)
+        last_busy = -1e9            # someone seen or something touched (the rest clock): devices restart quietly
         last_mash_heard = -1e9
         speaker_state = None
         unit = min(size) / 540.0      # the tuning below was done on a 960x540 picture
@@ -1551,6 +1576,24 @@ def run(args):
                 if heard and cfg["audio"]["mic_wakes"]:
                     seen = True
             change = rest.update(dt, mono, seen, wake)
+            if seen or touched:
+                last_busy = mono
+            if devwatch is not None and devwatch.poll(time.monotonic()):
+                # Something plugged in or out: restart at a quiet moment to use it (detect.py) - at
+                # most every 10 minutes, so a loose plug can't keep the pond restarting
+                quiet_now = rest.state != "awake" or mono - last_busy > 60.0
+                try:
+                    recent = time.time() - float((state / "devices-restart").read_text()) < 600.0
+                except (OSError, ValueError):
+                    recent = False
+                if quiet_now and not recent and walk is None and lesson is None and ks_edit is None:
+                    try:
+                        (state / "devices-restart").write_text(f"{time.time():.0f}\n")
+                    except OSError:
+                        pass
+                    dlog.event("devices_changed")
+                    log.info("Restarting to use what was plugged in (or to stop using what was unplugged)")
+                    running, reason = False, "devices_changed"
             if rest.woken_at_night != woken:
                 rest.remember_wake(state / NIGHT_WOKEN, mono)
             if plug:

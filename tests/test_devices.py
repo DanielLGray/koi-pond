@@ -629,7 +629,8 @@ def test_config_checks_the_new_settings(tmp_path):
     cfg = config.load(str(c))
     assert cfg["radar"]["floor"] == [] and cfg["light"]["sensor"] == "auto"
     assert cfg["light"]["bright_lux"] > cfg["light"]["dark_lux"] and cfg["plug"]["poll_seconds"] == 5
-    assert not cfg["radar"]["enabled"] and not cfg["light"]["enabled"] and not cfg["plug"]["enabled"]
+    # (radar and light sensor: used if they're plugged in; the smart plug only when set up)
+    assert cfg["radar"]["enabled"] == "auto" and cfg["light"]["enabled"] == "auto" and not cfg["plug"]["enabled"]
 
 
 def test_plug_credentials_stay_out_of_session_logs_and_config_warnings(tmp_path, caplog):

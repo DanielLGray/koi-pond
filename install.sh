@@ -150,6 +150,34 @@ main() {
         $SUDO tee -a "$CONF_DIR/config.toml" >/dev/null
       say "Added the [rest] settings (rest when nobody's around, night hours) to your config"
     fi
+    # Before v2.18 the radar, light sensor, lidar, microphone and floor camera port were off until
+    # switched on. Now each is used when it's plugged in: lines still as they came become "auto".
+    # Once only: the [devices] section added at the end marks it done, so a later "false" stays.
+    if ! $SUDO grep -q '^\[devices\]' "$CONF_DIR/config.toml"; then
+      local tmp
+      tmp=$(mktemp)
+      # shellcheck disable=SC2016
+      $SUDO awk '
+        /^\[/ { sec = $1 }
+        (sec == "[radar]" || sec == "[light]" || sec == "[lidar]") && /^enabled = false[ \t]*$/ {
+          print "enabled = \"auto\"      # used when it is plugged in; true / false: whatever is plugged in"; next }
+        sec == "[sensors]" && /^enabled = false  # loopback sensor events/ {
+          print "enabled = true   # listen for floor camera helpers on this Pi (see docs/ROOM.md)"; next }
+        sec == "[audio]" && /^microphone = false  *# a USB microphone/ {
+          print "microphone = \"auto\"    # a USB microphone: claps, shouts and singing. auto: when one is plugged in. Nothing is recorded"; next }
+        { print }
+        END {
+          print ""
+          print "[devices]"
+          print "# Optional devices set to \"auto\" (radar, lidar, light sensor, USB microphone and speaker) are"
+          print "# used when they are plugged in (docs/ROOM.md). koi-pond devices shows what was found."
+          print "auto = true"
+        }' "$CONF_DIR/config.toml" > "$tmp"
+      $SUDO cp -p "$CONF_DIR/config.toml" "$CONF_DIR/config.toml.before-2.18"
+      $SUDO install -g "$RUN_GROUP" -m 640 "$tmp" "$CONF_DIR/config.toml"
+      rm -f "$tmp"
+      say "Devices are now used when they're plugged in (old copy: $CONF_DIR/config.toml.before-2.18)"
+    fi
   fi
   $SUDO install -d -o "$RUN_USER" -g "$RUN_GROUP" -m 755 "$STATE_DIR"
 

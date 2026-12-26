@@ -189,10 +189,17 @@ keep_days = 180         # delete logs older than this
 max_mb = 0              # keep the whole log folder under this size; 0 = 2% of the SD card
                         # (at least 200 MB, at most 4 GB: about 2.5 GB on a 128 GB card)
 
+[devices]
+# Optional devices set to "auto" (radar, lidar, light sensor, USB microphone, USB speaker) are used
+# when they're plugged in. Plug one in or out while the pond runs: it restarts at the next quiet
+# moment to use it. koi-pond devices shows what it found.
+auto = true
+
 [audio]
 enabled = true
 volume = 100           # playback percent. koi-pond volume 40
-microphone = false     # a USB microphone: claps, shouts and singing (koi-pond microphone on). Nothing is recorded
+microphone = "auto"    # a USB microphone: claps, shouts and singing. auto: when one's plugged in. Nothing is recorded
+output = "auto"        # the wired sound: auto (a USB speaker if one's plugged in, else the Pi's own), "default", or a device
 sensitivity = 100      # microphone percent, from 10 to 300
 microphone_device = "" # "" = the first USB microphone; or part of its name (arecord -l lists them)
 mic_wakes = true       # a voice or a clap in the room wakes a resting pond
@@ -207,7 +214,7 @@ touch = "wired"        # splashes and piano notes: on the Bluetooth speaker they
 [sensors]
 smoothing = 0.55       # higher gives new observations more weight, up to 1
 lead_ms = 25           # bounded motion prediction for hands and feet, 0 disables it
-enabled = false  # loopback sensor events (see docs/ROOM.md)
+enabled = true   # listen for floor camera helpers on this Pi (see docs/ROOM.md): costs nothing
 fuse = true      # a low NoIR or Brio and the AI Camera together: exact directions, touches under the foot
 tune = true      # learn as it plays: the two cameras' timing, match width, leg spacing, hold time and
                  # prediction; the NoIR's own map; the AI Camera's threshold for people (koi-pond walk: at once)
@@ -215,7 +222,7 @@ tune = true      # learn as it plays: the two cameras' timing, match width, leg 
 # Radar, light sensor and smart plug: see "Radar, light sensor and smart plug" in docs/ROOM.md.
 # `koi-pond devices --watch` shows what each one says.
 [radar]               # HLK-LD2450 on a USB serial adapter
-enabled = false
+enabled = "auto"      # auto: used when it's plugged in; true / false: whatever's plugged in
 port = "auto"         # or e.g. "/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0"
 max_range_m = 6.0     # ignore anyone further away
 hold_seconds = 60.0   # someone counts as there this long after the radar last saw them
@@ -224,7 +231,7 @@ floor = []            # the radar's [x, y] in mm of the floor test's corners 1-4
                       # the floor count, and the floor test shows where the radar puts them
 
 [light]               # BH1750 or TSL2591 on the Pi's I2C pins (sudo raspi-config nonint do_i2c 0)
-enabled = false
+enabled = "auto"      # auto: used when it answers on I2C
 sensor = "auto"       # auto | bh1750 | tsl2591
 # bus = 1             # the I2C bus (/dev/i2c-1 on the Pi's pins)
 adapt = true          # a dark room gets a dimmer picture (less glare), a bright one full brightness
@@ -241,7 +248,7 @@ night_off = false     # off for the night, on in the morning - only if the proje
 off_after_minutes = 2.0   # ...this long after the pond goes dark for the night
 
 [lidar]               # RPLIDAR A1/C1 or LDROBOT LD06/LD19 on the floor at ankle height, on a USB serial adapter
-enabled = false
+enabled = "auto"      # auto: used when it's plugged in (the radar and the lidar can both be)
 model = "auto"        # auto | rplidar | ld06
 port = "auto"
 max_range_m = 6.0

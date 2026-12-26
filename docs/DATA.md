@@ -104,6 +104,7 @@ Older days end in `.jsonl.gz`.
 | `checkup` | `ok`, `problems`, `worse` (how many), `rolled_back`: the nightly checkup (the whole report is in `checkup.json`) |
 | `checkup_note` | `ok`: the morning note went out |
 | `camera_mistake` | `kind` (miss / phantom), `cam` (camera pixels: the legs' line of sight, or the spot): the floor camera caught the AI Camera out, and a picture was asked for (in a study with pictures) |
+| `devices_changed` | something was plugged in or out: the pond restarts to use it (at a quiet moment, at most every 10 minutes) |
 | `game_level` | `scene`, `ease` (above 1 easier, below 1 harder), `was`: a game changed its difficulty for the children playing |
 | `favorite` | `scene`: the pond woke up to the kids' favourite scene |
 | `speaker` | `state` (connecting / playing / idle / not connected / unavailable): the Bluetooth speaker ([audio] speaker) |

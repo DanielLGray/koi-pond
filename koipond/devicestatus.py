@@ -56,16 +56,37 @@ def describe(data, now=None):
     return "\n".join(lines)
 
 
+NAMES = {"radar": "radar", "lidar": "floor lidar", "light": "light sensor", "microphone": "USB microphone",
+         "output": "USB speaker (the wired sound)"}
+
+
+def plugged(data):
+    """What the pond found plugged in at its last start (detect.py)."""
+    found = data.get("found") or {}
+    if not found:
+        return ["Plugged in: nothing optional found at the last start."]
+    out = ["Plugged in (found at the last start):"]
+    for k, v in found.items():
+        what = " ".join(map(str, v)) if isinstance(v, list) else str(v)
+        out.append(f"  {NAMES.get(k, k)}: {what}")
+    return out
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="koi-pond devices")
     ap.add_argument("--watch", action="store_true", help="keep updating (Ctrl+C to stop)")
     args = ap.parse_args(argv)
-    path = Path(os.environ.get("STATE_DIRECTORY") or "/var/lib/koi-pond") / "devices.json"
+    state = Path(os.environ.get("STATE_DIRECTORY") or "/var/lib/koi-pond")
+    path = state / "devices.json"
     while True:
         try:
             text = describe(json.loads(path.read_text()))
         except (OSError, ValueError):
-            text = "No device status yet: turn on radar, lidar, light or plug in the config and restart the pond."
+            text = "No device status yet: plug a radar, lidar or light sensor in (or set up the smart plug)."
+        try:
+            text = "\n".join(plugged(json.loads((state / "plugged.json").read_text())) + [text])
+        except (OSError, ValueError):
+            pass
         if args.watch:
             sys.stdout.write("\033[2J\033[H" + text + "\n")
             sys.stdout.flush()

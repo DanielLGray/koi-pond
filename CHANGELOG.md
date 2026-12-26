@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.18.0: plug it in and it works
+
+* **Optional devices are found by themselves** (detect.py, `[devices] auto`): the radar and the
+  floor lidar (each USB serial adapter listened to at each one's speed, so both can be plugged in
+  at once), a light sensor on I2C, a USB microphone, and a USB speaker for the wired sound
+  (`[audio] output = "auto"`). Their `enabled` is now "auto" by default: used when plugged in;
+  true / false still say so whatever is plugged in.
+* **Plugged in or out while it runs**: checked every 30 seconds; the pond restarts at the next quiet
+  moment to use it (at most every 10 minutes).
+* The floor camera's port is always listened on (`[sensors] enabled` is true by default).
+* `koi-pond devices` shows what was found; `koi-pond microphone auto`.
+* `koi-pond update` switches an existing config's untouched device lines to "auto" once (old copy:
+  config.toml.before-2.18); lines set by hand are kept.
+* A microphone's or webcam's headphone socket (a Yeti, a Brio...) is never taken for the speaker.
+
 ## 2.17.0: sound where you want it, and a microphone
 
 * **Where each kind of sound plays**: background, voice and touch sounds each on the wired speaker,

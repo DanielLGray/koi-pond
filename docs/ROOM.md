@@ -409,8 +409,8 @@ Keep both out of the walking area with the cables taped down, and don't point ei
 at the projector lens. Seen from the middle of a long side, the piano's keys run left to right, so a
 hand's position along them stays accurate even though it's above the floor.
 
-On the pond Pi: set `enabled = true` under `[sensors]` in the config and restart. The pond listens
-for these helpers on this Pi only (UDP port 8766). Keep the clocks synchronized (both Pis do this by
+On the pond Pi there's nothing to switch on: the pond always listens for these helpers, on this Pi
+only (UDP port 8766; `[sensors] enabled = false` stops it). Keep the clocks synchronized (both Pis do this by
 themselves when online).
 
 **Brio, on the pond Pi.** Install OpenCV (`sudo apt install python3-opencv`) and, for hands and feet,
@@ -617,7 +617,8 @@ feet are from above; the lidar knows. Commercial interactive floors use the same
   on their USB serial adapters.
 * Put it on the floor at one edge of the picture, or a little outside it, so it can see across the
   whole floor. Nothing in front of it should sit in the beam (chair legs are fine: it learns the room).
-* `[lidar] enabled = true`. It finds the adapter and the kind by itself.
+* Plug it in: the pond finds it (which adapter, and which kind) and uses it
+  ([Plugged in, found](#plugged-in-found)).
 * It learns where the picture is from the camera: while one person walks about alone, where the
   camera puts them and where the lidar sees them are paired up, and after enough pairs from all
   over the floor (a minute or two of walking around) the mapping is fitted, saved and improved.
@@ -629,9 +630,29 @@ feet are from above; the lidar knows. Commercial interactive floors use the same
 * If it's moved, it notices (it stops lining up with the camera) and learns again. `koi-pond lidar
   relearn` starts again by hand.
 
+## Plugged in, found
+
+The optional devices "just work": with `[devices] auto = true` (the default), each one set to
+`"auto"` (the default) is used when it's plugged in, and left alone when it isn't.
+
+| Device | How it's found |
+|---|---|
+| Radar (LD2450), floor lidar (LD06/LD19, RPLIDAR) | each USB serial adapter is listened to at each one's speed until one answers, so both can be plugged in at once (and what each adapter was is remembered) |
+| Light sensor (BH1750, TSL2591) | it answers on I2C (I2C has to be on) |
+| USB microphone | `arecord -l` lists a USB sound card that records ([A USB microphone](#a-usb-microphone)) |
+| USB speaker | `aplay -l` lists a USB sound card that plays (not a microphone's or webcam's headphone socket): the wired sound goes there. If it picks the wrong one, `[audio] output = "default"` keeps the Pi's own output |
+| The floor camera (NoIR on its 3A+) | nothing to find: the pond always listens for it |
+
+While it runs, it checks what's plugged in every 30 seconds. When something is plugged in or out, it
+restarts at the next quiet moment (nobody about for a minute, or resting) to use it - at most every
+10 minutes, so a loose plug can't keep it restarting. A device's `enabled = true` uses it whatever
+(it keeps trying), `enabled = false` (or `koi-pond microphone off`) never does. `koi-pond devices`
+shows what was found.
+
 ## Radar, light sensor and smart plug
 
-Each is optional and works on its own; turn it on in the config (`koi-pond config`) and restart.
+Each is optional and works on its own. The radar and the light sensor are found and used when
+they're plugged in ([Plugged in, found](#plugged-in-found)); the smart plug needs its address.
 `koi-pond devices` shows what each one says right now (`--watch` keeps it on screen).
 
 **Radar (HLK-LD2450).** Knows someone is in the room when the camera can't tell: a dark room, a
@@ -640,7 +661,7 @@ child behind the light. It keeps the pond from resting while someone's there, an
 * Wiring: the radar to a USB serial adapter (3.3 V logic: CP2102 or CH340), adapter into the Pi:
   radar 5V to the adapter's 5V, GND to GND, radar TX to adapter RX, radar RX to adapter TX.
 * Mount it on a wall about 1.5 m up, facing the floor, no more than 6 m from the far side.
-* `[radar] enabled = true`. It finds the adapter by itself (`port = "auto"`).
+* Plug it in: the pond finds it, even with a lidar on another adapter.
 * It tracks people moving much better than people sitting perfectly still, so someone counts as
   there for `hold_seconds` (60) after it last saw them.
 * Optional, so a grown-up on the sofa doesn't keep it awake: show the floor test, run
@@ -657,7 +678,7 @@ a dark room (less glare) rising to full brightness in a bright one, slowly (over
 * Wiring to the Pi's pins: VIN to 3.3 V (pin 1), GND to pin 6, SDA to pin 3, SCL to pin 5.
 * Point it away from the picture (at the ceiling, or out into the room). If it sees the projection,
   dimming the picture darkens its reading, which dims the picture more.
-* `[light] enabled = true`. It finds which sensor it is by itself.
+* Wire it up and reboot: the pond finds it and which sensor it is.
   If readings stop, the pond falls back to camera compensation when enabled.
 
 **Smart plug (Shelly).** The projector's power through a Shelly plug on your Wi-Fi, used locally (no
@@ -738,10 +759,11 @@ while the Bluetooth one isn't connected.
 
 ## A USB microphone
 
+Plug it in: within a minute or so (at a quiet moment) the pond restarts and starts listening.
+
 ```
-koi-pond microphone on     # finds a USB microphone, turns listening on, restarts
 koi-pond microphone test   # 15 seconds of what it hears: loudness, claps, shouts, singing
-koi-pond microphone off
+koi-pond microphone off    # never listen, even with one plugged in (auto: back to listening when it is)
 ```
 
 What it listens for (koipond/hearing.py), 16 ms at a time, against the room's own background noise
@@ -770,8 +792,9 @@ count them (`hearing` in the metrics). While the pond makes a sound itself (a sp
 the Bluetooth speaker allowing for its delay) it ignores what it hears, so it never hears itself.
 
 It reads the microphone with `arecord` (alsa-utils), from the first USB microphone `arecord -l`
-lists; `[audio] microphone_device` picks another by part of its name. Unplugged, it looks again every
-30 seconds; the nightly checkup says so if it wasn't working much of the day. `[audio] sensitivity`
+lists; `[audio] microphone_device` picks another by part of its name. A webcam's microphone counts
+too. Unplugged, it looks again every 30 seconds; the nightly checkup says so if it wasn't working
+much of the day. `[audio] sensitivity`
 (10 to 300%) makes it keener or deafer: 200% hears a clap half as loud.
 
 **It times the Bluetooth speaker.** With the microphone on, `koi-pond speaker test` first beeps on

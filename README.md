@@ -313,7 +313,7 @@ when recovery succeeds. OS packages and settings are outside this rollback.
 | `koi-pond controls` | [Private dashboard over SSH](docs/ROOM.md#adult-controls-and-play). |
 | `koi-pond volume 50` | Set playback volume to 50% during play. |
 | `koi-pond sensitivity 80` | Set microphone sensitivity to 80% if enabled. |
-| `koi-pond microphone [on\|off\|test]` | A [USB microphone](docs/ROOM.md#a-usb-microphone): claps, shouts and singing make the scenes react, and a voice wakes the pond. Nothing is recorded. |
+| `koi-pond microphone [on\|auto\|off\|test]` | A [USB microphone](docs/ROOM.md#a-usb-microphone): used when it's plugged in; claps, shouts and singing make the scenes react, and a voice wakes the pond. Nothing is recorded. |
 | `koi-pond calm [on\|off\|auto]` | [Calm mode](docs/ROOM.md#calm-mode): slower, dimmer, quieter, only the gentle scenes. `auto` follows `calm.enabled` and `calm.hours`. |
 | `koi-pond phone [on\|off\|link\|new-link]` | [Pond controls on a phone](docs/ROOM.md#the-phone-page) on your home Wi-Fi. `on` shows the link and a QR code. |
 | `koi-pond alerts [topic\|off\|test]` | [Notes to your phone](docs/ROOM.md#alerts-on-your-phone) (ntfy app) when the pond needs a grown-up. |

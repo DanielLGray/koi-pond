@@ -32,7 +32,8 @@ Usage: koi-pond <command>
   speaker [pair [NAME]|test|off]   a Bluetooth speaker (a Google Home...) for the background
                 sounds and the voice; splashes and piano notes stay on the wired speaker
   speaker mode [background|voice|touch wired|speaker|both]   where each kind of sound plays
-  microphone [on|off|test]   a USB microphone: claps, shouts and singing (nothing is recorded)
+  microphone [on|auto|off|test]   a USB microphone: claps, shouts and singing (nothing is recorded);
+                auto (the default) uses one when it's plugged in
   weather [place]   check the weather badge's internet weather (and where it thinks you are)
   status        is it running?
   logs          follow the log (Ctrl+C to stop)
@@ -401,6 +402,10 @@ speaker_cmd() {
       echo "The pond says hello once the speaker is connected (within 20 seconds), else on the wired one."
       local mic
       mic=$(cd "$APP" && KOI_CONFIG="$CONFIG" python3 -c 'from koipond.config import load; print(load()["audio"]["microphone"])' 2>/dev/null || true)
+      if [ "$mic" = auto ]; then          # (used if one's plugged in: did the pond find one?)
+        mic=$(python3 -c 'import json,sys; print(bool(json.load(open(sys.argv[1])).get("found", {}).get("microphone")))' \
+          "$STATE/plugged.json" 2>/dev/null || true)
+      fi
       [ "$mic" = True ] || exit 0
       echo "First it beeps on each speaker, and the microphone times the Bluetooth one..."
       for _i in $(seq 1 30); do
@@ -478,7 +483,9 @@ PY
 # A USB microphone (koipond/hearing.py): read with arecord; claps, shouts and singing, never words
 microphone_cmd() {
   case "${1:-}" in
-    on)
+    on | auto)
+      local value=true
+      [ "$1" = auto ] && value=auto
       if ! command -v arecord >/dev/null; then
         echo "Installing alsa-utils (arecord)..."
         sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends alsa-utils >/dev/null \
@@ -486,13 +493,19 @@ microphone_cmd() {
       fi
       local found
       found=$(arecord -l 2>/dev/null | grep -i "^card .*usb" | head -1 || true)
+      if [ -z "$found" ] && [ "$value" = auto ]; then
+        set_audio microphone auto || exit 1
+        sudo systemctl try-restart "$SERVICE"
+        echo "No USB microphone plugged in yet: the pond starts listening when one is (at the next quiet moment)."
+        exit 0
+      fi
       if [ -z "$found" ]; then
         echo "No USB microphone found (arecord -l lists what there is). Plug it in and try again;"
         echo "a microphone without USB in its name: set [audio] microphone_device to part of its name."
         exit 1
       fi
       echo "Found: $found"
-      set_audio microphone true || exit 1
+      set_audio microphone "$value" || exit 1
       sudo systemctl try-restart "$SERVICE"
       echo "Listening: claps and shouts make each scene do something big, singing makes ripples, bubbles,"
       echo "fireflies, shooting stars or the piano's keys light up, and a voice in the room wakes the pond."
@@ -500,7 +513,7 @@ microphone_cmd() {
     off)
       set_audio microphone false || exit 1
       sudo systemctl try-restart "$SERVICE"
-      echo "Microphone off." ;;
+      echo "Microphone off, even when one is plugged in (koi-pond microphone auto: use one when it is)." ;;
     test)
       systemctl is-active --quiet "$SERVICE" || { echo "The pond isn't running."; exit 1; }
       echo "Clap, shout or sing near the microphone (15 seconds):"
@@ -522,9 +535,13 @@ print("  %s: loudness %-30s claps %d, shouts %d, singing %d  last: %s" % (h.get(
     "")
       local on
       on=$(cd "$APP" && KOI_CONFIG="$CONFIG" python3 -c 'from koipond.config import load; print(load()["audio"]["microphone"])' 2>/dev/null || true)
-      echo "Microphone: $([ "$on" = True ] && echo on || echo off)"
+      case "$on" in
+        True) echo "Microphone: on" ;;
+        auto) echo "Microphone: used when a USB one is plugged in (koi-pond microphone off: never)" ;;
+        *) echo "Microphone: off (koi-pond microphone auto: use one when it's plugged in)" ;;
+      esac
       arecord -l 2>/dev/null | grep -i "^card" | sed 's/^/  /' || true ;;
-    *) echo "Usage: koi-pond microphone [on | off | test]"; exit 1 ;;
+    *) echo "Usage: koi-pond microphone [on | auto | off | test]"; exit 1 ;;
   esac
 }
 
