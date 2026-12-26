@@ -15,6 +15,7 @@ See docs/ROOM.md for where each camera goes.
 it opens a window; on a Pi without a screen it prints an address to open on a phone instead.
 """
 import argparse
+from collections import deque
 import glob
 import hashlib
 import json
@@ -30,6 +31,7 @@ import cv2
 import numpy as np
 
 SIZE = (640, 480)
+STEADY = 45     # frames (2-3 s on a 3A+): the room's light changed and stayed changed, so learn it again
 # Where the floor test's numbered corner brackets sit: 16 px in from each edge at 960x540, i.e.
 # 16/540 of the picture's shorter side (koipond/scenes/test.py)
 CORNER_INSET = 16 / 540
@@ -311,6 +313,10 @@ def run():
     frames = 0
     throttled = False
     src = args.name or ("noir" if args.noir else "brio" if args.camera == "brio" else "camera")
+    baseline = None
+    recent = deque(maxlen=STEADY)
+    relearning = False
+    drift = False
     while True:
         frame = read_frame(cap)
         stamp = time.time()
@@ -322,6 +328,12 @@ def run():
         if args.line > 0:
             row = min(h - 1, int(h * args.line))
             mask = cv2.medianBlur(bg.apply(gray), 3) == 255
+
+        def send(kind, points):
+            mapped = cv2.perspectiveTransform(np.float32([points]), transform)[0].tolist() if points else []
+            emit(dict(kind=kind, src=src, map_id=map_id, time=stamp, points=mapped, light=light,
+                      drift=bool(drift), throttled=throttled))
+
         if len(warm) < 60:
             warm.append(light)
             if args.line > 0 and not args.touch_width and len(warm) >= 20:
@@ -329,8 +341,30 @@ def run():
                 if len(warm) == 60:
                     min_width = int(np.clip(np.percentile(widths, 95)+2, 6, 18))
                     print(f"Clear-floor touch width: {min_width} px", file=sys.stderr)
+            if len(warm) == 60:
+                baseline = float(np.median(warm))
+            if relearning:      # (the pond keeps hearing from this camera while it learns the floor)
+                drift = True
+                if args.noir:
+                    send("noir", [])
+                send("touch", [])
+                relearning = len(warm) < 60
             continue
-        drift = abs(light - np.median(warm)) > 35
+        drift = abs(light - baseline) > 35
+        recent.append(light)
+        if drift and len(recent) == STEADY and max(recent) - min(recent) <= 10:
+            # Day to night, a lamp, the blinds: it used to wait for the old light to come back, so
+            # touches could stop for the whole evening. Learn the floor in the new light instead.
+            print(f"The room's light changed ({baseline:.0f} to {light:.0f}) and stayed: "
+                  "learning the floor again", file=sys.stderr)
+            settled = float(np.median(recent))
+            recent.clear()
+            if args.line > 0:
+                bg = cv2.createBackgroundSubtractorMOG2(history=300, detectShadows=True)
+                warm, widths, active, relearning = [], [], [], True
+                min_width = args.touch_width
+                continue
+            baseline, drift = settled, False      # (hands and feet only: nothing to learn but the light)
         if stamp-last >= 3:
             if args.noir:
                 try:
@@ -341,11 +375,6 @@ def run():
             print(f"{frames/(stamp-last):.1f} fps, light {light:.0f}, throttled {throttled}",
                   "recalibrate lighting" if drift else "", file=sys.stderr)
             frames, last = 0, stamp
-
-        def send(kind, points):
-            mapped = cv2.perspectiveTransform(np.float32([points]), transform)[0].tolist() if points else []
-            emit(dict(kind=kind, src=src, map_id=map_id, time=stamp, points=mapped, light=light,
-                      drift=bool(drift), throttled=throttled))
 
         if args.pose:
             result = pose.detect(mp.Image(image_format=mp.ImageFormat.SRGB,

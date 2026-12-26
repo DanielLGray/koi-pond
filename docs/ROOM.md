@@ -341,9 +341,18 @@ Check disk space and write permissions, then retry on the same page. New picture
 `--camera brio` finds the Brio by name. The helper refuses the camera port used by the AI Camera.
 `--line 0` turns off the touch strip, which suits a camera this high.
 
-**NoIR, on its own Pi.** Install Picamera2 and OpenCV (`sudo apt install python3-picamera2
-python3-opencv`), copy `tools/floor_input.py` over, and give that Pi an SSH key for the pond Pi.
-With the floor test showing:
+**NoIR, on its own Pi.** Install Picamera2 and OpenCV (`sudo apt install --no-install-recommends
+python3-picamera2 python3-opencv`; leaving out the recommended desktop packages saves the 3A+'s
+memory), fetch the two helpers, and give that Pi an SSH key for the pond Pi:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/DanielLGray/koi-pond/main/tools/floor_input.py
+curl -fsSLO https://raw.githubusercontent.com/DanielLGray/koi-pond/main/tools/floor_service.py
+ssh-keygen -t ed25519 && ssh-copy-id pi@koipond.local
+```
+
+The 3A+ takes the standard (wide, 15-pin) camera cable that comes with the camera, not the
+narrow Pi 5 one. With the floor test showing:
 
 ```sh
 python3 floor_input.py --noir --map noir.npy --setup
@@ -353,8 +362,9 @@ python3 floor_input.py --noir --map noir.npy --pipe | ssh pi@koipond.local 'cd /
 The touch strip is the line at `--line` (default 0.9 of the way down the picture). Run
 `koi-pond scene test` and step across it. Look for a TOUCH ring under each foot. Two separated
 feet should produce two rings. Test it against shadows and the moving projection. A change
-of over 35 grey levels in the room's light pauses touches until it settles. It also reports the Pi's
-thermal throttling.
+of over 35 grey levels in the room's light pauses touches. If the new light lasts (2-3 seconds,
+like a lamp switched off at dusk), the helper learns the floor again in it. Keep the floor clear
+for those 60 frames. It also reports the Pi's thermal throttling.
 
 ### Keep optional cameras running
 
@@ -368,8 +378,8 @@ systemctl --user status koi-brio.service
 ```
 
 For a low Brio dedicated to strip touches, replace the pose option with `--line 0.9`.
-For the future NoIR, copy both `floor_service.py` and `floor_input.py` to the same directory on the
-3A+, set up its map and confirm its SSH key works. Run on the 3A+ only
+For the NoIR, keep `floor_service.py` and `floor_input.py` in the same directory on the 3A+,
+set up its map and confirm its SSH key works. Run on the 3A+ only
 
 ```sh
 python3 floor_service.py noir --map ~/noir.npy --host pi@koipond.local --boot

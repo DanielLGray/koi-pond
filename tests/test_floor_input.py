@@ -171,6 +171,34 @@ def test_a_step_across_the_strip_becomes_a_touch_with_its_source(tmp_path):
     assert 0.25 < x < 0.6 and 0.85 < y < 0.95          # where the foot crossed, as a fraction of the floor
 
 
+
+def test_touches_come_back_after_the_room_light_changes_for_good(tmp_path):
+    """Evening: the light drops and stays down. Touches used to wait for the old light forever."""
+    video = tmp_path / "evening.avi"
+    out = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"MJPG"), 30, (640, 480))
+    rng = np.random.default_rng(2)
+    for i in range(330):
+        level = 150 if i < 100 else 80                    # (the lights go off at frame 100)
+        img = np.full((480, 640, 3), level, np.uint8) + rng.integers(0, 3, (480, 640, 3), dtype=np.uint8)
+        if i > 270:
+            x = 200 + (i - 270) * 4
+            cv2.rectangle(img, (x, 380), (x + 40, 470), (230, 230, 230), -1)     # a foot
+        out.write(img)
+    out.release()
+    np.save(tmp_path / "floor.npy", fi.transform_from([(0, 0), (640, 0), (640, 480), (0, 480)], 16 / 9))
+    run = subprocess.run([sys.executable, str(REPO / "tools" / "floor_input.py"), "--camera", str(video),
+                          "--map", str(tmp_path / "floor.npy"), "--pipe", "--name", "noir"],
+                         capture_output=True, text=True, timeout=60)
+    events = [json.loads(line) for line in run.stdout.splitlines()]
+    assert "learning the floor again" in run.stderr
+    assert any(e["drift"] for e in events)                         # (paused while it relearned...)
+    assert not any(e["drift"] for e in events[-20:])               # (...and not for good)
+    touches = [e for e in events if e["kind"] == "touch" and e["points"]]
+    assert touches, run.stderr[-500:]
+    assert len(touches) <= 3                                       # (the light change itself isn't a touch)
+    x, y = touches[0]["points"][0]
+    assert 0.25 < x < 0.6 and 0.85 < y < 0.95
+
 # ------------------------------------------------------------------ the pond's side
 def _reader(monkeypatch, packets, now=100.0):
     from koipond import sensors

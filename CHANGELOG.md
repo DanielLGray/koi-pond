@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.11.11: the NoIR, ready for the 3A+
+
+* **Touches stopped for good after the room's light changed.** The Brio/NoIR helper paused touches
+  when the light moved more than 35 grey levels from what it saw at start, and waited for that light
+  to come back: a helper started in daylight gave no touches all evening, the time the NoIR and
+  its infrared light are for. When the new light holds for 2-3 seconds, it now learns the floor
+  again in it (a pose-only Brio just takes the new light as normal).
+* docs/ROOM.md: fetching the two helpers onto the 3A+, the lighter Picamera2 install, and which
+  camera cable fits it.
+
 ## 2.11.10: fixes from a fourth review
 
 * **How camera processes end.** `koi-pond diagnostics` counts how they ended
