@@ -199,6 +199,7 @@ sensitivity = 100      # microphone percent, from 10 to 300
 smoothing = 0.55       # higher gives new observations more weight, up to 1
 lead_ms = 25           # bounded motion prediction for hands and feet, 0 disables it
 enabled = false  # loopback sensor events (see docs/ROOM.md)
+fuse = true      # a low NoIR or Brio and the AI Camera together: exact directions, touches under the foot
 
 # Radar, light sensor and smart plug: see "Radar, light sensor and smart plug" in docs/ROOM.md.
 # `koi-pond devices --watch` shows what each one says.

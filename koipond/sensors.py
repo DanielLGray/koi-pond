@@ -13,6 +13,23 @@ import time
 
 KINDS = ("hand", "foot", "touch", "shake", "noir")
 FRESH = 0.25      # hands and feet older than this are gone
+SIGHT_HISTORY = 0.5   # s of a low camera's legs kept, to pair them with the AI Camera's older picture
+
+
+class Touch(tuple):
+    """A touch's (x, y) on the floor, with the low camera's line of sight through it when it sent
+    one (koipond/fusion.py places the touch along it)."""
+    ray = None
+
+
+def _pair(value, scene):
+    """[[x, y], [x, y]] (fractions of the floor) in pond pixels. Rays reach off the floor (the
+    low camera sits beyond its edge), but not absurdly far."""
+    (a, b), (c, d) = value
+    v = [float(a), float(b), float(c), float(d)]
+    if not all(math.isfinite(x) and -4.0 <= x <= 5.0 for x in v):
+        raise ValueError("ray")
+    return (v[0] * scene.w, v[1] * scene.h), (v[2] * scene.w, v[3] * scene.h)
 
 
 def fuse(primary, secondary, radius):
@@ -59,6 +76,7 @@ class Sensors:
         self.recent = deque(maxlen=48)
         self.keystone = None
         self.maps = {}
+        self.legs = defaultdict(lambda: deque(maxlen=32))   # source -> (stamp, [ray, ...]) lately
 
     def set_keystone(self, keystone):
         self.keystone = keystone
@@ -68,6 +86,7 @@ class Sensors:
         self.recent.clear()
         self.actions.clear()
         self.pending.clear()
+        self.legs.clear()
 
     def _project(self, src, map_id, points):
         from .geometry import apply
@@ -82,6 +101,57 @@ class Sensors:
         if transform is None:
             return points
         return [apply(transform, x, y) for x, y in points]
+
+    def _sights(self, data, raw, points, scene):
+        """(each touch's line of sight or None, the strip's legs or None) from a touch message.
+        A helper from before lines of sight, or a broken one, still gives its touches."""
+        sights, legs = [None] * len(points), None
+        try:
+            near = data.get("near")
+            if isinstance(near, list) and len(near) == len(raw) == len(points):
+                sights = [_pair(((x / scene.w, y / scene.h), q), scene) for (x, y), q in zip(points, near)]
+            if "legs" in data:
+                legs = [_pair(r, scene) for r in data["legs"][:6]]
+        except (ValueError, TypeError, KeyError, OverflowError, AttributeError, RecursionError):
+            return [None] * len(points), None
+        return sights, legs
+
+    def _project_ray(self, src, ray):
+        p, q = self._project_points(src, list(ray))
+        return p, q
+
+    def _project_points(self, src, points):
+        transform = self.maps.get(src, (None, None))[1]
+        if transform is None:
+            return points
+        from .geometry import apply
+        return [apply(transform, x, y) for x, y in points]
+
+    def rays(self, at=None):
+        """The legs the low cameras see, as lines of sight (pond pixels): from each camera, its
+        frame nearest `at` (the wall clock's time of the AI Camera's picture), or its latest."""
+        now = time.time()
+        out = []
+        for frames in self.legs.values():
+            fresh = [f for f in frames if now - f[0] <= SIGHT_HISTORY]
+            if not fresh:
+                continue
+            if at is None:
+                stamp, legs = fresh[-1]
+                if now - stamp > FRESH:
+                    continue
+            else:
+                stamp, legs = min(fresh, key=lambda f: abs(f[0] - at))
+                if abs(stamp - at) > .1:
+                    continue
+            out += legs
+        return out
+
+    def place(self, people, fusion):
+        """Touches moved from the touch line to where the person who made them stands."""
+        for i, a in enumerate(self.actions):
+            if isinstance(a, Touch) and a.ray is not None:
+                self.actions[i] = Touch(fusion.place(a, a.ray, people))
 
     def presented(self):
         now = time.time()
@@ -129,18 +199,29 @@ class Sensors:
                 if stamp <= self.latest_stamp.get(key, -math.inf) <= now + .1:
                     continue  # duplicate or older frame from this camera
                 # The helper tracks three poses with two hands and two feet each.
-                points = [(float(x)*scene.w, float(y)*scene.h) for x, y in data.get("points", [])[:6]
+                raw = data.get("points", [])[:6]
+                points = [(float(x)*scene.w, float(y)*scene.h) for x, y in raw
                           if math.isfinite(float(x)) and math.isfinite(float(y))]
                 light = float(data.get("light", 0))
                 if not math.isfinite(light):
                     continue
+                # A low camera's lines of sight: each touch's own, and every leg on its strip
+                sights, legs = [None] * len(points), None
+                if kind == "touch":
+                    sights, legs = self._sights(data, raw, points, scene)
                 if self.keystone and kind != "shake":
                     map_id = data.get("map_id", "")
                     if not isinstance(map_id, str) or len(map_id) > 32:
                         continue
                     points = self._project(src, map_id, points)
+                    sights = [r and self._project_ray(src, r) for r in sights]
+                    if legs:
+                        legs = [self._project_ray(src, r) for r in legs]
                 # A wider picture can bring points outside the old canvas back into view.
-                points = [(x, y) for x, y in points if 0 <= x <= scene.w and 0 <= y <= scene.h]
+                kept = [i for i, (x, y) in enumerate(points) if 0 <= x <= scene.w and 0 <= y <= scene.h]
+                points, sights = [points[i] for i in kept], [sights[i] for i in kept]
+                if legs is not None:
+                    self.legs[src].append((stamp, legs))
                 self.latest_stamp[key] = stamp
                 self.metrics[key] = dict(age_ms=round(age*1000), light=light, drift=bool(data.get("drift")),
                                          throttled=bool(data.get("throttled")))
@@ -156,12 +237,14 @@ class Sensors:
                         self.pending.pop(key, None)
                 elif kind == "touch" and points:
                     # An empty heartbeat must not erase a touch that will be shown this frame.
-                    for point in points:
+                    for point, sight in zip(points, sights):
                         if any(other != src and abs(stamp-t) < .13 and math.dist(point, q) < .06*min(scene.w, scene.h)
                                for other, t, q in self.recent):
                             continue
                         self.recent.append((src, stamp, point))
-                        self.actions.append(point)
+                        touch = Touch(point)
+                        touch.ray = sight
+                        self.actions.append(touch)
                         self.pending[key] = stamp
                 elif kind == "shake" and now-self.accepted_shake > .5:
                     self.accepted_shake = now

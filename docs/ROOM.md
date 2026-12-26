@@ -314,7 +314,7 @@ doing a different job from a different spot:
 |---|---|---|---|
 | AI Camera | the pond Pi 4's camera port | ceiling, beside the projector lens, looking straight down | tracks everyone, in every scene |
 | Brio | the pond Pi 4's blue USB 3 port | a shelf or wall at the middle of one **long** side of the picture, about 1.2-1.5 m up and 1-2 m back, tilted down until the whole picture and everyone's feet are in view | hands and feet (piano, floor test) |
-| NoIR | its own Pi (the 3A+): a Pi 4 has one camera port, and the AI Camera has it | low on the other long side, 10-20 cm off the floor, looking across it, with an infrared light beside it | foot touches along a line across the floor, even with the room dark |
+| NoIR | its own Pi (the 3A+): a Pi 4 has one camera port, and the AI Camera has it | low on a side (long or short), 10-20 cm off the floor, looking across it, with an infrared light lighting its view | foot touches, and exactly which way each leg is from it, even with the room dark |
 
 Keep both out of the walking area with the cables taped down, and don't point either at a window or
 at the projector lens. Seen from the middle of a long side, the piano's keys run left to right, so a
@@ -365,6 +365,45 @@ feet should produce two rings. Test it against shadows and the moving projection
 of over 35 grey levels in the room's light pauses touches. If the new light lasts (2-3 seconds,
 like a lamp switched off at dusk), the helper learns the floor again in it. Keep the floor clear
 for those 60 frames. It also reports the Pi's thermal throttling.
+
+### The AI Camera and the NoIR together
+
+With `fuse = true` under `[sensors]` (the default), the pond uses the two cameras as one
+(koipond/fusion.py). Each is good at what the other is bad at:
+
+* The AI Camera sees everyone, but works out where feet are from a box around each person: often
+  a hand's width off sideways. The NoIR can't tell how far away a leg is, but it gets the direction
+  almost exactly, and it sees a foot land.
+* **People move onto their legs.** Where the NoIR sees legs, the AI Camera's person there is moved
+  sideways onto them. Their distance stays the AI Camera's. The koi, splashes and glare shield all
+  follow the corrected spot.
+* **Touches land under the foot.** The NoIR only knows a foot landed somewhere along its line of
+  sight. The pond puts the touch where the AI Camera has someone on that line, not out on the touch
+  line. With nobody the AI Camera sees there (a crawling toddler it missed), it stays on the line.
+* **Nobody vanishes in the dark.** When the AI Camera loses someone, which happens with small
+  children in a dim room, they stay on the floor while the NoIR still sees their legs where they
+  were. This lasts up to 6 s from the AI Camera's last sighting, so something left standing on the
+  floor can't keep a ghost there.
+* **A cross-check.** `koi-pond diagnostics` reports how far apart the two cameras put the same
+  people (`fusion_gap`). If they keep disagreeing, it suggests calibrating both again.
+
+Since the AI Camera now works out how far along each line of sight someone is, the NoIR's touch line
+can sit further out and cover more of the floor: try `--line 0.7` instead of 0.9. The lower the
+number, the further out the line (stay below the far wall).
+
+Two things make the NoIR much more reliable:
+
+* **An infrared-pass filter** (850 nm) over its lens. The projected picture moving on the floor is
+  visible light, so with the filter the NoIR sees only what the infrared light lights: legs, not
+  koi. Without one, the busier scenes can make false touches.
+* **Lighting from above.** The infrared light doesn't need to sit beside the camera. Up on the wall
+  and aimed down at the NoIR's view, it lights legs well and stays out of a small child's reach and
+  eyes. The same goes for the 3A+: only the small camera board has to be low. Put it in a small case
+  screwed to the baseboard, or under a heavy piece of furniture, and run a longer camera ribbon
+  (1 m is common; test a long one before mounting) up to the Pi in a cord cover.
+
+The two Pis' clocks must agree to within a tenth of a second (they do by themselves when online):
+the pond pairs the NoIR's legs with the AI Camera picture taken at the same moment.
 
 ### Keep optional cameras running
 

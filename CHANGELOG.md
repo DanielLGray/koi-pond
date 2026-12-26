@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.12.0: the AI Camera and the NoIR together
+
+* **Two cameras, one floor.** The low NoIR (or a low Brio) sees exactly which way each leg is from
+  it, and when a foot lands, but not how far away. The AI Camera sees everyone and how far, but puts
+  feet a hand's width off sideways. With `[sensors] fuse = true` (the default) the pond uses both
+  (koipond/fusion.py):
+  * people the AI Camera sees near the NoIR's legs are moved sideways onto them, keeping the AI
+    Camera's distance (in a simulated room the median error went from 20 to 7 px);
+  * touches land under the person who made them, not out on the touch line (median 159 to 6 px);
+  * someone the AI Camera loses in the dark stays while the NoIR still sees their legs, up to 6 s
+    from the AI Camera's last sighting;
+  * metrics (`fusion`) and `koi-pond diagnostics` (`fusion_gap`, `fusion_disagree`) show how far
+    apart the two cameras put the same people, and suggest calibrating both when they disagree.
+* The floor helper sends each leg on its strip and each touch as a line of sight (two floor
+  points), working out which way its camera faces, so it can be mounted either way up. Older
+  helpers still work: their touches stay on the touch line.
+* docs/ROOM.md: how the two work together, a further-out touch line, an 850 nm infrared-pass
+  filter so the NoIR ignores the moving picture, and mounting it low but out of a toddler's reach.
+
 ## 2.11.11: the NoIR, ready for the 3A+
 
 * **Touches stopped for good after the room's light changed.** The Brio/NoIR helper paused touches

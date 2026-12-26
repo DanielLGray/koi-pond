@@ -199,6 +199,62 @@ def test_touches_come_back_after_the_room_light_changes_for_good(tmp_path):
     x, y = touches[0]["points"][0]
     assert 0.25 < x < 0.6 and 0.85 < y < 0.95
 
+
+def _low_view(upside_down=False):
+    """A NoIR low at the floor's bottom edge looking up it: the far corners (1, 2) small near the
+    horizon, the near ones (3, 4) wide at the bottom of its picture."""
+    corners = [(250, 250), (390, 250), (630, 470), (10, 470)]
+    if upside_down:
+        corners = [(640 - x, 480 - y) for x, y in corners]
+    return fi.transform_from(corners, 16 / 9)
+
+
+@pytest.mark.parametrize("upside_down", [False, True])
+def test_each_leg_is_sent_as_a_line_of_sight_towards_the_camera(upside_down):
+    t = _low_view(upside_down)
+    row = 432 if not upside_down else 48
+    toward = fi.toward_camera(t, row)
+    assert toward == (-1 if upside_down else 1)
+    (p, q), = fi.sights(t, [400 if not upside_down else 240], row, toward)
+    assert q[1] > p[1]                       # Q is nearer the camera: further down the floor, towards its edge
+    # P, Q and the column's other points are on one line across the floor
+    col = 400 if not upside_down else 240
+    other = fi.cv2.perspectiveTransform(np.float32([[(col, row - 30 * toward)]]), t)[0][0]
+    cross = (q[0] - p[0]) * (other[1] - p[1]) - (q[1] - p[1]) * (other[0] - p[0])
+    assert abs(cross) < 1e-4
+    assert fi.sights(t, [], row, toward) == []
+    # at the picture's edge it still points the camera's way
+    (p2, q2), = fi.sights(t, [400 if not upside_down else 240], 479 if not upside_down else 0, toward)
+    assert q2[1] > p2[1]
+
+
+def test_a_full_touch_message_fits_the_relay():
+    t = _low_view()
+    cols = [60, 160, 260, 360, 460, 560]
+    legs = fi.sights(t, cols, 432, 1)
+    message = dict(kind="touch", src="a-long-camera-name-24ch", map_id="0123456789abcdef", time=1767000000.123456,
+                   points=[[0.123456789, 0.987654321]] * 6, light=123.456789, drift=False, throttled=False,
+                   near=[q for _, q in legs], legs=[[p, q] for p, q in legs])
+    assert len(json.dumps(message).encode()) < 2048     # (the relay and the pond drop longer lines)
+
+
+def test_touches_and_legs_come_with_their_lines_of_sight(tmp_path):
+    video = tmp_path / "floor.avi"
+    _video(video)
+    np.save(tmp_path / "floor.npy", _low_view())
+    run = subprocess.run([sys.executable, str(REPO / "tools" / "floor_input.py"), "--camera", str(video),
+                          "--map", str(tmp_path / "floor.npy"), "--pipe", "--name", "noir"],
+                         capture_output=True, text=True, timeout=60)
+    events = [json.loads(line) for line in run.stdout.splitlines()]
+    touches = [e for e in events if e["kind"] == "touch" and e["points"]]
+    assert touches, run.stderr[-500:]
+    first = touches[0]
+    assert len(first["near"]) == len(first["points"]) and first["legs"]
+    (_, py), (_, qy) = first["points"][0], first["near"][0]
+    assert qy > py                                       # (towards the camera, at the floor's bottom edge)
+    assert any(e["legs"] for e in events if e["kind"] == "touch" and not e["points"])   # (still there, not new)
+    assert all(e["legs"] == [] for e in events[:3] if e["kind"] == "touch")
+
 # ------------------------------------------------------------------ the pond's side
 def _reader(monkeypatch, packets, now=100.0):
     from koipond import sensors

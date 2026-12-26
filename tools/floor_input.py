@@ -11,6 +11,10 @@ Runs next to the pond, alongside the AI Camera (which stays the pond's own overh
 
 See docs/ROOM.md for where each camera goes.
 
+With a touch strip (--line), every leg on it goes to the pond as a line of sight across the floor,
+and each touch with its own: the pond puts the AI Camera's people on them, and each touch under
+the person who made it (koipond/fusion.py).
+
 --setup: tap the floor test's four numbered corners (`koi-pond scene test`), 1 to 4. On a desktop
 it opens a window; on a Pi without a screen it prints an address to open on a phone instead.
 """
@@ -285,6 +289,35 @@ def noise_width(mask, row):
     return max([0] + [int(b-a) for a, b in edges.reshape(-1, 2)])
 
 
+def toward_camera(transform, row):
+    """Which way along the picture's columns the floor gets nearer the camera: +1 down the
+    picture (a camera the right way up), -1 up it. Nearer floor looks bigger: a pixel covers less."""
+    c = SIZE[0] / 2
+    a, b, d = cv2.perspectiveTransform(np.float32([[(c, row - 1), (c, row), (c, row + 1)]]), transform)[0]
+    return 1 if np.linalg.norm(d - b) < np.linalg.norm(b - a) else -1
+
+
+def sights(transform, columns, row, toward):
+    """Each column's line of sight across the floor, as two floor points: P on the touch line, and
+    Q nearer the camera on the same line. A leg that hides P stands somewhere between the camera
+    and P, on the line through Q and P: the pond's AI Camera works out how far along."""
+    if not columns:
+        return []
+    h = SIZE[1]
+    step = 12 * toward
+    near = row + step if 0 <= row + step < h else row - step     # (at the picture's edge: go the other way)
+    pts = np.float32([[(c, row) for c in columns] + [(c, near) for c in columns]])
+    mapped = cv2.perspectiveTransform(pts, transform)[0]
+    n = len(columns)
+    out = []
+    for i in range(n):
+        p, q = mapped[i], mapped[n + i]
+        if near != row + step:
+            q = 2 * p - q                                          # (the same line, on the camera's side)
+        out.append((tuple(round(float(v), 4) for v in p), tuple(round(float(v), 4) for v in q)))
+    return out
+
+
 def run():
     if args.capture:
         args.capture.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -317,6 +350,7 @@ def run():
     recent = deque(maxlen=STEADY)
     relearning = False
     drift = False
+    toward = None
     while True:
         frame = read_frame(cap)
         stamp = time.time()
@@ -329,10 +363,10 @@ def run():
             row = min(h - 1, int(h * args.line))
             mask = cv2.medianBlur(bg.apply(gray), 3) == 255
 
-        def send(kind, points):
+        def send(kind, points, **extra):
             mapped = cv2.perspectiveTransform(np.float32([points]), transform)[0].tolist() if points else []
             emit(dict(kind=kind, src=src, map_id=map_id, time=stamp, points=mapped, light=light,
-                      drift=bool(drift), throttled=throttled))
+                      drift=bool(drift), throttled=throttled, **extra))
 
         if len(warm) < 60:
             warm.append(light)
@@ -386,8 +420,19 @@ def run():
             send("noir", [])
         if args.line > 0:
             # A low side view with the floor at the configured scan line.
-            touches, active = ([], active) if drift else strip_contacts(mask, row, active, min_width)
-            send("touch", touches)
+            if drift:
+                touches, legs = [], []
+            else:
+                before = active
+                touches, active = strip_contacts(mask, row, active, min_width)
+                legs = [] if active is before else active      # (a flash of light: nobody to place)
+            if toward is None:
+                toward = toward_camera(transform, row)
+            # Every leg on the strip as a line of sight, and each new touch's own: the pond puts
+            # the AI Camera's people on them (koipond/fusion.py)
+            leg_sights = sights(transform, [(a + b - 1) / 2 for a, b in legs[:6]], row, toward)
+            touch_sights = sights(transform, [x for x, _ in touches], row, toward)
+            send("touch", touches, near=[q for _, q in touch_sights], legs=[[p, q] for p, q in leg_sights])
             if args.capture and touches and saved < 100:
                 # Preserve coarse shape and contact pixels without retaining the image.
                 binary = mask.astype(np.uint8)*255

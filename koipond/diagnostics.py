@@ -15,6 +15,7 @@ EVENTS = ("camera_stall", "camera_process_exit", "no_display", "previous_session
           "keystone", "lidar_mapped", "calm_mode")
 ALIGN = ("align_ok", "align_realigned", "align_failed", "align_stopped")   # aligncheck.py's checks
 SENSORS = ("touch", "hand", "foot", "shake", "noir")
+DISAGREE = 0.08   # the two cameras a twelfth of the floor apart on the same people, in a window
 GPU_STAGES = ("pull", "analysis", "training", "cycle")
 GPU_STATES = ("waiting_for_labels", "waiting_for_dataset", "waiting_for_batch", "missing_environment",
               "retry_delayed", "waiting_for_analysis", "gpu_busy", "low_disk", "out_of_memory")
@@ -34,6 +35,7 @@ def summarize(records):
     readings = defaultdict(lambda: array("d"))
     flags = Counter()
     stall_days = Counter()      # (are the camera's stalls every day, or one bad night?)
+    totals = Counter()          # (the low camera and the AI Camera together, summed over the windows)
     exit_codes = Counter()      # (how camera processes ended: -15 stopped, -9 killed, "not stopped"...)
     windows = active = 0
     mapping = None
@@ -145,6 +147,17 @@ def summarize(records):
                 if info.get(key) is True:
                     sensor_flags.add(name + "_" + key)
         flags.update(sensor_flags)
+        # The low camera and the AI Camera together (koipond/fusion.py): how far apart they put
+        # the same people, as a share of the floor's short side
+        fusion = table(row.get("fusion"))
+        if number(fusion.get("pairs"), 10**6) and fusion["pairs"] >= 5:
+            sample("fusion_gap", fusion.get("side_med"), 1)
+            sample("fusion_gap_p90", fusion.get("side_p90"), 1)
+            if number(fusion.get("side_med"), 1) and fusion["side_med"] > DISAGREE and fusion["pairs"] >= 10:
+                flags["fusion_disagree"] += 1
+        for field in ("pairs", "corrected", "held", "touches", "placed"):
+            if number(fusion.get(field), 10**6):
+                totals["fusion_" + field] += fusion[field]
         if not number(row.get("frames")) or not row["frames"]:
             continue
         active += 1
@@ -196,6 +209,9 @@ def summarize(records):
         checks.append("Check the camera helper, USB connection, SSH relay and clock sync.")
     if any(k.endswith("_throttled") for k in flags):
         checks.append("Check cooling and power on the camera Pi.")
+    if flags["fusion_disagree"] >= 3:
+        checks.append("The AI Camera and the low floor camera put people in different places. Recalibrate "
+                      "(koi-pond calibrate), then set the low camera's map up again (--setup).")
     if flags["setup_failed"] or flags["calibration_failed"]:
         checks.append("Setup or calibration failed. Check focus, floor clearance and camera coverage.")
     if flags["alignment_check_failed"]:
@@ -215,6 +231,7 @@ def summarize(records):
                 events={k: flags[k] for k in REPORT_EVENTS if flags[k]},
                 camera_stalls_by_day=dict(sorted(stall_days.items())),
                 camera_exits_by_code=dict(sorted(exit_codes.items())),
+                fusion=dict(sorted(totals.items())),
                 suggested_checks=checks)
 
 

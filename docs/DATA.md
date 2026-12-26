@@ -125,6 +125,12 @@ Older days end in `.jsonl.gz`.
 * `glare`: the shield's patches in the last frame, and `on` = false when it doesn't know where the
   camera is. `calm`: calm mode at the end of the window. `lidar` (with one): `sweeps`, `legs`,
   `mapped` (config / learned / learning / not yet), `pairs`, `silent_s`, `errors`.
+* `fusion` (with `sensors.enabled` and `fuse`): the low floor camera and the AI Camera together.
+  `pairs`: times the AI Camera's person was on a leg the low camera saw (each frame each person),
+  `corrected` how many of those were moved onto it, `side_med`/`side_p90` how far sideways they
+  were moved (share of the floor's short side: 0.05 is about 5 cm on a 1 m floor), `held` frames
+  someone the AI Camera missed was kept by their legs, `touches` and `placed` (touches put under
+  someone the AI Camera saw, rather than on the touch line). No positions.
 
 * `rest` is the seconds in the window spent in each state: `awake`, `resting` (dimmed, slower),
   `night` (dark during `rest.night`) and `projector_off`. Only full-speed frames count towards `fps`,

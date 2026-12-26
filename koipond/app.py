@@ -527,7 +527,7 @@ def run(args):
     display = None
     console = None
     weather = None
-    sound = sensors = None
+    sound = sensors = fusion = None
     radar = light = plug = lidar = None
     phone = voc = None
     started = False
@@ -642,6 +642,9 @@ def run(args):
                     sensors.set_keystone(ks)
                     sensors.smoothing = cfg["sensors"]["smoothing"]
                     sensors.lead = cfg["sensors"]["lead_ms"]/1000
+                    if cfg["sensors"]["fuse"]:
+                        from .fusion import Fusion
+                        fusion = Fusion(size)    # (the low camera's legs and the AI Camera's people)
                 except OSError as exc:
                     log.warning("Optional sensors unavailable: %s", exc)
         # Radar and light sensor: each in its own thread, so a missing or slow one never
@@ -1057,6 +1060,16 @@ def run(args):
                     if lidar and cfg["lidar"]["snap"]:
                         pts = lidar.snap(pts, 0.15 * min(size))     # (the lidar sees legs exactly)
                     mono_now = time.monotonic()
+                    if fusion is not None and worker is not None:
+                        # The low camera's legs at the moment of the AI Camera's picture (both Pis'
+                        # clocks agree): people moved sideways onto them, and anyone the AI Camera
+                        # missed this time kept where the low camera still sees their legs
+                        rays = sensors.rays(time.time() - (mono_now - shared.captured))
+                        if rays:
+                            extra = fusion.support(tracker.people, pts, rays, now, tracker.match_dist)
+                            pts = fusion.correct(pts, rays) + extra
+                        else:
+                            fusion.support(tracker.people, pts, [], now, tracker.match_dist)
                     lag.camera_result(mono_now)
                     people = tracker.update(pts, now, lag=max(0.0, mono_now - shared.captured))
                     if lidar and worker is not None:
@@ -1277,6 +1290,8 @@ def run(args):
             t0 = time.perf_counter()
             if not dark:
                 if sensors and rest.state == "awake":
+                    if fusion is not None:
+                        sensors.place(people, fusion)     # (touches under the foot that made them)
                     sensors.dispatch(scene)
                 # (the music fades out while resting: nobody's been around for a while)
                 scene.level = sound.update(scene.name if rest.state == "awake" else None) if sound else 0
@@ -1436,6 +1451,7 @@ def run(args):
                     mapping_loaded=mapper.calibrated,
                     microphone_clips=sound.clips if sound else 0,
                     sensors=sensors.health() if sensors else {},
+                    **({"fusion": fusion.health()} if fusion is not None else {}),
                     window_s=round(span, 1), target_fps=fps, scene=scene.name,
                     **frames.summary(span), **window.summary(), visitors_total=visitors,
                     counters={k: v - prev_counters.get(k, 0) for k, v in scene.counters.items()},
