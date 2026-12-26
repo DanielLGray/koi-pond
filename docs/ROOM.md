@@ -688,6 +688,38 @@ Automatic training covers people, cats, dogs, sports balls, frisbees and teddy b
 
 Use pixel corners x1,y1,x2,y2 in 640×480 frames. Label all visible targets. Only confirmed empty frames get empty boxes. Use kid, adult, hand, foot and toy with all five represented in both splits. Hold out different hours and preferably different sessions. The last reviewed record for each file wins. Run `~/koi-gpu/bin/python tools/gpu/reviewed.py ~/koi-pond-data/koipond`. Review per-class validation and export manually. Keep the exported labels file with the model and enable camera.yolo. This supervised option requires your annotations. No trained custom weights are included.
 
+## A Bluetooth speaker (a Google Home)
+
+A Bluetooth speaker plays its sound a fifth to a third of a second late: too late for a splash under
+a foot or a piano note, fine for the rest. So with one set up, each scene's background sound (the
+koi pond's water, the fireflies' crickets, the space chord, the lava's rumble) and the voice ("Find
+the red one!", the setup walk) play on it, and every sound that answers a touch stays on the wired
+speaker. While it isn't connected, everything plays on the wired speaker as before.
+
+```
+koi-pond speaker pair office   # pairs the speaker whose Bluetooth name has "office" in it
+koi-pond speaker test          # says hello on it
+koi-pond speaker               # is it connected?
+koi-pond speaker off           # everything back on the wired speaker
+```
+
+For a Google Home or Nest speaker, put it in pairing mode first: in the Google Home app, touch and
+hold the speaker, then Settings > Audio > Paired Bluetooth devices > Enable pairing mode. Its
+Bluetooth name is the name it has in the app. `koi-pond speaker pair` with no name lists every
+speaker it finds.
+
+The first time, it installs BlueALSA (`bluez-alsa-utils`: Bluetooth audio for ALSA, without a
+desktop sound server) and sets it to play to speakers only. It needs Raspberry Pi OS Lite: a desktop
+sound server (PipeWire, PulseAudio) can't share Bluetooth audio with it. The pond plays to the
+speaker while it's awake or has something to say, and lets go of it while it rests, so the Google
+Home is free for anything else then. If it goes away, the pond tries again every 30 seconds (every 5
+minutes after ten tries). `speaker_volume` under `[audio]` makes it louder or quieter than the wired
+speaker.
+
+Keep it within a few metres of the Pi. The Pi 4's Bluetooth shares its radio with 2.4 GHz Wi-Fi (and
+a Bluetooth mouse): Ethernet or 5 GHz Wi-Fi on the pond Pi keeps the sound and the floor camera's
+messages smooth.
+
 ## Optional audio example
 
 With consent, run `python3 tools/level_clip.py dim-room.wav` once on a host with sounddevice and a microphone. It takes five seconds of loudness readings and writes a noise clip following the envelope at 100 ms intervals. This preserves changes in volume for testing reactive effects while discarding speech content. It does not preserve pitch or support speech training.

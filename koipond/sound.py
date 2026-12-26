@@ -81,7 +81,10 @@ class Sound:
         self.level = self.last = self.clips = 0
         self.damp = 1.0         # on top of the volume setting: calm mode turns it down, quiet to 0
         self.music = {}
+        self.raw = {}           # each background sound's samples, for a Bluetooth speaker (speaker.py)
         self.effects = {}
+        self.speaker = None     # speaker.Speaker: background sounds (and the voice) go there when it's up
+        self.on_speaker = False
         self.configure(config)
         if config["microphone"]:
             try:
@@ -101,13 +104,13 @@ class Sound:
                 t = np.arange(22050*8)/22050
                 noise = np.random.default_rng().normal(0, .13, len(t))
                 water = np.convolve(noise, np.ones(9)/9, mode="same")
-                self.music["koi"] = waveform(water*(.8+.2*np.sin(np.pi*t)))
                 chord = sum(np.sin(2*np.pi*f*t) for f in (110, 165, 220, 262, 330))
-                self.music["space"] = waveform(.027*chord*np.sin(np.pi*t/8)**2)
                 rng = np.random.default_rng()
-                self.music["fireflies"] = waveform(_night(t, rng))
                 rumble = np.convolve(rng.normal(0, 1, len(t)), np.ones(200) / 200, mode="same")
-                self.music["lava"] = waveform(0.5 * rumble * (0.8 + 0.2 * np.sin(np.pi * t / 2)))
+                self.raw = {"koi": water*(.8+.2*np.sin(np.pi*t)), "space": .027*chord*np.sin(np.pi*t/8)**2,
+                            "fireflies": _night(t, rng), "lava": 0.5 * rumble * (0.8 + 0.2 * np.sin(np.pi * t / 2))}
+                for name, samples in self.raw.items():
+                    self.music[name] = waveform(samples)
                 short = np.arange(22050 // 8) / 22050
                 for name, freq in (("click", 520), ("splash", 180), ("scene", 330), ("bubble", 740), ("horn", 110)):
                     self.effects[name] = waveform(.16 * np.sin(2*np.pi*freq*short) * np.exp(-8*short))
@@ -127,12 +130,21 @@ class Sound:
         self.last = time.monotonic()
 
     def update(self, name):
-        if name != self.scene:
-            self.scene = name
+        """Every frame: the scene showing (None while resting: the background sound fades out).
+        With a Bluetooth speaker up, the background sound plays there instead (speaker.py)."""
+        sp = self.speaker
+        if sp is not None:
+            sp.set_awake(name is not None)
+        on = sp is not None and sp.up
+        if name != self.scene or on != self.on_speaker:
+            self.scene, self.on_speaker = name, on
             if self.track:
                 self.track.fadeout(350)
-            self.track = self.music.get(name)
-            if self.track:
+            self.track = None
+            if sp is not None:
+                sp.set_music(self.raw.get(name) if on and name in self.raw else None)
+            if not on and self.music.get(name):
+                self.track = self.music[name]
                 self.track.play(-1, fade_ms=450)
         return self.level if time.monotonic()-self.last < .5 else 0
 

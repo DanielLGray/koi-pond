@@ -120,7 +120,8 @@ async function poll(){{
    '<b>'+esc(titles[s.scene]||s.scene)+'</b> &middot; '+esc(s.rest)+(s.calm?' &middot; calm':'')+
    '<br>'+esc(s.people)+' on the floor &middot; '+esc(s.mode)+' mode &middot; '+esc(s.fps)+' fps'+
    '<br><small>camera: '+esc(s.camera)+(s.lag_ms?' &middot; projector lag '+esc(s.lag_ms)+' ms':'')+
-   (s.alignment?' &middot; alignment: '+esc(s.alignment):'')+'</small>';
+   (s.alignment?' &middot; alignment: '+esc(s.alignment):'')+
+   (s.speaker?' &middot; Bluetooth speaker: '+esc(s.speaker):'')+'</small>';
   const sc=document.getElementById('scenes');
   if(!sc.children.length){{for(const n of s.scenes){{const b=document.createElement('button');
    b.dataset.a='scene';b.dataset.v=n;b.textContent=titles[n]||n;sc.appendChild(b)}}}}

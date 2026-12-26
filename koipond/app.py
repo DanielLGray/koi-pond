@@ -646,9 +646,15 @@ def run(args):
         tint = Tint()
         if not headless:
             sound = Sound(cfg["audio"])
+            if cfg["audio"]["speaker"] and sound.music:
+                # A Bluetooth speaker for the background sounds and the voice (speaker.py)
+                from .speaker import Speaker
+                sound.speaker = Speaker(cfg["audio"]["speaker"], level=lambda: sound.playing_volume
+                                        * float(cfg["audio"]["speaker_volume"])).start()
             from .voice import Voice
             voc = Voice(state / "voice", cfg["learn"]["voice_name"],
                         enabled=bool(cfg["learn"]["voice"] and sound.effects)).start()
+            voc.speaker = sound.speaker
             if cfg["sensors"]["enabled"]:
                 from .sensors import Sensors
                 try:
@@ -708,6 +714,8 @@ def run(args):
         last_mistake_pic, mistake_pics = -1e9, []
         rest_entered = None         # when the pond last went awake / resting / dark (the rest clock)
         care_lines, care_lines_at = {}, -1e9
+        speaker_test = None         # `koi-pond speaker test`: say hello once the speaker is connected
+        speaker_state = None
         unit = min(size) / 540.0      # the tuning below was done on a 960x540 picture
         tracker = PeopleTracker(match_dist=170.0 * unit, still_speed=40.0 * unit,
                                 hold_still=float(cc["motion_hold_seconds"]), area=size)
@@ -1297,7 +1305,7 @@ def run(args):
                     lesson = Lesson(what, kinds.detector)
                     log.info("Learning how big a %s looks", what)
                 try:                    # koi-pond checkup now / relearn; update --overnight's quick check
-                    for req in ("checkup-request", "care-relearn", "quickcheck-request"):
+                    for req in ("checkup-request", "care-relearn", "quickcheck-request", "speaker-test"):
                         path_ = state / req
                         if not path_.exists():
                             continue
@@ -1316,6 +1324,8 @@ def run(args):
                             if checkup is not None:
                                 checkup.forget()
                             log.info("Forgot what the cameras and the checkups usually look like: learning it again")
+                        elif req == "speaker-test":
+                            speaker_test = time.monotonic() + 20.0      # (once it's connected: below)
                         elif req == "quickcheck-request":
                             quick = {"until": time.monotonic() + QUICK_S, "t0": time.monotonic(),
                                      "frames": shared.counters["frames"], "inferences": shared.counters["inferences"]}
@@ -1614,6 +1624,20 @@ def run(args):
             if voc:
                 voc.volume = sound.playing_volume if sound else 0.0
                 voc.tick()
+            sp = sound.speaker if sound else None
+            if sp is not None and sp.state != speaker_state:
+                speaker_state = sp.state
+                dlog.event("speaker", state=sp.state)
+            if speaker_test is not None and ((sp is not None and sp.up) or time.monotonic() > speaker_test):
+                where = "Bluetooth" if sp is not None and sp.up else "wired"
+                if voc and voc.enabled:
+                    voc.say(f"Hello! This is the koi pond, on the {where} speaker.")
+                elif sp is not None and sp.up:
+                    import numpy as np
+                    t = np.arange(int(0.6 * 22050)) / 22050
+                    sp.say(0.2 * np.sin(2 * np.pi * 660 * t) * np.exp(-4 * t))
+                log.info("Speaker test: on the %s speaker", where)
+                speaker_test = None
             if ks_edit is not None and time.monotonic() - ks_edit["last"] > 180.0:
                 keystone("done")         # (left half-way: keep what was done)
 
@@ -1662,6 +1686,7 @@ def run(args):
                         "lag_ms": round(lag.display * 1000) if worker is not None else None,
                         "alignment": None if not lastcheck else ("ok" if lastcheck.get("ok") else "failed"),
                         "keystone_editing": ks_edit is not None, "night_skipped": rest.skipping(),
+                        "speaker": sound.speaker.state if sound and sound.speaker else None,
                         **care_summary(time.time()),
                     }
             scene.calm = calm_on
@@ -1904,6 +1929,7 @@ def run(args):
                     **({"radar": radar.health(mono)} if radar else {}),
                     **({"light": light.health(mono)} if light else {}),
                     **({"plug": plug.health(mono)} if plug else {}),
+                    **({"speaker": sound.speaker.status()} if sound and sound.speaker else {}),
                 )
                 sysh = health_sample
                 if (sysh.get("undervolt") or int(sysh.get("throttled", 0) or 0) & 0x5
@@ -1969,6 +1995,8 @@ def run(args):
                 device.stop()
         if voc:
             voc.close()
+        if sound and sound.speaker:
+            sound.speaker.close()
         if sound:
             sound.close()
         if console:

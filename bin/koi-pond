@@ -29,6 +29,8 @@ Usage: koi-pond <command>
   teach adult|kid   a grown-up (or a kid) walks around under the camera for 20 s, so it learns
                 how big they look from your ceiling.  teach show | teach reset
   pair-mouse    pair a Bluetooth mouse (put it in pairing mode first)
+  speaker [pair [NAME]|test|off]   a Bluetooth speaker (a Google Home...) for the background
+                sounds and the voice; splashes and piano notes stay on the wired speaker
   weather [place]   check the weather badge's internet weather (and where it thinks you are)
   status        is it running?
   logs          follow the log (Ctrl+C to stop)
@@ -273,6 +275,141 @@ pair_mouse() {
     echo "  bluetoothctl    then:  scan on   pair $found   trust $found   connect $found"
     exit 1
   fi
+}
+
+set_speaker() {
+  (cd "$APP" && sudo python3 - "$CONFIG" "$1" <<'PY'
+import sys
+from koipond.config import set_value
+set_value(sys.argv[1], "audio", "speaker", sys.argv[2])
+PY
+  )
+}
+
+# Bluetooth audio without a desktop sound server: BlueALSA (koipond/speaker.py). The Pi only plays
+# to speakers (it isn't a speaker itself), so BlueALSA runs as a source only, and its own player
+# service (which would make the Pi a Bluetooth speaker) stays off.
+speaker_setup() {
+  local p missing="" daemon unit
+  for p in bluez bluez-alsa-utils alsa-utils; do
+    # shellcheck disable=SC2016  # ${Status} is dpkg-query's field
+    [ "$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null || true)" = "install ok installed" ] || missing="$missing $p"
+  done
+  if [ -n "$missing" ]; then
+    echo "Installing Bluetooth audio:$missing..."
+    sudo apt-get update -q >/dev/null || true
+    # shellcheck disable=SC2086  # (a list of package names)
+    if ! sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends $missing >/dev/null; then
+      echo "Couldn't install$missing (sudo apt install$missing shows why)."
+      return 1
+    fi
+  fi
+  if pgrep -x pipewire >/dev/null || pgrep -x pulseaudio >/dev/null; then
+    echo "A desktop sound server (PipeWire or PulseAudio) is running on this Pi. It and BlueALSA can't"
+    echo "both handle Bluetooth audio, so this needs Raspberry Pi OS Lite (or that server switched off)."
+    return 1
+  fi
+  daemon=$(command -v bluealsa || command -v bluealsad || true)
+  [ -n "$daemon" ] || { echo "BlueALSA didn't install properly (no bluealsa)."; return 1; }
+  unit="${daemon##*/}.service"
+  sudo install -d -m 755 "/etc/systemd/system/$unit.d"
+  printf '%s\n' "# koi-pond: play to Bluetooth speakers only" "[Service]" "ExecStart=" \
+    "ExecStart=$daemon -S -p a2dp-source" | sudo tee "/etc/systemd/system/$unit.d/koi-pond.conf" >/dev/null
+  sudo systemctl disable --now bluealsa-aplay.service >/dev/null 2>&1 || true
+  sudo systemctl daemon-reload
+  sudo rfkill unblock bluetooth 2>/dev/null || true
+  sudo systemctl enable -q --now bluetooth.service 2>/dev/null || true
+  sudo systemctl enable -q "$unit" 2>/dev/null || true
+  sudo systemctl restart "$unit" || { echo "BlueALSA didn't start: sudo systemctl status $unit"; return 1; }
+  bluetoothctl power on >/dev/null 2>&1 || { echo "Couldn't switch Bluetooth on (sudo systemctl status bluetooth)."; return 1; }
+}
+
+pair_speaker() {
+  local want="${1:-}" scan found="" mac name n i
+  speaker_setup || exit 1
+  echo "Put the speaker in pairing mode now. For a Google Home or Nest speaker: in the Google Home app,"
+  echo "touch and hold the speaker, then Settings > Audio > Paired Bluetooth devices > Enable pairing mode."
+  echo "Looking for up to 60 seconds${want:+ for \"$want\"}..."
+  bluetoothctl --timeout=120 scan on >/dev/null 2>&1 &
+  scan=$!
+  local speakers=()
+  for i in $(seq 1 60); do
+    sleep 1
+    speakers=()
+    while read -r _ mac name; do
+      if bluetoothctl info "$mac" 2>/dev/null | grep -E "Icon: audio-(card|speakers|headset|headphones)|UUID: Audio Sink" >/dev/null; then
+        if [ -z "$want" ] || [[ "${name,,}" == *"${want,,}"* ]]; then speakers+=("$mac $name"); fi
+      fi
+    done < <(bluetoothctl devices 2>/dev/null || true)
+    [ ${#speakers[@]} -eq 1 ] && [ "$i" -ge 8 ] && break       # (a few seconds for others to show up)
+    [ ${#speakers[@]} -gt 1 ] && [ "$i" -ge 15 ] && break
+  done
+  if [ ${#speakers[@]} -eq 0 ]; then
+    kill "$scan" 2>/dev/null || true
+    echo "No speaker${want:+ called \"$want\"} found. Is it in pairing mode, and within a few metres?"
+    echo "(koi-pond speaker pair with no name lists every speaker it finds.)"
+    exit 1
+  elif [ ${#speakers[@]} -eq 1 ]; then
+    found=${speakers[0]%% *}
+  else
+    echo "These speakers were found:"
+    for i in "${!speakers[@]}"; do printf '  %d) %s\n' $((i + 1)) "${speakers[$i]#* }"; done
+    read -r -p "Number of the pond's speaker (Enter to give up): " n </dev/tty
+    if ! [[ "$n" =~ ^[0-9]+$ ]] || [ "$n" -lt 1 ] || [ "$n" -gt ${#speakers[@]} ]; then
+      kill "$scan" 2>/dev/null || true
+      exit 1
+    fi
+    found=${speakers[$((n - 1))]%% *}
+  fi
+  name=$(bluetoothctl info "$found" 2>/dev/null | sed -n 's/^[[:space:]]*Name: //p')
+  echo "Pairing with ${name:-$found} ($found)..."
+  local ok=1
+  bluetoothctl --agent=NoInputNoOutput --timeout=30 pair "$found" || ok=0
+  bluetoothctl trust "$found" >/dev/null || ok=0
+  bluetoothctl --timeout=15 connect "$found" || true
+  kill "$scan" 2>/dev/null || true
+  bluetoothctl scan off >/dev/null 2>&1 || true
+  if [ "$ok" != 1 ] || ! bluetoothctl info "$found" 2>/dev/null | grep "Paired: yes" >/dev/null; then
+    echo "Pairing didn't finish. Try again (the pairing mode only lasts a few minutes), or by hand:"
+    echo "  bluetoothctl    then:  scan on   pair $found   trust $found   connect $found"
+    exit 1
+  fi
+  set_speaker "$found" || { echo "Couldn't save the speaker in $CONFIG."; exit 1; }
+  echo "Paired: ${name:-the speaker} plays the background sounds and the voice from now on;"
+  echo "splashes and piano notes stay on the wired speaker."
+  if sudo systemctl try-restart "$SERVICE" && systemctl is-active --quiet "$SERVICE"; then
+    sleep 10
+    write_state speaker-test "1"
+    nudge || true
+    echo "You should hear \"Hello! This is the koi pond\" from it in a few seconds (koi-pond speaker test again)."
+  fi
+}
+
+speaker_cmd() {
+  local mac
+  mac=$(cd "$APP" && KOI_CONFIG="$CONFIG" python3 -c 'from koipond.config import load; print(load()["audio"]["speaker"])' 2>/dev/null || true)
+  case "${1:-}" in
+    pair) shift; pair_speaker "$*" ;;
+    test)
+      systemctl is-active --quiet "$SERVICE" || { echo "The pond isn't running."; exit 1; }
+      write_state speaker-test "1"
+      nudge
+      echo "The pond says hello once the speaker is connected (within 20 seconds), else on the wired one." ;;
+    off)
+      set_speaker "" || exit 1
+      [ -n "$mac" ] && bluetoothctl disconnect "$mac" >/dev/null 2>&1 || true
+      sudo systemctl try-restart "$SERVICE"
+      echo "No Bluetooth speaker: everything plays on the wired speaker again (it stays paired: koi-pond speaker pair)." ;;
+    "")
+      if [ -z "$mac" ]; then echo "No Bluetooth speaker set up (koi-pond speaker pair NAME)."; exit 0; fi
+      local name connected state
+      name=$(bluetoothctl info "$mac" 2>/dev/null | sed -n 's/^[[:space:]]*Name: //p')
+      connected=$(bluetoothctl info "$mac" 2>/dev/null | sed -n 's/^[[:space:]]*Connected: //p')
+      state=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("speaker") or "")' "$RUN/live.json" 2>/dev/null || true)
+      echo "Bluetooth speaker: ${name:-$mac} ($mac), connected: ${connected:-unknown}, the pond: ${state:-not running}"
+      echo "(it plays there while the pond is awake; koi-pond speaker test says hello on it)" ;;
+    *) echo "Usage: koi-pond speaker [pair [NAME] | test | off]"; exit 1 ;;
+  esac
 }
 
 RESUME=0
@@ -777,6 +914,7 @@ PY
     esac
     ;;
   pair-mouse) pair_mouse ;;
+  speaker) speaker_cmd "$@" ;;
   weather)
     if [ $# -gt 0 ]; then as_pond_user weather --place "$*"; else as_pond_user weather; fi ;;
   # (low priority: a study's weeks of logs take a while to read, and the pond mustn't stutter)

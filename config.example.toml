@@ -194,6 +194,10 @@ enabled = true
 volume = 100           # playback percent. koi-pond volume 40
 microphone = false
 sensitivity = 100      # microphone percent, from 10 to 300
+# A Bluetooth speaker (a Google Home, say) for what can come a moment late: each scene's background
+# sound and the voice. Splashes, stomps and piano notes stay on the wired speaker.
+speaker = ""           # its address: koi-pond speaker pair sets it (koi-pond speaker off clears it)
+speaker_volume = 1.0   # on top of volume, for the Bluetooth speaker (0 to 2)
 
 [sensors]
 smoothing = 0.55       # higher gives new observations more weight, up to 1

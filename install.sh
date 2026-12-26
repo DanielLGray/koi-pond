@@ -154,8 +154,9 @@ main() {
 
   # ------------------------------------------------------------------ permissions
   local groups="" g
-  # (dialout: the radar's USB serial adapter; i2c: the light sensor)
-  for g in video render input audio dialout i2c; do
+  # (dialout: the radar's USB serial adapter; i2c: the light sensor; bluetooth: reconnecting a
+  # Bluetooth speaker)
+  for g in video render input audio dialout i2c bluetooth; do
     if getent group "$g" >/dev/null; then
       groups="$groups $g"
       $SUDO usermod -aG "$g" "$RUN_USER"

@@ -50,6 +50,8 @@ class Voice:
         self.jobs = queue.Queue()
         self.wanted = None              # (text, asked at) waiting to be spoken once it's made
         self.sounds = {}
+        self.samples = {}               # phrases as samples, for a Bluetooth speaker
+        self.speaker = None             # speaker.Speaker: the voice goes there when it's up
         self.channel = None
         self.made = self.failed = 0
         if enabled and not self.exe:
@@ -152,9 +154,25 @@ class Voice:
             self._play(text, interrupt)
 
     def busy(self):
+        if self.speaker is not None and self.speaker.speaking():
+            return True
         return self.channel is not None and self.channel.get_busy()
 
     def _play(self, text, interrupt):
+        sp = self.speaker
+        if sp is not None and sp.up:
+            # (on the Bluetooth speaker: a phrase can come a moment late, unlike a splash)
+            try:
+                samples = self.samples.get(text)
+                if samples is None:
+                    from .speaker import read_wav
+                    samples = read_wav(self.path(text))
+                    if len(self.samples) > 80:
+                        self.samples.clear()
+                    self.samples[text] = samples
+                return sp.say(samples, interrupt)          # (at the speaker's volume: the pond's, there)
+            except (OSError, ValueError, EOFError) as e:
+                log.debug("voice on the speaker failed (%s): the wired one", e)
         try:
             import pygame
             if not pygame.mixer.get_init():

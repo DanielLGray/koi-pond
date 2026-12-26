@@ -297,6 +297,7 @@ when recovery succeeds. OS packages and settings are outside this rollback.
 | `koi-pond night [7pm-7am\|off\|skip\|resume]` | Dark during these hours (default 7pm-7am); a key or the mouse still wakes it. `skip`: not tonight. |
 | `koi-pond teach adult\|kid` | Measure how big a grown-up and a kid look from your ceiling (20 s each). |
 | `koi-pond pair-mouse` | Pair a Bluetooth mouse. |
+| `koi-pond speaker [pair NAME\|test\|off]` | A [Bluetooth speaker](docs/ROOM.md#a-bluetooth-speaker-a-google-home) (a Google Home...) for the background sounds and the voice; splashes and piano notes stay on the wired speaker. |
 | `koi-pond weather [place]` | Check the badge's weather, and where it thinks you are. |
 | `koi-pond status` / `logs` | Is it running? Follow the log. |
 | `koi-pond calibrate` | Line up the camera with the projection. |

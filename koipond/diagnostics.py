@@ -16,7 +16,8 @@ EVENTS = ("camera_stall", "camera_process_exit", "no_display", "previous_session
           "low_camera_mapped", "camera_tuned", "walk", "camera_mistake", "game_level", "favorite")
 # What the pond noticed looking after itself (care.py, checkup.py, safety.py): fixed names only
 CARE = ("lens_smudged", "lens_blocked", "floor_camera_quiet", "floor_camera_dark", "floor_camera_power",
-        "floor_camera_clock", "checkup_ok", "checkup_problems", "learned_rollback")
+        "floor_camera_clock", "checkup_ok", "checkup_problems", "learned_rollback", "speaker_playing",
+        "speaker_not_connected", "speaker_unavailable")
 ALIGN = ("align_ok", "align_realigned", "align_failed", "align_stopped")   # aligncheck.py's checks
 SENSORS = ("touch", "hand", "foot", "shake", "noir")
 DISAGREE = 0.08   # the two cameras a twelfth of the floor apart on the same people, in a window
@@ -87,6 +88,8 @@ def summarize(records):
                 for p in row["problems"]:
                     if p in ("floor_quiet", "floor_dark", "floor_power", "floor_clock"):
                         flags["floor_camera_" + p[6:]] += 1
+            if kind == "speaker" and row.get("state") in ("playing", "not connected", "unavailable"):
+                flags["speaker_" + row["state"].replace(" ", "_")] += 1
             if kind == "checkup":
                 flags["checkup_ok" if row.get("ok") is True else "checkup_problems"] += 1
                 if row.get("rolled_back") is True:
@@ -268,6 +271,11 @@ def summarize(records):
         checks.append("The floor camera's Pi was short of power or too hot: give the infrared light its own supply.")
     if flags["floor_camera_clock"]:
         checks.append("The floor camera's Pi had the wrong time: connect it to the internet (timedatectl).")
+    if flags["speaker_not_connected"] >= 3:
+        checks.append("The Bluetooth speaker keeps dropping out or isn't there: keep it within a few metres of "
+                      "the Pi, and use Ethernet or 5 GHz Wi-Fi on the Pi (Bluetooth shares its radio with 2.4 GHz).")
+    if flags["speaker_unavailable"]:
+        checks.append("The Bluetooth speaker can't be used: run koi-pond speaker pair again (it installs what's missing).")
     if flags["learned_rollback"]:
         checks.append("The learned settings were put back to an earlier day's after the cameras did worse: "
                       "if it happens again, run koi-pond walk.")

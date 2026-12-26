@@ -106,6 +106,7 @@ Older days end in `.jsonl.gz`.
 | `camera_mistake` | `kind` (miss / phantom), `cam` (camera pixels: the legs' line of sight, or the spot): the floor camera caught the AI Camera out, and a picture was asked for (in a study with pictures) |
 | `game_level` | `scene`, `ease` (above 1 easier, below 1 harder), `was`: a game changed its difficulty for the children playing |
 | `favorite` | `scene`: the pond woke up to the kids' favourite scene |
+| `speaker` | `state` (connecting / playing / idle / not connected / unavailable): the Bluetooth speaker ([audio] speaker) |
 | `snapshot` | `kind` (camera/pond), `file`, `reason` (request; periodic = on the `snapshot_minutes` timer when someone is seen, or hourly; timer = a study's every-5-minutes picture, taken whether or not anyone is seen; visitor = someone arrived, in a study), plus `det` (camera) or `state` (pond: every fish, person, pad, and the `rest` state). `mistake`: the floor camera caught the AI Camera out (see `camera_mistake`) |
 | `input_devices` | `added`, `removed`, `now`: keyboards and mice the kernel lists, checked every minute (a Bluetooth mouse drops off when it sleeps or loses its connection) |
 | `no_display` | `error`. The projector was off or unplugged at start-up (the pond waits for it), or the screen was lost mid-run |

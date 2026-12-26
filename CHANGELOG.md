@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.16.0: a Bluetooth speaker
+
+* **`koi-pond speaker pair NAME`** (speaker.py): a Bluetooth speaker such as a Google Home for what
+  can come a moment late: each scene's background sound and the voice. Splashes, stomps and piano
+  notes stay on the wired speaker. Through BlueALSA (installed the first time, set to play to
+  speakers only), fed by the pond's own mix with a small pipe, while the pond is awake or has
+  something to say; everything falls back to the wired speaker while it isn't connected, and it's
+  retried every 30 s (5 minutes after ten tries). `koi-pond speaker test`, `koi-pond speaker off`,
+  `[audio] speaker_volume`; its state is on the phone page and in the metrics.
+* The pond's user is in the `bluetooth` group (to reconnect the speaker).
+
 ## 2.15.0: it looks after itself
 
 * **The floor camera** (care.py): its helper sends its own Pi's health every 3 s (temperature, power

@@ -18,10 +18,14 @@ except ModuleNotFoundError:  # Python < 3.11
 log = logging.getLogger("koipond.config")
 
 DEFAULT_PATH = "/etc/koi-pond/config.toml"
-PRIVATE_SETTINGS = {"plug": ("password", "host"), "alerts": ("ntfy", "server")}
+PRIVATE_SETTINGS = {"plug": ("password", "host"), "alerts": ("ntfy", "server"), "audio": ("speaker",)}
 
 DEFAULTS = {
-    "audio": {"enabled": True, "microphone": False, "volume": 100, "sensitivity": 100},
+    "audio": {"enabled": True, "microphone": False, "volume": 100, "sensitivity": 100,
+              # A Bluetooth speaker (a Google Home...) for what can come a moment late: each scene's
+              # background sound and the voice. Its address, set by `koi-pond speaker pair`. Splashes,
+              # stomps and piano notes stay on the wired speaker (speaker.py)
+              "speaker": "", "speaker_volume": 1.0},
     "sensors": {"enabled": False, "smoothing": 0.55, "lead_ms": 25,
                 "fuse": True,    # a low camera's legs and the AI Camera's people together (koipond/fusion.py)
                 "tune": True},   # ...with its settings learned for the room as it plays
@@ -259,7 +263,7 @@ CHOICES = {("pond", "style"): ("water", "dark"), ("camera", "detector"): ("ai", 
            ("lidar", "model"): ("auto", "rplidar", "ld06"), ("care", "morning"): ("always", "problems", "off")}
 RANGES = {
     ("display", "verify_idle_minutes"): (0, 1440),
-    ("audio", "volume"): (0, 100), ("audio", "sensitivity"): (10, 300),
+    ("audio", "volume"): (0, 100), ("audio", "sensitivity"): (10, 300), ("audio", "speaker_volume"): (0.0, 2.0),
     ("sensors", "smoothing"): (0.1, 1.), ("sensors", "lead_ms"): (0, 100),
     ("display", "width"): (160, 3840), ("display", "height"): (90, 2160), ("display", "fps"): (5, 60),
     ("pond", "fish"): (0, 40), ("pond", "fish_size"): (0.3, 3.0), ("pond", "lily_pads"): (0, 20),
@@ -385,6 +389,11 @@ def _validate(cfg):
     except ValueError as e:
         log.warning("Config %s - no night hours", e)
         cfg["rest"]["night"] = ""
+    from .speaker import MAC
+    if cfg["audio"]["speaker"] and not MAC.match(cfg["audio"]["speaker"]):
+        log.warning("Config audio.speaker should be a Bluetooth address like 12:34:56:78:9A:BC "
+                    "(koi-pond speaker pair sets it) - no Bluetooth speaker")
+        cfg["audio"]["speaker"] = ""
     if cfg["care"]["checkup"] not in ("auto", "off"):
         from .checkup import parse_time
         try:

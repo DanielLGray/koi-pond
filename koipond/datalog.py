@@ -599,6 +599,8 @@ def session_info(cfg, extra=None):
     if "alerts" in cfg:     # (an ntfy topic is as good as a password: anyone who knows it can read the notes)
         cfg = dict(cfg, alerts={"on": bool(cfg["alerts"].get("ntfy")),
                                 "every_minutes": cfg["alerts"].get("every_minutes")})
+    if isinstance(cfg.get("audio"), dict) and "speaker" in cfg["audio"]:     # (a device's address: only whether)
+        cfg = dict(cfg, audio=dict(cfg["audio"], speaker=bool(cfg["audio"]["speaker"])))
     info = {
         "version": __version__,
         "commit": git_commit(Path(__file__).resolve().parent.parent),

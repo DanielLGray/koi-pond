@@ -76,6 +76,7 @@ def report(*, scenes, rest, status, check, shared, hz, fps, cfg, light, plug, so
         mic=bool(sound and sound.mic and now-sound.last < 1), click_next=cfg["input"]["click_next"],
         pictures=bool(cfg["datalog"].get("enabled") and cfg["datalog"]["snapshots"]),
         study=study, watts=None if power.get("error") else power.get("watts"),
+        speaker=getattr(getattr(sound, "speaker", None), "state", None),
         lux=None if lighting.get("error") else lighting.get("lux")))
 
 
